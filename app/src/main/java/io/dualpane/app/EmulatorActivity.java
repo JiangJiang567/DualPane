@@ -781,6 +781,8 @@ public class EmulatorActivity extends Activity {
         private final Paint fpaint = new Paint();
         private final RectF dstRect = new RectF();
         private android.graphics.RuntimeShader shEdge, shSharp, shPixel, shFsr, shPlain;
+        /** 编译失败过的档位：永久跳过，避免每帧重试编译 */
+        private final java.util.HashSet<Integer> shaderBad = new java.util.HashSet<>();
         private BitmapShader bsh;
         private Bitmap bshSrc;
 
@@ -1197,6 +1199,8 @@ public class EmulatorActivity extends Activity {
         }
 
         private android.graphics.RuntimeShader shaderFor(int mode) {
+            // 编译失败一次的档位就永久禁用：否则每帧重试一次编译，帧率会被拖死
+            if (shaderBad.contains(mode)) return null;
             try {
                 if (mode == FILTER_EDGE) {
                     if (shEdge == null) shEdge = new android.graphics.RuntimeShader(AGSL_EDGE);
@@ -1219,7 +1223,8 @@ public class EmulatorActivity extends Activity {
                     return shPlain;
                 }
             } catch (Throwable t) {
-                android.util.Log.w("DP", "AGSL 编译失败: " + t);
+                shaderBad.add(mode);
+                android.util.Log.w("DP", "AGSL 编译失败（档 " + mode + " 已禁用）: " + t);
             }
             return null;
         }
