@@ -22,9 +22,13 @@ final class DisplayProfile {
     static final int MODE_C_TOP = 2;
     /** C：单下屏 */
     static final int MODE_C_BOTTOM = 3;
+    /** 掌机：只画一块屏（上或下），居中，左右黑边留给按键 */
+    static final int MODE_POCKET = 4;
 
-    int layout = MODE_A;
+    int layout = MODE_POCKET;
     boolean mainBottom = false;
+    /** 掌机模式当前显示哪块屏：false = 下屏（默认，App 菜单），true = 上屏 */
+    boolean pocketTop = false;
     boolean autoOnRemote = true;
     /** 内容朝向：0 不转 / 1 顺时针 / 2 逆时针；由 per-ROM 偏好同步，不从布局推导 */
     int rotation = 0;
@@ -32,15 +36,16 @@ final class DisplayProfile {
     boolean portraitSlot = false;
 
     private static final String PREF = "dp_display_profile";
-    private static final int FMT = 1;
+    private static final int FMT = 2;
 
     static DisplayProfile load(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
         DisplayProfile d = new DisplayProfile();
-        if (p.getInt("v", 0) < FMT) return d; // 首次升级：一律从默认 A 开始
-        d.layout = clamp(p.getInt("layout", MODE_A), MODE_A, MODE_C_BOTTOM);
+        if (p.getInt("v", 0) < FMT) return d; // 升级到 v2：默认掌机（单屏 + 两侧按键）
+        d.layout = clamp(p.getInt("layout", MODE_POCKET), MODE_A, MODE_POCKET);
         d.mainBottom = p.getBoolean("main_bottom", false);
         d.autoOnRemote = p.getBoolean("auto_on_remote", true);
+        d.pocketTop = p.getBoolean("pocket_top", false);
         d.rotation = clamp(p.getInt("rotation", 0), 0, 2);
         d.portraitSlot = p.getBoolean("portrait_slot", false);
         return d;
@@ -52,6 +57,7 @@ final class DisplayProfile {
                 .putInt("layout", layout)
                 .putBoolean("main_bottom", mainBottom)
                 .putBoolean("auto_on_remote", autoOnRemote)
+                .putBoolean("pocket_top", pocketTop)
                 .putInt("rotation", rotation)
                 .putBoolean("portrait_slot", portraitSlot)
                 .apply();
@@ -64,7 +70,7 @@ final class DisplayProfile {
     }
 
     int nextLayout() {
-        return layout == MODE_C_BOTTOM ? MODE_A : layout + 1;
+        return layout >= MODE_POCKET ? MODE_A : layout + 1;
     }
 
     static String name(int mode) {
@@ -73,6 +79,7 @@ final class DisplayProfile {
             case MODE_B: return "B 一大一小";
             case MODE_C_TOP: return "C 单上屏";
             case MODE_C_BOTTOM: return "C 单下屏";
+            case MODE_POCKET: return "掌机（单屏+两侧按键）";
             default: return "未知";
         }
     }
@@ -83,6 +90,7 @@ final class DisplayProfile {
             case MODE_B: return "B_main_small";
             case MODE_C_TOP: return "C_top_only";
             case MODE_C_BOTTOM: return "C_bottom_only";
+            case MODE_POCKET: return "POCKET";
             default: return "unknown";
         }
     }
@@ -94,7 +102,7 @@ final class DisplayProfile {
     }
 
     static Box rect(int sid, int cw, int ch, float arT, float arB,
-                    int layout, boolean mainBottom) {
+                    int layout, boolean mainBottom, boolean pocketTop) {
         int gap = Math.max(8, Math.round(cw * 0.012f));
         int margin = Math.max(8, Math.round(ch * 0.04f));
 
@@ -121,6 +129,19 @@ final class DisplayProfile {
             int w = Math.max(40, Math.round(Math.min(cw * 0.28f, (ch - margin * 2f) * arSmall)));
             int h = Math.max(30, Math.round(w / arSmall));
             return new Box(cw - w - margin, margin, w, h); // 固定右上，压在大屏上
+        }
+
+        if (layout == MODE_POCKET) {
+            boolean showThis = (pocketTop ? TOP : BOTTOM) == sid;
+            if (!showThis) return new Box(0, 0, 0, 0);   // 另一块完全不显示
+            float ar = sid == TOP ? arT : arB;
+            // 左右各留 18% 做按键区，屏幕在这之间按画幅等比最大化并居中
+            int pad = Math.max(60, Math.round(cw * 0.18f));
+            int avail = Math.max(80, cw - pad * 2);
+            int h = Math.max(40, ch - margin * 2);
+            int w = Math.min(avail, Math.round(h * ar));
+            h = Math.max(40, Math.round(w / ar));
+            return new Box((cw - w) / 2, (ch - h) / 2, w, h);
         }
 
         if (layout == MODE_C_TOP || layout == MODE_C_BOTTOM) {

@@ -79,6 +79,11 @@ final class MiniGameMapping {
         ed.apply();
     }
 
+    /** 物理键 → 动作常量；未绑定返回 0 */
+    int actionFor(int keyCode) {
+        return keyToAction.get(keyCode, 0);
+    }
+
     void reset(Context ctx) {
         setDefaults();
         save(ctx);

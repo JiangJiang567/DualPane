@@ -15,6 +15,7 @@ final class LayoutSpec {
     static final int MODE_B = DisplayProfile.MODE_B;
     static final int MODE_C_TOP = DisplayProfile.MODE_C_TOP;
     static final int MODE_C_BOTTOM = DisplayProfile.MODE_C_BOTTOM;
+    static final int MODE_POCKET = DisplayProfile.MODE_POCKET;
 
     /** 旧常量别名，保证已有调用点编译通过；语义按上面映射。 */
     static final int MODE_LANDSCAPE = MODE_A;
@@ -83,6 +84,7 @@ final class LayoutSpec {
             case MODE_A: return MODE_B;
             case MODE_B: return MODE_C_TOP;
             case MODE_C_TOP: return MODE_C_BOTTOM;
+            case MODE_C_BOTTOM: return MODE_POCKET;
             default: return MODE_A;
         }
     }

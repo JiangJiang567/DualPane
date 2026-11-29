@@ -23,6 +23,8 @@ final class RemoteProfile {
     String sid = SID_TOP;          // 拍板：默认投上屏
     int layout = DisplayProfile.MODE_A;
     boolean mainBottom = false;
+    /** 掌机模式在副屏上显示哪块：false 下屏 / true 上屏 */
+    boolean pocketTop = false;
     int scale = 100;               // 100 = 等比最大化；高级微调留小数档
     boolean mirror = false;
     boolean keysVisible = false;   // 副屏按键默认隐藏
@@ -177,7 +179,7 @@ final class RemoteProfile {
             return new Rect((w - bw) / 2, 0, bw, bh, 0, mirror, true);
         }
 
-        DisplayProfile.Box b = DisplayProfile.rect(which, w, h, arT, arB, layout, mainBottom);
+        DisplayProfile.Box b = DisplayProfile.rect(which, w, h, arT, arB, layout, mainBottom, pocketTop);
         return new Rect(b.x, b.y, b.w, b.h, 0, mirror, true);
     }
 

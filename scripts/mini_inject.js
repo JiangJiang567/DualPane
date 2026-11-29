@@ -208,10 +208,99 @@
     '</div>'
   ].join(''));
 
+  /* ---------- 上屏游戏菜单：十字移光标 / A 确定 / B 返回 ---------- */
+  var menuOpen = 'none';          // none | main | help | scores
+  var menuIdx = 0;
+  var MENU_ITEMS = ['继续游戏', '玩法说明', '成绩排行'];
+
+  var menuPanel = document.createElement('div');
+  menuPanel.className = 'dp-panel';
+  menuPanel.id = 'dp-menu';
+  var menuTitle = document.createElement('h2');
+  menuTitle.textContent = '游戏菜单';
+  menuPanel.appendChild(menuTitle);
+  var menuList = document.createElement('div');
+  menuList.className = 'dp-list';
+  menuPanel.appendChild(menuList);
+  var menuHint = document.createElement('div');
+  menuHint.className = 'dp-hint';
+  menuHint.textContent = '十字键移动 · A 确定 · B 返回 · Start 关闭';
+  menuPanel.appendChild(menuHint);
+  document.body.appendChild(menuPanel);
+
+  function renderMenu() {
+    var html = '';
+    for (var i = 0; i < MENU_ITEMS.length; i++) {
+      var on = i === menuIdx;
+      html += '<div class="dp-row" style="'
+        + (on ? 'border-color:#f0c060;background:#20362a;' : '') + '">'
+        + '<span style="color:' + (on ? '#f0c060' : '#cfe8db') + '">'
+        + (on ? '▶ ' : '　') + MENU_ITEMS[i] + '</span></div>';
+    }
+    menuList.innerHTML = html;
+  }
+
+  function closeMenu() {
+    menuOpen = 'none';
+    menuPanel.classList.remove('show');
+    helpPanel.classList.remove('show');
+    scorePanel.classList.remove('show');
+    game.paused = false;
+  }
+
+  function menuToggle() {
+    if (menuOpen === 'none') {
+      menuOpen = 'main';
+      menuIdx = 0;
+      renderMenu();
+      menuPanel.classList.add('show');
+      game.paused = true;
+    } else {
+      closeMenu();
+    }
+  }
+
+  function menuMove(d) {
+    if (menuOpen !== 'main') return;
+    if (d === 'up') menuIdx = (menuIdx + MENU_ITEMS.length - 1) % MENU_ITEMS.length;
+    else if (d === 'down') menuIdx = (menuIdx + 1) % MENU_ITEMS.length;
+    else return;
+    renderMenu();
+  }
+
+  function menuConfirm() {
+    if (menuOpen === 'main') {
+      if (menuIdx === 0) {
+        closeMenu();
+      } else if (menuIdx === 1) {
+        menuOpen = 'help';
+        helpPanel.classList.add('show');
+      } else {
+        menuOpen = 'scores';
+        renderScores();
+        scorePanel.classList.add('show');
+      }
+    } else if (menuOpen === 'help' || menuOpen === 'scores') {
+      menuOpen = 'main';
+      helpPanel.classList.remove('show');
+      scorePanel.classList.remove('show');
+      renderMenu();
+    }
+  }
+
+  function menuBack() {
+    if (menuOpen === 'main') {
+      closeMenu();
+    } else if (menuOpen === 'help' || menuOpen === 'scores') {
+      menuOpen = 'main';
+      helpPanel.classList.remove('show');
+      scorePanel.classList.remove('show');
+    }
+  }
+
   var pop = document.createElement('div');
   pop.className = 'dp-score-pop';
-  document.body.appendChild(pop);
-  function showPop(text) {
+  document.body.appendChild(pop);  function showPop(text) {
     pop.textContent = text;
     pop.style.display = 'block';
     clearTimeout(showPop._t);
@@ -283,6 +372,7 @@
     version: '1.1',
     start: function () {
       // 关闭可能开着的面板与上一局的失败遮罩
+      closeMenu();
       scorePanel.classList.remove('show');
       helpPanel.classList.remove('show');
       hideGameOverlay();
@@ -315,9 +405,39 @@
     },
     dir: function (d) {
       if (['up', 'down', 'left', 'right'].indexOf(d) < 0) return 'bad';
+      // 菜单打开时方向键只动光标，不转向
+      if (menuOpen !== 'none') {
+        menuMove(d);
+        return 'menu';
+      }
       game.inputDirection(d);
       return 'ok';
     },
+    /**
+     * 统一的按键入口（推荐虚拟手柄用这个）：
+     * 菜单打开时 A=确定、B=返回、Start=关闭；菜单关闭时 A=呼吸、B=爆气、X=疾行、Start=开菜单。
+     */
+    press: function (btn, down) {
+      if (menuOpen !== 'none') {
+        if (down) {
+          if (btn === 'A') menuConfirm();
+          else if (btn === 'B') menuBack();
+          else if (btn === 'start') closeMenu();
+        }
+        return 'menu';
+      }
+      if (btn === 'A') {
+        if (down) DP.breathDown(); else DP.breathUp();
+      } else if (btn === 'B') {
+        if (down) DP.burst();
+      } else if (btn === 'X') {
+        DP.boost(!!down);
+      } else if (btn === 'start') {
+        if (down) menuToggle();
+      }
+      return 'game';
+    },
+    menuOpen: function () { return menuOpen !== 'none'; },
     breathDown: function () {
       // 倒计时阶段不抢跑；开始后第一次呼吸也要启动计时（否则只按呼吸不按方向会没成绩）
       if (game.phase === 'countdown') return 'wait';

@@ -16,6 +16,7 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -102,6 +103,27 @@ public class MainActivity extends Activity {
     private Button navHome, navLibrary, navSettings;
     private static final int NAV_ON = Color.parseColor("#2F6B4E");
     private static final int NAV_OFF = Color.parseColor("#16241C");
+
+    // ---- 0.1.81 掌机结构：一块屏幕 + 两侧按键区 ----
+    /** 屏幕宿主（整屏），两块屏叠在里面按比例居中 */
+    private android.widget.FrameLayout screenHost;
+    /** 上屏：小游戏 WebView（5:3），默认隐藏但持续渲染 */
+    private android.widget.FrameLayout topScreen;
+    /** 下屏：App 菜单（4:3），触摸操作 */
+    private android.widget.FrameLayout bottomScreen;
+    /** 两块屏的内容容器：各自按画幅等比居中，外层铺满整屏以便被遮挡时仍持续绘制 */
+    private android.widget.FrameLayout topInner, bottomInner;
+    private android.widget.FrameLayout padLayerRef;
+    private android.webkit.WebView gameWeb;
+    private boolean gameReady;
+    /** 当前是否显示上屏（false = 显示下屏菜单） */
+    private boolean showingTop;
+    /** 两侧按键区宽度（像素） */
+    private int padWidth;
+    private Button padSwitchBtn;
+    private TextView padHint;
+    /** 物理手柄 / 键盘映射（A=呼吸、B=爆气、X=疾行、Start=菜单） */
+    private MiniGameMapping padMapping;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -206,12 +228,16 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(this, InputMappingActivity.class))));
         left.addView(rowLab);
 
-        // 彩蛋小游戏（0.1.75）：双线操作的趣味入口，随机关卡、只统计坚持时长与长度
+        // 彩蛋小游戏（0.1.81）：已常驻上屏自动开局，这里只提供切屏入口
         LinearLayout rowEgg = new LinearLayout(this);
         rowEgg.setOrientation(LinearLayout.HORIZONTAL);
         rowEgg.setGravity(Gravity.CENTER);
-        rowEgg.addView(button("彩蛋小游戏：气贯长蛇", v ->
-                startActivity(new Intent(this, MiniGameActivity.class))));
+        rowEgg.addView(button("切到上屏（小游戏）", v -> {
+            if (!showingTop) switchScreen();
+        }));
+        rowEgg.addView(button("切到下屏（菜单）", v -> {
+            if (showingTop) switchScreen();
+        }));
         left.addView(rowEgg);
 
         // 界面布局：主副屏怎么摆、单屏时是否铺满高度、接副屏是否自动切
@@ -379,7 +405,7 @@ public class MainActivity extends Activity {
             bootError = e;
         }
 
-        // ---- 三层页面（主页 / 游戏库 / 设置）+ 底部导航（0.1.77）----
+        // ---- 下屏：三层页面（主页 / 游戏库 / 设置）+ 底部导航 ----
         pageSettings = settingsPage;
         homePage = buildHomePage();
         pageLibrary = buildLibraryPage();
@@ -396,14 +422,70 @@ public class MainActivity extends Activity {
         pageLibrary.setVisibility(android.view.View.GONE);
         loadLastPreview();
 
-        // 外框：页面区（root）+ 底部导航
-        LinearLayout shell = new LinearLayout(this);
-        shell.setOrientation(LinearLayout.VERTICAL);
-        shell.setBackgroundColor(Color.BLACK);
-        shell.addView(root, new LinearLayout.LayoutParams(
+        // 下屏外壳：页面区 + 底部导航，整体放进 4:3 的下屏容器
+        LinearLayout menuShell = new LinearLayout(this);
+        menuShell.setOrientation(LinearLayout.VERTICAL);
+        menuShell.setBackgroundColor(Color.BLACK);
+        menuShell.addView(root, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        shell.addView(buildBottomNav());
-        setContentView(shell);
+        menuShell.addView(buildBottomNav());
+
+        bottomScreen = new android.widget.FrameLayout(this);
+        bottomScreen.setBackgroundColor(Color.BLACK);
+        bottomInner = new android.widget.FrameLayout(this);
+        bottomInner.setBackgroundColor(Color.BLACK);
+        bottomInner.addView(menuShell, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        bottomScreen.addView(bottomInner, new android.widget.FrameLayout.LayoutParams(0, 0));
+
+        // ---- 上屏：小游戏 WebView ----
+        // 两块屏外层都铺满整屏（黑底），内容各自按画幅居中。
+        // 这样被盖住的那块仍然 VISIBLE 且在绘制，WebView 不会因为「看不见」而停止出帧。
+        topScreen = new android.widget.FrameLayout(this);
+        topScreen.setBackgroundColor(Color.BLACK);
+        topInner = new android.widget.FrameLayout(this);
+        topInner.setBackgroundColor(Color.BLACK);
+        gameWeb = buildGameWeb();
+        topInner.addView(gameWeb, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        topScreen.addView(topInner, new android.widget.FrameLayout.LayoutParams(0, 0));
+
+        screenHost = new android.widget.FrameLayout(this);
+        screenHost.setBackgroundColor(Color.BLACK);
+        screenHost.addView(topScreen, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        screenHost.addView(bottomScreen, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // 掌机外壳：屏幕居中，左右黑边放按键
+        android.widget.FrameLayout host = new android.widget.FrameLayout(this);
+        host.setBackgroundColor(Color.BLACK);
+        host.addView(screenHost, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        host.addView(buildPadLayer(), new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(host);
+
+        // 默认显示下屏（菜单），上屏在后台跑
+        bottomScreen.setTranslationZ(2f);
+        topScreen.setTranslationZ(1f);
+
+        screenHost.addOnLayoutChangeListener(new android.view.View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(android.view.View v, int l, int t, int r, int b,
+                                       int ol, int ot, int or, int ob) {
+                layoutPocket();
+            }
+        });
+        screenHost.post(this::layoutPocket);
+
+        padMapping = MiniGameMapping.load(this);
 
         // WebRTC 改成按需初始化：要建 EGL 上下文和 PeerConnectionFactory，
         // 放在启动路径上既慢又容易在个别机型上崩，等副屏真请求 RTC 时再建。
@@ -576,6 +658,389 @@ public class MainActivity extends Activity {
             g.setCornerRadius(dp(8));
             g.setStroke(dp(1), i == index ? Color.parseColor("#F0C060") : Color.parseColor("#2A3A30"));
             all[i].setBackground(g);
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent ev) {
+        if (padMapping == null) return super.dispatchKeyEvent(ev);
+        int act = padMapping.actionFor(ev.getKeyCode());
+        if (act == 0) return super.dispatchKeyEvent(ev);
+        if (ev.getRepeatCount() > 0) return true;
+        boolean down = ev.getAction() == android.view.KeyEvent.ACTION_DOWN;
+        String a;
+        switch (act) {
+            case MiniGameMapping.UP: a = "up"; break;
+            case MiniGameMapping.DOWN: a = "down"; break;
+            case MiniGameMapping.LEFT: a = "left"; break;
+            case MiniGameMapping.RIGHT: a = "right"; break;
+            case MiniGameMapping.BREATH: a = "breath"; break;
+            case MiniGameMapping.BURST: a = "burst"; break;
+            case MiniGameMapping.BOOST: a = "boost"; break;
+            case MiniGameMapping.PAUSE: a = "pause"; break;
+            default: return super.dispatchKeyEvent(ev);
+        }
+        firePad(a, down);
+        return true;
+    }
+
+    // ============================================================
+    // 0.1.81 掌机结构：上屏小游戏 + 下屏菜单 + 两侧按键区
+    // ============================================================
+
+    /** 上屏 WebView：加载彩蛋小游戏，并注册成副屏的「上屏」帧源 */
+    private android.webkit.WebView buildGameWeb() {
+        android.webkit.WebView web = new android.webkit.WebView(this);
+        android.webkit.WebSettings ws = web.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setAllowFileAccess(true);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+            ws.setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        }
+        web.setBackgroundColor(Color.BLACK);
+        web.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override
+            public void onPageFinished(android.webkit.WebView v, String url) {
+                gameReady = true;
+                // 页面里 DP 就绪后自动开局（不要求用户去点）
+                handler.postDelayed(() -> js("window.DP&&DP.start()"), 1200);
+            }
+        });
+        web.addJavascriptInterface(new GameBridge(), "DPBridge");
+        web.loadUrl("file:///android_asset/minigame/game.html");
+
+        // 副屏：上屏帧源换成小游戏画面
+        try {
+            MjpegServer srv = MjpegServer.current();
+            if (srv != null) {
+                srv.attachEmulator(new MiniGameCore(web));
+                srv.setKernelInfo("彩蛋小游戏", "气贯长蛇 · 随机关");
+            }
+            RemoteProfile rp = RemoteProfile.get();
+            rp.setFromHost(() -> rp.sid = RemoteProfile.SID_TOP);
+        } catch (Throwable e) {
+            CrashLog.note("minigame-core", e);
+        }
+        return web;
+    }
+
+    /** 屏幕摆位：左右各留一段黑边给按键，屏幕按画幅等比居中 */
+    private void layoutPocket() {
+        if (screenHost == null) return;
+        int W = screenHost.getWidth();
+        int H = screenHost.getHeight();
+        if (W <= 0 || H <= 0) return;
+        padWidth = Math.max(dp(132), Math.round(W * 0.18f));
+        placeInner(bottomInner, 4f / 3f, W, H);
+        placeInner(topInner, 5f / 3f, W, H);
+    }
+
+    private void placeInner(android.view.View v, float ar, int W, int H) {
+        if (v == null) return;
+        int midW = Math.max(dp(120), W - padWidth * 2);
+        int w = Math.min(midW, Math.round(H * ar));
+        int h = Math.max(dp(80), Math.round(w / ar));
+        android.widget.FrameLayout.LayoutParams lp =
+                (android.widget.FrameLayout.LayoutParams) v.getLayoutParams();
+        if (lp == null) lp = new android.widget.FrameLayout.LayoutParams(w, h);
+        lp.width = w;
+        lp.height = h;
+        lp.gravity = Gravity.CENTER;
+        v.setLayoutParams(lp);
+    }
+
+    /** 切上屏 / 下屏：只改层级，两块屏都保持可见持续绘制 */
+    private void switchScreen() {
+        showingTop = !showingTop;
+        if (showingTop) {
+            topScreen.setTranslationZ(2f);
+            bottomScreen.setTranslationZ(1f);
+        } else {
+            bottomScreen.setTranslationZ(2f);
+            topScreen.setTranslationZ(1f);
+        }
+        refreshPadHint();
+    }
+
+    private void refreshPadHint() {
+        if (padHint != null) {
+            padHint.setText(showingTop ? "上屏 · 小游戏" : "下屏 · 菜单");
+        }
+        if (padSwitchBtn != null) {
+            padSwitchBtn.setText(showingTop ? "下屏" : "上屏");
+        }
+    }
+
+    /**
+     * 两侧按键区（3DS 布局）：
+     * 左黑边 = L → 摇杆 → 十字键；右黑边 = R → ABXY → Select/Start。
+     * 空白处不拦截触摸，下屏菜单照常可以用手指点。
+     */
+    private android.view.View buildPadLayer() {
+        android.widget.FrameLayout layer = new android.widget.FrameLayout(this);
+        padLayerRef = layer;
+        int key = dp(46);
+
+        // 左侧：L（左上角）
+        android.widget.FrameLayout.LayoutParams llp =
+                new android.widget.FrameLayout.LayoutParams(dp(52), dp(30));
+        llp.gravity = Gravity.START | Gravity.TOP;
+        llp.leftMargin = dp(8);
+        llp.topMargin = dp(10);
+        layer.addView(padBtn("L", dp(52), dp(30), "none"), llp);
+
+        // 左侧：摇杆（十字键之上）
+        DirStick stick = new DirStick(this);
+        stick.setCallback(this::gameDir);
+        android.widget.FrameLayout.LayoutParams slp =
+                new android.widget.FrameLayout.LayoutParams(dp(100), dp(100));
+        slp.gravity = Gravity.START | Gravity.TOP;
+        slp.leftMargin = dp(10);
+        slp.topMargin = dp(96);
+        layer.addView(stick, slp);
+
+        // 左侧：切屏按钮 + 当前屏提示
+        padSwitchBtn = padBtn("上屏", dp(60), dp(30), "switch");
+        android.widget.FrameLayout.LayoutParams swLp =
+                new android.widget.FrameLayout.LayoutParams(dp(64), dp(32));
+        swLp.gravity = Gravity.START | Gravity.TOP;
+        swLp.leftMargin = dp(8);
+        swLp.topMargin = dp(212);
+        layer.addView(padSwitchBtn, swLp);
+
+        padHint = new TextView(this);
+        padHint.setTextColor(Color.parseColor("#7FA08C"));
+        padHint.setTextSize(11f);
+        padHint.setGravity(Gravity.CENTER);
+        android.widget.FrameLayout.LayoutParams hlp =
+                new android.widget.FrameLayout.LayoutParams(dp(100), ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.gravity = Gravity.START | Gravity.TOP;
+        hlp.leftMargin = dp(2);
+        hlp.topMargin = dp(250);
+        layer.addView(padHint, hlp);
+
+        // 左侧：十字键（底部）
+        int c = dp(42);
+        android.widget.GridLayout dpad = new android.widget.GridLayout(this);
+        dpad.setColumnCount(3);
+        dpad.setRowCount(3);
+        addCell(dpad, 0, 1, "▲", "up", c);
+        addCell(dpad, 1, 0, "◀", "left", c);
+        addCell(dpad, 1, 2, "▶", "right", c);
+        addCell(dpad, 2, 1, "▼", "down", c);
+        android.widget.FrameLayout.LayoutParams dlp =
+                new android.widget.FrameLayout.LayoutParams(c * 3, c * 3);
+        dlp.gravity = Gravity.START | Gravity.BOTTOM;
+        dlp.leftMargin = dp(6);
+        dlp.bottomMargin = dp(26);
+        layer.addView(dpad, dlp);
+
+        // 右侧：R（右上角）
+        android.widget.FrameLayout.LayoutParams rlp =
+                new android.widget.FrameLayout.LayoutParams(dp(52), dp(30));
+        rlp.gravity = Gravity.END | Gravity.TOP;
+        rlp.rightMargin = dp(8);
+        rlp.topMargin = dp(10);
+        layer.addView(padBtn("R", dp(52), dp(30), "none"), rlp);
+
+        // 右侧：ABXY 菱形（3DS 排布：X 上=疾行、Y 左、A 右=呼吸、B 下=爆气）
+        android.widget.GridLayout abxy = new android.widget.GridLayout(this);
+        abxy.setColumnCount(3);
+        abxy.setRowCount(3);
+        addCell(abxy, 0, 1, "X", "boost", key);
+        addCell(abxy, 1, 0, "Y", "none", key);
+        addCell(abxy, 1, 2, "A", "breath", key);
+        addCell(abxy, 2, 1, "B", "burst", key);
+        android.widget.FrameLayout.LayoutParams alp =
+                new android.widget.FrameLayout.LayoutParams(key * 3, key * 3);
+        alp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        alp.rightMargin = dp(4);
+        layer.addView(abxy, alp);
+
+        // 右下：Select / Start
+        LinearLayout sys = new LinearLayout(this);
+        sys.setOrientation(LinearLayout.VERTICAL);
+        sys.addView(padBtn("Select", dp(64), dp(28), "none"));
+        sys.addView(padBtn("Start", dp(64), dp(28), "pause"));
+        android.widget.FrameLayout.LayoutParams sysLp = new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sysLp.gravity = Gravity.END | Gravity.BOTTOM;
+        sysLp.rightMargin = dp(10);
+        sysLp.bottomMargin = dp(24);
+        layer.addView(sys, sysLp);
+
+        refreshPadHint();
+        return layer;
+    }
+
+    /** 往 3×3 网格里放一个按键（空格不占位，网格尺寸由调用方固定） */
+    private void addCell(android.widget.GridLayout g, int row, int col,
+                         String label, String action, int size) {
+        android.widget.GridLayout.LayoutParams lp = new android.widget.GridLayout.LayoutParams(
+                android.widget.GridLayout.spec(row), android.widget.GridLayout.spec(col));
+        lp.width = size;
+        lp.height = size;
+        g.addView(padBtn(label, size, size, action), lp);
+    }
+
+    /** 按键：按下触发 down，抬起触发 up；呼吸/疾行这类长按键靠 up 复位 */
+    private Button padBtn(String label, int w, int h, String action) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(label.length() > 2 ? 11f : 15f);
+        b.setTextColor(Color.parseColor("#DCEFE2"));
+        b.setAllCaps(false);
+        b.setPadding(0, 0, 0, 0);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        bg.setColor(Color.parseColor("#8C1B2129"));
+        bg.setStroke(dp(1), Color.parseColor("#4A6B57"));
+        b.setBackground(bg);
+        b.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    v.setAlpha(0.55f);
+                    firePad(action, true);
+                    return true;
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    v.setAlpha(1f);
+                    firePad(action, false);
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        return b;
+    }
+
+    /** 按键动作 → 小游戏 JS 桥（A/B/X/Start 走统一入口，菜单打开时语义自动切换） */
+    private void firePad(String action, boolean down) {
+        if (action == null) return;
+        switch (action) {
+            case "breath":
+                js("window.DP&&DP.press('A'," + down + ")");
+                break;
+            case "burst":
+                js("window.DP&&DP.press('B'," + down + ")");
+                break;
+            case "boost":
+                js("window.DP&&DP.press('X'," + down + ")");
+                break;
+            case "pause":
+                js("window.DP&&DP.press('start'," + down + ")");
+                break;
+            case "switch":
+                if (down) switchScreen();
+                break;
+            case "up":
+            case "down":
+            case "left":
+            case "right":
+                if (down) gameDir(action);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void gameDir(String d) {
+        js("window.DP&&DP.dir('" + d + "')");
+    }
+
+    private void js(String expr) {
+        if (gameWeb == null) return;
+        try {
+            gameWeb.evaluateJavascript(
+                    "(function(){try{" + expr + "}catch(e){}})()", null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 网页回传成绩（HTML 已自行写 localStorage，这里只记一笔） */
+    private final class GameBridge {
+        @android.webkit.JavascriptInterface
+        public void onResult(String json) {
+            android.util.Log.i("DualPaneMini", "result " + json);
+        }
+    }
+
+    /** 简易方向摇杆：拖动时按角度给出四向，松手不复位（小游戏方向是保持式） */
+    private static final class DirStick extends android.view.View {
+        interface OnDir { void onDir(String d); }
+
+        private final Paint stickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint capPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float cx, cy, radius, capX, capY;
+        private OnDir cb;
+        private String last;
+
+        DirStick(android.content.Context ctx) {
+            super(ctx);
+            setLayerType(LAYER_TYPE_SOFTWARE, null);
+            stickPaint.setStyle(Paint.Style.STROKE);
+            stickPaint.setStrokeWidth(ctx.getResources().getDisplayMetrics().density * 2f);
+            stickPaint.setColor(android.graphics.Color.parseColor("#4A6B57"));
+            capPaint.setColor(android.graphics.Color.parseColor("#8C1B2129"));
+        }
+
+        void setCallback(OnDir c) { cb = c; }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int ow, int oh) {
+            cx = w / 2f;
+            cy = h / 2f;
+            radius = Math.min(w, h) / 2f - 2;
+            capX = cx;
+            capY = cy;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawCircle(cx, cy, radius, stickPaint);
+            canvas.drawCircle(capX, capY, radius * 0.42f, capPaint);
+            canvas.drawCircle(capX, capY, radius * 0.42f, stickPaint);
+        }
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                case android.view.MotionEvent.ACTION_MOVE: {
+                    float dx = e.getX() - cx;
+                    float dy = e.getY() - cy;
+                    double dist = Math.hypot(dx, dy);
+                    float max = radius * 0.58f;
+                    if (dist > max && dist > 0) {
+                        dx = (float) (dx * max / dist);
+                        dy = (float) (dy * max / dist);
+                    }
+                    capX = cx + dx;
+                    capY = cy + dy;
+                    if (dist > radius * 0.30f) {
+                        String d;
+                        if (Math.abs(dx) > Math.abs(dy)) d = dx > 0 ? "right" : "left";
+                        else d = dy > 0 ? "down" : "up";
+                        if (!d.equals(last)) {
+                            last = d;
+                            if (cb != null) cb.onDir(d);
+                        }
+                    }
+                    invalidate();
+                    return true;
+                }
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    capX = cx;
+                    capY = cy;
+                    last = null;
+                    invalidate();
+                    return true;
+                default:
+                    return false;
+            }
         }
     }
 
@@ -808,6 +1273,9 @@ public class MainActivity extends Activity {
                 break;
             case DisplayProfile.MODE_C_BOTTOM:
                 tip = "C 单下屏：只画下屏（带触摸），上屏留给副屏";
+                break;
+            case DisplayProfile.MODE_POCKET:
+                tip = "掌机：单屏居中，左右黑边放按键，可切上/下屏";
                 break;
             default:
                 tip = "布局已切换";

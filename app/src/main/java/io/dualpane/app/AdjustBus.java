@@ -213,8 +213,8 @@ final class AdjustBus {
     // ---- 落盘 ----
 
     private static final String P = "dp_adjust";
-    /** 参数版本：4 = 横屏画布（1600×720），清掉旧竖持 800×980 矩形 */
-    private static final int FMT = 4;
+    /** 参数版本：5 = 掌机布局重构（清掉 0.1.80 及以前存下的错误矩形与旧按键位置） */
+    private static final int FMT = 5;
 
     static void load(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(P, Context.MODE_PRIVATE);

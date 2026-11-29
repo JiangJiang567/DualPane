@@ -143,7 +143,10 @@ public class EmulatorActivity extends Activity {
                     Bitmap b = c.snapshot(bottomSid);
                     if (b != null) bottomView.setBitmap(b);
                     // 出帧后画幅可能变（换 ROM / 宽屏游戏 / 内核改旋转）：变了就重排一次
-                    if (geomSignature() != lastGeomSig) layoutScreens();
+                    if (geomSignature() != lastGeomSig) {
+                        maybeReseedOnAspect();
+                        layoutScreens();
+                    }
                 }
                 if (f >= 0) {
                     // 几何自检每秒刷一次（字符串拼接不必每帧做）
@@ -191,6 +194,10 @@ public class EmulatorActivity extends Activity {
 
         topView = new ScreenView(this);
         bottomView = new ScreenView(this);
+        // 首帧位图还没到时也要按内核的真实画幅摆框：3DS 上 5:3 / 下 4:3，DS 双屏 4:3
+        boolean is3ds = core instanceof Emulator3DS;
+        topView.setDefaultAspect(is3ds ? 400f / 240f : 256f / 192f);
+        bottomView.setDefaultAspect(is3ds ? 320f / 240f : 256f / 192f);
         screenLayer.addView(topView, new FrameLayout.LayoutParams(0, 0));
         screenLayer.addView(bottomView, new FrameLayout.LayoutParams(0, 0));
         attachTouch(topView, AdjustBus.TOP);
@@ -395,12 +402,35 @@ public class EmulatorActivity extends Activity {
             sticks.add(s);
             reg("stickP", s, 0f);
             FrameLayout.LayoutParams stickLp = new FrameLayout.LayoutParams(dp(92), dp(92));
-            stickLp.gravity = Gravity.START | Gravity.BOTTOM;
-            stickLp.setMargins(dp(116), 0, 0, dp(12));
+            // 3DS 布局：左黑边自上而下 = 摇杆、十字键
+            stickLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+            stickLp.setMargins(dp(10), 0, 0, 0);
+            stickLp.topMargin = -dp(84);
             layer.addView(s, stickLp);
         }
+        // 掌机模式：切换上/下屏
+        android.widget.Button swap = new android.widget.Button(this);
+        swap.setText("切屏");
+        swap.setTextSize(10f);
+        swap.setAllCaps(false);
+        swap.setTextColor(0xFFDCEFE2);
+        FrameLayout.LayoutParams swLp = new FrameLayout.LayoutParams(dp(52), dp(26));
+        swLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        swLp.setMargins(dp(10), dp(120), 0, 0);
+        swap.setOnClickListener(v -> togglePocketScreen());
+        layer.addView(swap, swLp);
+
         noClip(layer);
         return layer;
+    }
+
+    /** 掌机模式：切换显示上屏 / 下屏，并持久化（载入后继承） */
+    private void togglePocketScreen() {
+        if (layoutSpec == null) return;
+        DisplayProfile p = layoutSpec.profile();
+        p.pocketTop = !p.pocketTop;
+        p.save(this);
+        applyLayout(true);
     }
 
     /** 登记一个可编辑的按键单元：名字、视图、基础旋转（0.1.72 起全部正立，baseRot=0） */
@@ -440,6 +470,10 @@ public class EmulatorActivity extends Activity {
     /** 逻辑画布 → 视口的换算（拖动屏幕时要把像素位移折回逻辑像素） */
     private float logicSx = 1f, logicSy = 1f, logicOx = 0f, logicOy = 0f;
 
+    /** 上次 seedLayout 用的画幅与结果矩形，用于判断画幅变化与是否被手动改过 */
+    private float seededArT = -1f, seededArB = -1f;
+    private final int[][] seedRect = new int[2][4];
+
     /**
      * 摆放只做三件事：
      *  1) 取逻辑画布（upright 时宽高互换）；
@@ -455,8 +489,10 @@ public class EmulatorActivity extends Activity {
         if (W <= 0 || H <= 0) return;
         int mode = appliedLayoutMode < 0 ? DisplayProfile.MODE_A : appliedLayoutMode;
 
-        boolean showTop = mode != LayoutSpec.MODE_BOTTOM_ONLY;
-        boolean showBottom = mode != LayoutSpec.MODE_TOP_ONLY;
+        boolean pocket = mode == DisplayProfile.MODE_POCKET;
+        boolean pocketTop = layoutSpec != null && layoutSpec.profile().pocketTop;
+        boolean showTop = pocket ? pocketTop : (mode != LayoutSpec.MODE_BOTTOM_ONLY);
+        boolean showBottom = pocket ? !pocketTop : (mode != LayoutSpec.MODE_TOP_ONLY);
         topView.setVisibility(showTop ? View.VISIBLE : View.INVISIBLE);
         bottomView.setVisibility(showBottom ? View.VISIBLE : View.INVISIBLE);
 
@@ -530,19 +566,52 @@ public class EmulatorActivity extends Activity {
      * 供手动微调；布局永远不写旋转，内容朝向只走 per-ROM 档。
      */
     private void seedLayout(int mode) {
-        float arT = topView == null ? 400f / 240f : topView.displayAspect();
-        float arB = bottomView == null ? 320f / 240f : bottomView.displayAspect();
+        boolean is3ds = core instanceof Emulator3DS;
+        // 位图未就绪时也按内核类型给正确画幅，避免上屏被按 4:3 摆框后拉变形
+        float arT = is3ds ? 400f / 240f : 256f / 192f;
+        float arB = is3ds ? 320f / 240f : 256f / 192f;
+        if (topView != null && topView.bitmap() != null) arT = topView.displayAspect();
+        if (bottomView != null && bottomView.bitmap() != null) arB = bottomView.displayAspect();
         if (arT <= 0.01f) arT = 400f / 240f;
         if (arB <= 0.01f) arB = 320f / 240f;
+        seededArT = arT;
+        seededArB = arB;
         int cw = AdjustBus.LOGIC_W;
         int ch = AdjustBus.LOGIC_H;
         boolean mainBottom = layoutSpec != null && layoutSpec.mainBottom;
         for (int sid = 0; sid < 2; sid++) AdjustBus.setRot(sid, 0);
 
         for (int sid = 0; sid < 2; sid++) {
-            DisplayProfile.Box b = DisplayProfile.rect(sid, cw, ch, arT, arB, mode, mainBottom);
+            boolean pocketTop = layoutSpec != null && layoutSpec.profile().pocketTop;
+            DisplayProfile.Box b = DisplayProfile.rect(sid, cw, ch, arT, arB, mode, mainBottom, pocketTop);
             AdjustBus.setRect(sid, b.x, b.y, b.w, b.h);
+            seedRect[sid][0] = b.x;
+            seedRect[sid][1] = b.y;
+            seedRect[sid][2] = b.w;
+            seedRect[sid][3] = b.h;
         }
+    }
+
+    /**
+     * 画幅变化（换 ROM、3DS 切宽屏 800×240）时按新比例重排一次。
+     * 只在「当前矩形仍等于上次 seed 的结果」时重排，用户手动拖过就不动他的。
+     */
+    private void maybeReseedOnAspect() {
+        if (topView == null || bottomView == null || seededArT <= 0f) return;
+        float arT = topView.displayAspect();
+        float arB = bottomView.displayAspect();
+        if (Math.abs(arT - seededArT) < 0.02f && Math.abs(arB - seededArB) < 0.02f) return;
+        for (int i = 0; i < 2; i++) {
+            if (AdjustBus.rx[i] != seedRect[i][0] || AdjustBus.ry[i] != seedRect[i][1]
+                    || AdjustBus.rw[i] != seedRect[i][2] || AdjustBus.rh[i] != seedRect[i][3]) {
+                // 用户手动调过：只记下新画幅，不再自动重排
+                seededArT = arT;
+                seededArB = arB;
+                return;
+            }
+        }
+        seedLayout(appliedLayoutMode < 0 ? DisplayProfile.MODE_A : appliedLayoutMode);
+        layoutScreens();
     }
 
     private void setRect(View v, int x, int y, int w, int h) {
@@ -621,6 +690,8 @@ public class EmulatorActivity extends Activity {
         boolean flipH;
         /** 拖动摆放时的边框提示 */
         boolean highlight;
+        /** 位图尚未就绪时的默认画幅（上屏 400:240 / 下屏 320:240，DS 为 4:3） */
+        private float defaultAr = 4f / 3f;
 
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private final Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -672,10 +743,14 @@ public class EmulatorActivity extends Activity {
 
         /** 显示宽高比（含手动旋转）：布局按它决定视口占多大 */
         float displayAspect() {
-            if (bmp == null || bmp.getWidth() == 0) return 4f / 3f;
+            if (bmp == null || bmp.getWidth() == 0) return defaultAr;
             float w = bmp.getWidth();
             float h = bmp.getHeight();
             return (extraRot == 90 || extraRot == 270) ? h / w : w / h;
+        }
+
+        void setDefaultAspect(float ar) {
+            if (ar > 0.01f) defaultAr = ar;
         }
 
         private void buildMatrix() {
@@ -687,10 +762,15 @@ public class EmulatorActivity extends Activity {
             box.set(0, 0, getWidth(), getHeight());
             float rw = (extraRot == 90 || extraRot == 270) ? bmp.getHeight() : bmp.getWidth();
             float rh = (extraRot == 90 || extraRot == 270) ? bmp.getWidth() : bmp.getHeight();
-            // 宽高分开算：View 的矩形已经是用户调过宽高比例的，这里就是「伸满这个框」，
-            // 100/100 时框本来等于画幅比例，退化成等比缩放。
+            // 0.1.81：默认**等比**缩放。框的比例和画幅不一致时留黑边，绝不把画面拉变形。
+            // 只有用户显式选了「Stretch（拉伸）」（aspect == 5）才允许宽高各自吃满。
             float sx = box.width() / rw;
             float sy = box.height() / rh;
+            if (AdjustBus.aspect != 5) {
+                float s = Math.min(sx, sy);
+                sx = s;
+                sy = s;
+            }
             mtx.postTranslate(-bmp.getWidth() / 2f, -bmp.getHeight() / 2f);
             mtx.postScale(sx * (flipH ? -1 : 1), sy);
             mtx.postRotate(extraRot);
