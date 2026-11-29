@@ -89,6 +89,7 @@ public final class Emulator3DS implements CoreSource {
     /**
      * 0.1.90 纹理采样：0 = 双三次（倍率>1 时默认，3D 贴图柔和），
      * 1 = 最近邻（菜单/对话框文字明显更锐，代价是 3D 贴图带锯齿）。载入前设，重载生效。
+     * 0.1.93 起被 texFilter 取代，仅作兼容保留（texFilter < 0 时才用它）。
      */
     private static int uiSharp = 0;
 
@@ -98,6 +99,22 @@ public final class Emulator3DS implements CoreSource {
 
     public static int uiSharp() {
         return uiSharp;
+    }
+
+    /**
+     * 0.1.93：直接对应 Azahar 内核的 Settings::TextureFilter 枚举，六档全开。
+     * 0 NoFilter（最近邻）/ 1 Anime4K / 2 Bicubic（双三次）/ 3 ScaleForce / 4 xBRZ / 5 MMPX。
+     * 这几个滤镜是内核在绘制目标 blit 阶段真的重采样放大，属于"内核级增像素"，
+     * 比前端采样滤镜更有效，但只作用于纹理采样，不等于全屏放大。载入前设，重载生效。
+     */
+    private static int texFilter = -1;
+
+    public static void setTextureFilter(int v) {
+        texFilter = (v < 0 || v > 5) ? -1 : v;
+    }
+
+    public static int textureFilter() {
+        return texFilter;
     }
 
     /** 屏幕旋转：0 不转 / 1 顺时针 / 2 逆时针 / 3 自动（纵向 framebuffer 默认逆时针）。实时生效。 */
@@ -178,6 +195,7 @@ public final class Emulator3DS implements CoreSource {
         nativeSetQuality(quality);
         nativeSetAA(aa);
         nativeSetUiSharp(uiSharp);
+        nativeSetTextureFilter(texFilter);
         nativeSetScreenRotate(rotate);
         nativeSetScreenFlip(flip ? 1 : 0);
         nativeSetLayoutLandscape(layoutLandscape ? 1 : 0);
@@ -359,6 +377,12 @@ public final class Emulator3DS implements CoreSource {
 
     /** 0.1.90 纹理采样（0 双三次 / 1 最近邻），必须在 nativeInit 之前调用。 */
     private static native void nativeSetUiSharp(int on);
+
+    /**
+     * 0.1.93 纹理滤镜（0~5，对应内核 TextureFilter 枚举；-1 = 沿用 uiSharp 旧逻辑），
+     * 必须在 nativeInit 之前调用，重载 ROM 生效。
+     */
+    private static native void nativeSetTextureFilter(int mode);
 
     /** 抗锯齿（0/1/2），必须在 nativeInit 之前调用。 */
     private static native void nativeSetAA(int level);

@@ -158,21 +158,34 @@ public class MainActivity extends Activity {
         settingsPage.addView(scroll, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
+        // 标题行：左边「设置」，右边一个全局展开/收起（0.1.93 折叠分区配套）
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView settingsTitle = new TextView(this);
         settingsTitle.setText("设置");
         settingsTitle.setTextColor(Color.WHITE);
         settingsTitle.setTextSize(22f);
         settingsTitle.setGravity(Gravity.CENTER);
-        left.addView(settingsTitle);
+        titleRow.addView(settingsTitle, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        left.addView(sectionHeader("游戏与存储"));
+        Button allSecBtn = button("全部展开", v -> {
+            boolean all = toggleAllSections();
+            ((Button) v).setText(all ? "全部收起" : "全部展开");
+        });
+        titleRow.addView(allSecBtn);
+        left.addView(titleRow);
+
+        LinearLayout sec_game = beginSection(left, "游戏与存储", "game");
 
         romText = new TextView(this);
         romText.setTextColor(Color.parseColor("#FFD24C"));
         romText.setTextSize(13f);
         romText.setGravity(Gravity.CENTER);
         romText.setPadding(0, 12, 0, 0);
-        left.addView(romText);
+        sec_game.addView(romText);
 
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
@@ -180,7 +193,7 @@ public class MainActivity extends Activity {
         row1.setPadding(0, 12, 0, 0);
         row1.addView(button("选 ROM 文件", v -> pickRomFile()));
         row1.addView(button("选 ROM 目录", v -> pickRomTree()));
-        left.addView(row1);
+        sec_game.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
@@ -190,7 +203,7 @@ public class MainActivity extends Activity {
         row2.addView(button("重载 ROM", v -> reloadCurrent()));
         autoLoadBtn = button("", v -> toggleAutoLoad());
         row2.addView(autoLoadBtn);
-        left.addView(row2);
+        sec_game.addView(row2);
 
         LinearLayout row3 = new LinearLayout(this);
         row3.setOrientation(LinearLayout.HORIZONTAL);
@@ -198,9 +211,9 @@ public class MainActivity extends Activity {
         row3.setPadding(0, 10, 0, 0);
         row3.addView(button("打开游戏画面", v -> openEmulator()));
         row3.addView(button("副机模式", v -> connectAsClient()));
-        left.addView(row3);
+        sec_game.addView(row3);
 
-        left.addView(sectionHeader("高级：密钥与种子库"));
+        LinearLayout sec_key = beginSection(left, "高级：密钥与种子库", "key");
 
         // 3DS 密钥 / 种子库：只导入用户自己的文件，程序不内置任何密钥
         LinearLayout row4 = new LinearLayout(this);
@@ -209,17 +222,17 @@ public class MainActivity extends Activity {
         row4.setPadding(0, 10, 0, 0);
         row4.addView(button("导入密钥", v -> pickKeysFile()));
         row4.addView(button("导入种子库", v -> pickSeedFile()));
-        left.addView(row4);
+        sec_key.addView(row4);
 
         // 崩溃记录：Android 11 之后 Android/data 用文件管理器进不去，改成应用内导出到「下载」
-        left.addView(sectionHeader("诊断与日志"));
+        LinearLayout sec_diag = beginSection(left, "诊断与日志", "diag");
         LinearLayout row5 = new LinearLayout(this);
         row5.setOrientation(LinearLayout.HORIZONTAL);
         row5.setGravity(Gravity.CENTER);
         row5.setPadding(0, 10, 0, 0);
         row5.addView(button("导出崩溃记录", v -> exportCrashLog()));
         row5.addView(button("设备诊断", v -> showDiag()));
-        left.addView(row5);
+        sec_diag.addView(row5);
 
         // M1 画质实验室（实验性，隐藏在诊断区）：SGSR1 GPU 微基准 + LiteRT NPU 探测。
         // 只在用户明确点击时进入，不加载内核、不改主渲染路径，不影响正常使用。
@@ -230,7 +243,7 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(this, QualityLabActivity.class))));
         rowLab.addView(button("按键映射", v ->
                 startActivity(new Intent(this, InputMappingActivity.class))));
-        left.addView(rowLab);
+        sec_diag.addView(rowLab);
 
         // 彩蛋小游戏（0.1.81）：已常驻上屏自动开局，这里只提供切屏入口
         LinearLayout rowEgg = new LinearLayout(this);
@@ -242,10 +255,10 @@ public class MainActivity extends Activity {
         rowEgg.addView(button("切到下屏（菜单）", v -> {
             if (showingTop) switchScreen();
         }));
-        left.addView(rowEgg);
+        sec_diag.addView(rowEgg);
 
         // 界面布局：主副屏怎么摆、单屏时是否铺满高度、接副屏是否自动切
-        left.addView(sectionHeader("界面布局"));
+        LinearLayout sec_layout = beginSection(left, "界面布局", "layout");
         LinearLayout rowL = new LinearLayout(this);
         rowL.setOrientation(LinearLayout.HORIZONTAL);
         rowL.setGravity(Gravity.CENTER);
@@ -259,7 +272,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         rowL.addView(layoutAutoBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        left.addView(rowL);
+        sec_layout.addView(rowL);
 
         // B 模式的主副大小切换：与游戏内布局面板同一份状态。
         LinearLayout rowMain = new LinearLayout(this);
@@ -268,17 +281,17 @@ public class MainActivity extends Activity {
         rowMain.setPadding(0, dp(4), 0, 0);
         mainSideBtn = button("", v -> toggleMainSide());
         rowMain.addView(mainSideBtn);
-        left.addView(rowMain);
+        sec_layout.addView(rowMain);
 
         // 副屏独立布局：主机端参数管理 + 实时缩略预览（写 RemoteProfile，副屏实时跟随）
-        left.addView(sectionHeader("副屏布局（主机管理）"));
+        LinearLayout sec_remote = beginSection(left, "副屏布局（主机管理）", "remote");
         remotePreview = new RemotePreviewView(this);
         LinearLayout previewBox = new LinearLayout(this);
         previewBox.setOrientation(LinearLayout.VERTICAL);
         previewBox.setBackgroundColor(Color.rgb(16, 20, 26));
         previewBox.addView(remotePreview, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(96)));
-        left.addView(previewBox, new LinearLayout.LayoutParams(
+        sec_remote.addView(previewBox, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         LinearLayout rowRemote1 = new LinearLayout(this);
@@ -289,7 +302,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         rowRemote1.addView(remoteLayoutBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        left.addView(rowRemote1);
+        sec_remote.addView(rowRemote1);
 
         LinearLayout rowRemote2 = new LinearLayout(this);
         rowRemote2.setOrientation(LinearLayout.HORIZONTAL);
@@ -299,10 +312,10 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         rowRemote2.addView(remoteKeysBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        left.addView(rowRemote2);
+        sec_remote.addView(rowRemote2);
 
         // 输入分工与冲突（P4）+ 竖持接口预留（P5）
-        left.addView(sectionHeader("输入分工"));
+        LinearLayout sec_input = beginSection(left, "输入分工", "input");
         LinearLayout rowInput1 = new LinearLayout(this);
         rowInput1.setOrientation(LinearLayout.HORIZONTAL);
         inputLocalBtn = button("", v -> toggleLocalTouch());
@@ -311,7 +324,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         rowInput1.addView(inputRemoteBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        left.addView(rowInput1);
+        sec_input.addView(rowInput1);
 
         LinearLayout rowInput2 = new LinearLayout(this);
         rowInput2.setOrientation(LinearLayout.HORIZONTAL);
@@ -321,10 +334,10 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         rowInput2.addView(portraitSlotBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        left.addView(rowInput2);
+        sec_input.addView(rowInput2);
 
         // 3DS 画质：内部渲染倍率，改完重载 ROM 才生效（NDS 侧暂不受此开关影响）
-        left.addView(sectionHeader("视频"));
+        LinearLayout sec_video = beginSection(left, "视频", "video");
         LinearLayout rowQ = new LinearLayout(this);
         rowQ.setOrientation(LinearLayout.HORIZONTAL);
         rowQ.setGravity(Gravity.CENTER);
@@ -342,7 +355,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         rowQ.addView(flipBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        left.addView(rowQ);
+        sec_video.addView(rowQ);
 
         // 0.1.90：纹理采样（3DS 侧）。双三次柔和 / 最近邻让菜单与对话框文字更锐
         LinearLayout rowQ2 = new LinearLayout(this);
@@ -355,19 +368,19 @@ public class MainActivity extends Activity {
         ndsQBtn = button("", v -> cycleNdsQuality());
         rowQ2.addView(ndsQBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        left.addView(rowQ2);
+        sec_video.addView(rowQ2);
 
         // 状态行挂在主页，设置页不再重复放一份
 
         // 副屏与推流：二维码、网址、端口、在线设备都搬到这里（主界面不再挂二维码）
-        left.addView(sectionHeader("副屏与推流"));
+        LinearLayout sec_stream = beginSection(left, "副屏与推流", "stream");
 
         qrView = new ImageView(this);
         qrView.setScaleType(ImageView.ScaleType.FIT_CENTER);
         LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(320, 320);
         qrLp.gravity = Gravity.CENTER_HORIZONTAL;
         qrView.setLayoutParams(qrLp);
-        left.addView(qrView);
+        sec_stream.addView(qrView);
 
         urlText = new TextView(this);
         urlText.setTextColor(Color.WHITE);
@@ -375,7 +388,7 @@ public class MainActivity extends Activity {
         urlText.setGravity(Gravity.CENTER);
         urlText.setPadding(0, 12, 0, 0);
         urlText.setTextIsSelectable(true);
-        left.addView(urlText);
+        sec_stream.addView(urlText);
 
         qrTip = new TextView(this);
         qrTip.setText("电视/平板：浏览器打开上面的地址即可（手输或扫码等价）");
@@ -383,14 +396,14 @@ public class MainActivity extends Activity {
         qrTip.setTextSize(12f);
         qrTip.setGravity(Gravity.CENTER);
         qrTip.setPadding(0, 8, 0, 0);
-        left.addView(qrTip);
+        sec_stream.addView(qrTip);
 
         deviceText = new TextView(this);
         deviceText.setTextColor(Color.parseColor("#7CFF9B"));
         deviceText.setTextSize(13f);
         deviceText.setGravity(Gravity.CENTER);
         deviceText.setPadding(0, 10, 0, 0);
-        left.addView(deviceText);
+        sec_stream.addView(deviceText);
 
         // 设置页顶部「返回主页」
         backBtn = button("← 返回主页", v -> showHome());
@@ -533,7 +546,16 @@ public class MainActivity extends Activity {
 
         // 3DS 内部渲染倍率读回上次设定，同时给按钮刷文案
         Emulator3DS.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("q3ds", 2));
-        Emulator3DS.setUiSharp(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("tex3ds", 0));
+        // 0.1.93：纹理滤镜改成六档直传。老版本只存了 tex3ds 的 0/1（双三次/最近邻），
+        // 这里做一次迁移，映射到新枚举 2/0，之后以 tex3dsf 为准。
+        android.content.SharedPreferences pref93 = getSharedPreferences("dp_pref", MODE_PRIVATE);
+        int tf93 = pref93.getInt("tex3dsf", -2);
+        if (tf93 == -2) {
+            tf93 = pref93.getInt("tex3ds", 0) == 1 ? 0 : 2;
+            pref93.edit().putInt("tex3dsf", tf93).apply();
+        }
+        Emulator3DS.setTextureFilter(tf93);
+        Emulator3DS.setUiSharp(0);
         EmulatorCore.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("qnds", 2));
         Emulator3DS.setAA(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("aa3ds", 0));
         Emulator3DS.setScreenRotate(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("rot3ds", 3));
@@ -1571,6 +1593,80 @@ public class MainActivity extends Activity {
         return tv;
     }
 
+    // ---- 0.1.93：设置页折叠分组 ----
+    /** key → [标题行, 内容容器]，给"全部展开/收起"用；LinkedHashMap 保住插入顺序 */
+    private final java.util.LinkedHashMap<String, android.view.View[]> sectionParts =
+            new java.util.LinkedHashMap<>();
+
+    /**
+     * 折叠分区：一个可点的标题卡片 + 内容容器。
+     * 默认全收起（8 个分区一屏放得下），状态记在 dp_pref 的 sec_&lt;key&gt;，下次进来保持。
+     * 返回内容容器，本节后续控件都往里加。
+     */
+    private LinearLayout beginSection(LinearLayout parent, String title, String key) {
+        final String prefKey = "sec_" + key;
+        final boolean open = getSharedPreferences("dp_pref", MODE_PRIVATE)
+                .getBoolean(prefKey, false);
+
+        final LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setVisibility(open ? android.view.View.VISIBLE : android.view.View.GONE);
+
+        final TextView head = new TextView(this);
+        head.setText((open ? "▾  " : "▸  ") + title);
+        head.setTextColor(Color.parseColor("#F0C060"));
+        head.setTextSize(14f);
+        head.setTypeface(Typeface.DEFAULT_BOLD);
+        head.setGravity(Gravity.START);
+        head.setPadding(dp(10), dp(12), dp(10), dp(12));
+        android.graphics.drawable.StateListDrawable sb = new android.graphics.drawable.StateListDrawable();
+        sb.addState(new int[]{android.R.attr.state_pressed}, cardBg("#2A4436", "#22382C"));
+        sb.addState(new int[]{}, cardBg("#16241C", "#121D17"));
+        head.setBackground(sb);
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hp.topMargin = dp(6);
+        head.setOnClickListener(v -> {
+            boolean now = body.getVisibility() != android.view.View.VISIBLE;
+            body.setVisibility(now ? android.view.View.VISIBLE : android.view.View.GONE);
+            head.setText((now ? "▾  " : "▸  ") + title);
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                    .putBoolean(prefKey, now).apply();
+        });
+
+        parent.addView(head, hp);
+        parent.addView(body, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        sectionParts.put(key, new android.view.View[]{head, body});
+        return body;
+    }
+
+    /** 全部展开 / 全部收起，返回操作后是否全展开 */
+    private boolean toggleAllSections() {
+        if (sectionParts.isEmpty()) return false;
+        boolean allOpen = true;
+        for (android.view.View[] p : sectionParts.values()) {
+            if (p[1].getVisibility() != android.view.View.VISIBLE) {
+                allOpen = false;
+                break;
+            }
+        }
+        final boolean target = !allOpen;
+        android.content.SharedPreferences.Editor ed =
+                getSharedPreferences("dp_pref", MODE_PRIVATE).edit();
+        for (java.util.Map.Entry<String, android.view.View[]> e : sectionParts.entrySet()) {
+            TextView head = (TextView) e.getValue()[0];
+            android.view.View body = e.getValue()[1];
+            body.setVisibility(target ? android.view.View.VISIBLE : android.view.View.GONE);
+            String t = head.getText().toString();
+            String name = t.length() > 3 ? t.substring(3) : t;
+            head.setText((target ? "▾  " : "▸  ") + name);
+            ed.putBoolean("sec_" + e.getKey(), target);
+        }
+        ed.apply();
+        return target;
+    }
+
     // ---- 主页 ----
 
     /**
@@ -2408,14 +2504,42 @@ public class MainActivity extends Activity {
 
     /** 0.1.90：3DS 纹理采样 —— 双三次（柔和）/ 最近邻（菜单文字更锐）。重载 ROM 生效。 */
     private void toggle3dsTexture() {
-        int v = Emulator3DS.uiSharp() == 0 ? 1 : 0;
-        Emulator3DS.setUiSharp(v);
-        getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("tex3ds", v).apply();
+        // 0.1.93：六档循环。常用档排前面，最近邻放最后（只给"像素完美"党）
+        final int[] cyc = {2, 5, 4, 3, 1, 0};
+        int cur = Emulator3DS.textureFilter();
+        int idx = 0;
+        for (int i = 0; i < cyc.length; i++) if (cyc[i] == cur) idx = i;
+        int v = cyc[(idx + 1) % cyc.length];
+        Emulator3DS.setTextureFilter(v);
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("tex3dsf", v).apply();
         updateQualityBtn();
-        Toast.makeText(this, v == 1
-                        ? "3DS 纹理：最近邻（文字更锐，3D 贴图带锯齿，重载生效）"
-                        : "3DS 纹理：双三次（3D 更柔和，重载生效）",
-                Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "3DS 纹理：" + texFilterName(v)
+                + "（重载 ROM 生效）\n" + texFilterNote(v), Toast.LENGTH_SHORT).show();
+    }
+
+    /** 0.1.93：纹理滤镜名，对应内核 Settings::TextureFilter 枚举 */
+    static String texFilterName(int v) {
+        switch (v) {
+            case 0: return "最近邻";
+            case 1: return "Anime4K";
+            case 2: return "双三次";
+            case 3: return "ScaleForce";
+            case 4: return "xBRZ";
+            case 5: return "MMPX";
+            default: return "默认";
+        }
+    }
+
+    private static String texFilterNote(int v) {
+        switch (v) {
+            case 0: return "硬边像素风，文字最锐，3D 贴图有锯齿";
+            case 1: return "边缘增强最激进，偶尔出光晕";
+            case 2: return "最柔和，3D 贴图干净（默认）";
+            case 3: return "UI/文字锐利，适合 2D 界面多的游戏";
+            case 4: return "边缘圆润、卡通化，适合手绘风";
+            case 5: return "像素画/卡通最强的一档，不糊不造白边";
+            default: return "";
+        }
     }
 
     /**
@@ -2439,7 +2563,7 @@ public class MainActivity extends Activity {
         int q = Emulator3DS.quality();
         qualityBtn.setText(q == 1 ? "3DS 画质：1x 原生" : "3DS 画质：" + q + "x（重载生效）");
         if (texBtn != null) {
-            texBtn.setText(Emulator3DS.uiSharp() == 0 ? "纹理：双三次" : "纹理：最近邻");
+            texBtn.setText("纹理：" + texFilterName(Emulator3DS.textureFilter()));
         }
         if (ndsQBtn != null) {
             ndsQBtn.setText("NDS 画质：" + EmulatorCore.quality() + "x");

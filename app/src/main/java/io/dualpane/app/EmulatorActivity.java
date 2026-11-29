@@ -139,9 +139,12 @@ public class EmulatorActivity extends Activity {
     private String bottomSid = "nds.bottom";
     private int lastShown = -1;
     private boolean pixelPerfect = true;
-    /** 0.1.90 前端滤镜档位：0=关（原路径）1=保边 2=锐利(Catmull-Rom) */
+    /** 0.1.90 前端滤镜档位：0=关（原路径）1=保边 2=锐利(Catmull-Rom) 3=像素画 4=锐利+ */
     private int currentFilter = 0;
+    /** 0.1.93 色彩档：0 关 / 1 标准 / 2 NDS LCD / 3 3DS 浓艳 */
+    private int currentTint = 0;
     private TextView filterBtn;
+    private TextView tintBtn;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -253,8 +256,15 @@ public class EmulatorActivity extends Activity {
         // 纯最近邻像素宽窄不匀）；3DS 默认「锐利」（Catmull-Rom，800→1080 收边）。
         currentFilter = pref.getInt(is3ds ? "filter3ds" : "filternds",
                 is3ds ? ScreenView.FILTER_SHARP : ScreenView.FILTER_EDGE);
+        currentFilter = normalize(currentFilter, filterCycle(is3ds));
         topView.setFilterMode(currentFilter);
         bottomView.setFilterMode(currentFilter);
+
+        // 0.1.93：色彩档默认关，按内核各记一份
+        currentTint = normalize(pref.getInt(is3ds ? "tint3ds" : "tintnds", 0),
+                tintCycle(is3ds));
+        topView.setTintMode(currentTint);
+        bottomView.setTintMode(currentTint);
 
         modeBtn = new TextView(this);
         modeBtn.setTextColor(Color.parseColor("#CCFFFFFF"));
@@ -750,12 +760,61 @@ public class EmulatorActivity extends Activity {
         static final int FILTER_OFF = 0;
         static final int FILTER_EDGE = 1;
         static final int FILTER_SHARP = 2;
+        /** 0.1.93：像素画档 —— Scale2x 规则单 pass 化，NDS 256×192 放大专用 */
+        static final int FILTER_PIXEL = 3;
+        /** 0.1.93：Catmull-Rom + 限幅锐化（RCAS），3DS 非整数 1.35 倍放大用 */
+        static final int FILTER_FSR1 = 4;
+        /** 内部档：仅开了色彩校正、没开滤镜时用的直通采样，不暴露给 UI */
+        static final int FILTER_PLAIN = 5;
+
+        // ---- 0.1.93：色彩校正（与滤镜正交，可叠加）----
+        static final int TINT_OFF = 0;
+        /** 标准增强：gamma 2.2 校正 + 轻微提饱和，两内核都适用 */
+        static final int TINT_STD = 1;
+        /** NDS LCD 模拟：原机屏偏淡、对比低，压饱和 + 抬黑位 */
+        static final int TINT_LCD = 2;
+        /** 3DS 浓艳：原机 IPS 屏饱和度高，提饱和 + 轻微压暗高光 */
+        static final int TINT_VIVID = 3;
+
         private int filterMode = FILTER_OFF;
+        private int tintMode = TINT_OFF;
         private final Paint fpaint = new Paint();
         private final RectF dstRect = new RectF();
-        private android.graphics.RuntimeShader shEdge, shSharp;
+        private android.graphics.RuntimeShader shEdge, shSharp, shPixel, shFsr, shPlain;
         private BitmapShader bsh;
         private Bitmap bshSrc;
+
+        /**
+         * 统一拼装：所有滤镜共用「逆变换 + 色彩校正」两段前缀，
+         * 各自只写自己的采样主体。色彩校正放在每个 shader 末尾，
+         * 这样开滤镜和只开色彩走的是同一套逻辑，不会出现「滤镜一开色彩就丢」。
+         */
+        private static String agsl(String body) {
+            return "uniform shader uTex;\n"
+                    + "uniform float uA, uB, uC, uD, uE, uF;\n"
+                    + "uniform float uGamma, uSat, uGainR, uGainG, uGainB, uLift;\n"
+                    + "float2 toTex(float2 c) {\n"
+                    + "  return float2(uA * c.x + uC * c.y + uE, uB * c.x + uD * c.y + uF);\n"
+                    + "}\n"
+                    + "float dpLum(float3 v) {\n"
+                    + "  return dot(v, float3(0.299, 0.587, 0.114));\n"
+                    + "}\n"
+                    + "half3 dpTone(half3 c) {\n"
+                    + "  float3 v = float3(c.r, c.g, c.b);\n"
+                    + "  float ig = 1.0 / max(uGamma, 0.05);\n"
+                    + "  v = float3(pow(max(v.x, 0.0), ig), pow(max(v.y, 0.0), ig), pow(max(v.z, 0.0), ig));\n"
+                    + "  v = v * float3(uGainR, uGainG, uGainB);\n"
+                    + "  float l = dpLum(v);\n"
+                    + "  v = mix(float3(l, l, l), v, uSat);\n"
+                    + "  v = v + uLift * (1.0 - v);\n"
+                    + "  return half3(half(clamp(v.x, 0.0, 1.0)), half(clamp(v.y, 0.0, 1.0)), half(clamp(v.z, 0.0, 1.0)));\n"
+                    + "}\n"
+                    + "bool dpSame(half3 a, half3 b) {\n"
+                    + "  half3 d = abs(a - b);\n"
+                    + "  return d.r < half(0.004) && d.g < half(0.004) && d.b < half(0.004);\n"
+                    + "}\n"
+                    + body;
+        }
 
         /**
          * 保边滤波（NDS 主力）：平坦处双线性，边缘处直接取最近邻。
@@ -763,13 +822,8 @@ public class EmulatorActivity extends Activity {
          * 移动时抖动；纯双线性又整片发糊。按 2×2 邻居的亮度落差判断"是不是边"，
          * 只在高对比处锁定像素格，其余交给双线性。
          */
-        private static final String AGSL_EDGE =
-                "uniform shader uTex;\n"
-                        + "uniform float uA, uB, uC, uD, uE, uF;\n"
-                        + "float2 toTex(float2 c) {\n"
-                        + "  return float2(uA * c.x + uC * c.y + uE, uB * c.x + uD * c.y + uF);\n"
-                        + "}\n"
-                        + "half4 main(float2 coord) {\n"
+        private static final String AGSL_EDGE = agsl(
+                "half4 main(float2 coord) {\n"
                         + "  float2 p = toTex(coord) - 0.5;\n"
                         + "  float2 g = floor(p);\n"
                         + "  float2 f = p - g;\n"
@@ -778,27 +832,23 @@ public class EmulatorActivity extends Activity {
                         + "  half4 c01 = uTex.eval(g + float2(0.5, 1.5));\n"
                         + "  half4 c11 = uTex.eval(g + float2(1.5, 1.5));\n"
                         + "  half4 bil = mix(mix(c00, c10, half(f.x)), mix(c01, c11, half(f.x)), half(f.y));\n"
-                        + "  float l00 = 0.299 * float(c00.r) + 0.587 * float(c00.g) + 0.114 * float(c00.b);\n"
-                        + "  float l10 = 0.299 * float(c10.r) + 0.587 * float(c10.g) + 0.114 * float(c10.b);\n"
-                        + "  float l01 = 0.299 * float(c01.r) + 0.587 * float(c01.g) + 0.114 * float(c01.b);\n"
-                        + "  float l11 = 0.299 * float(c11.r) + 0.587 * float(c11.g) + 0.114 * float(c11.b);\n"
+                        + "  float l00 = dpLum(float3(c00.r, c00.g, c00.b));\n"
+                        + "  float l10 = dpLum(float3(c10.r, c10.g, c10.b));\n"
+                        + "  float l01 = dpLum(float3(c01.r, c01.g, c01.b));\n"
+                        + "  float l11 = dpLum(float3(c11.r, c11.g, c11.b));\n"
                         + "  float hi = max(max(l00, l10), max(l01, l11));\n"
                         + "  float lo = min(min(l00, l10), min(l01, l11));\n"
                         + "  half4 nn = f.x < 0.5 ? (f.y < 0.5 ? c00 : c01) : (f.y < 0.5 ? c10 : c11);\n"
-                        + "  return mix(bil, nn, half(smoothstep(0.10, 0.38, hi - lo)));\n"
-                        + "}\n";
+                        + "  half4 o = mix(bil, nn, half(smoothstep(0.10, 0.38, hi - lo)));\n"
+                        + "  return half4(dpTone(o.rgb), o.a);\n"
+                        + "}\n");
 
         /**
          * Catmull-Rom（3DS 主力）：B=0 / C=0.5 的三次核，比双线性锐、比 Lanczos 收敛快，
          * 在 1.3~1.4 倍放大下能把 800 宽拉到 1080 而不糊成一片。
          */
-        private static final String AGSL_SHARP =
-                "uniform shader uTex;\n"
-                        + "uniform float uA, uB, uC, uD, uE, uF;\n"
-                        + "float2 toTex(float2 c) {\n"
-                        + "  return float2(uA * c.x + uC * c.y + uE, uB * c.x + uD * c.y + uF);\n"
-                        + "}\n"
-                        + "float crW(float d) {\n"
+        private static final String AGSL_SHARP = agsl(
+                "float crW(float d) {\n"
                         + "  if (d < 1.0) return 1.5 * d * d * d - 2.5 * d * d + 1.0;\n"
                         + "  if (d < 2.0) return -0.5 * d * d * d + 2.5 * d * d - 4.0 * d + 2.0;\n"
                         + "  return 0.0;\n"
@@ -807,22 +857,121 @@ public class EmulatorActivity extends Activity {
                         + "  float2 p = toTex(coord) - 0.5;\n"
                         + "  float2 g = floor(p);\n"
                         + "  float2 f = p - g;\n"
-                        + "  float4 acc = float4(0.0);\n"
+                        + "  half3 acc = half3(0.0);\n"
+                        + "  half aAcc = half(0.0);\n"
                         + "  float wsum = 0.0;\n"
                         + "  for (int j = -1; j <= 2; j++) {\n"
                         + "    for (int i = -1; i <= 2; i++) {\n"
                         + "      float w = crW(abs(float(i) - f.x)) * crW(abs(float(j) - f.y));\n"
                         + "      if (w > 0.0) {\n"
                         + "        half4 s = uTex.eval(g + float2(float(i) + 0.5, float(j) + 0.5));\n"
-                        + "        acc = acc + w * float4(s.r, s.g, s.b, s.a);\n"
+                        + "        acc = acc + half3(half(w * float(s.r)), half(w * float(s.g)), half(w * float(s.b)));\n"
+                        + "        aAcc = aAcc + half(w * float(s.a));\n"
                         + "        wsum = wsum + w;\n"
                         + "      }\n"
                         + "    }\n"
                         + "  }\n"
-                        + "  if (wsum <= 0.0) return uTex.eval(p + 0.5);\n"
-                        + "  float4 o = acc / wsum;\n"
-                        + "  return half4(half(o.r), half(o.g), half(o.b), half(o.a));\n"
-                        + "}\n";
+                        + "  if (wsum <= 0.0) { half4 s0 = uTex.eval(p + 0.5); return half4(dpTone(s0.rgb), s0.a); }\n"
+                        + "  half hw = half(wsum);\n"
+                        + "  half4 o = half4(acc / hw, aAcc / hw);\n"
+                        + "  return half4(dpTone(o.rgb), o.a);\n"
+                        + "}\n");
+
+        /**
+         * 像素画档（0.1.93，NDS）：Scale2x / EPX 的规则单 pass 化。
+         * 原来的双线性把 8×8 的点阵字糊成灰块，纯最近邻又在 3.9 倍非整数下让像素宽窄不一。
+         * Scale2x 的做法是：只当某个角上两个邻居同色、且与对边邻居不同色时，把那个角"推平"，
+         * 于是阶梯被削掉而图案不变。单 pass 里用 f 落在哪个子象限选对应角的规则即可。
+         * 注意这不是完整 MMPX（MMPX 有 16 种模式匹配），是它的简化前身，效果取向一致。
+         */
+        private static final String AGSL_PIXEL = agsl(
+                "half4 main(float2 coord) {\n"
+                        + "  float2 p = toTex(coord) - 0.5;\n"
+                        + "  float2 g = floor(p);\n"
+                        + "  float2 f = p - g;\n"
+                        + "  half4 C = uTex.eval(g + float2(0.5, 0.5));\n"
+                        + "  half4 U = uTex.eval(g + float2(0.5, -0.5));\n"
+                        + "  half4 D = uTex.eval(g + float2(0.5, 1.5));\n"
+                        + "  half4 L = uTex.eval(g + float2(-0.5, 0.5));\n"
+                        + "  half4 R = uTex.eval(g + float2(1.5, 0.5));\n"
+                        + "  half4 o = C;\n"
+                        + "  if (f.x < 0.5) {\n"
+                        + "    if (f.y < 0.5) {\n"
+                        + "      if (dpSame(L.rgb, U.rgb) && !dpSame(L.rgb, D.rgb) && !dpSame(U.rgb, R.rgb)) o = U;\n"
+                        + "    } else {\n"
+                        + "      if (dpSame(L.rgb, D.rgb) && !dpSame(L.rgb, U.rgb) && !dpSame(D.rgb, R.rgb)) o = D;\n"
+                        + "    }\n"
+                        + "  } else {\n"
+                        + "    if (f.y < 0.5) {\n"
+                        + "      if (dpSame(R.rgb, U.rgb) && !dpSame(R.rgb, D.rgb) && !dpSame(U.rgb, L.rgb)) o = U;\n"
+                        + "    } else {\n"
+                        + "      if (dpSame(R.rgb, D.rgb) && !dpSame(R.rgb, U.rgb) && !dpSame(D.rgb, L.rgb)) o = D;\n"
+                        + "    }\n"
+                        + "  }\n"
+                        + "  return half4(dpTone(o.rgb), o.a);\n"
+                        + "}\n");
+
+        /**
+         * 锐利+（0.1.93，3DS）：Catmull-Rom 采样 + 亮度域限幅锐化。
+         * 后级来自 AMD FSR1 的 RCAS 思想：按局部对比度反比给锐化量，平坦处强、边缘处弱，
+         * 这样提锐度但不出白边/黑边。完整 EASU（长短轴各向异性）需要 12 tap 与方向估计，
+         * 单 pass 里性价比不合适，这里只取后级；EASU 留作后续。
+         */
+        private static final String AGSL_FSR = agsl(
+                "float crW2(float d) {\n"
+                        + "  if (d < 1.0) return 1.5 * d * d * d - 2.5 * d * d + 1.0;\n"
+                        + "  if (d < 2.0) return -0.5 * d * d * d + 2.5 * d * d - 4.0 * d + 2.0;\n"
+                        + "  return 0.0;\n"
+                        + "}\n"
+                        + "half4 main(float2 coord) {\n"
+                        + "  float2 p = toTex(coord) - 0.5;\n"
+                        + "  float2 g = floor(p);\n"
+                        + "  float2 f = p - g;\n"
+                        + "  half3 acc = half3(0.0);\n"
+                        + "  float wsum = 0.0;\n"
+                        + "  for (int j = -1; j <= 2; j++) {\n"
+                        + "    for (int i = -1; i <= 2; i++) {\n"
+                        + "      float w = crW2(abs(float(i) - f.x)) * crW2(abs(float(j) - f.y));\n"
+                        + "      if (w > 0.0) {\n"
+                        + "        half4 s = uTex.eval(g + float2(float(i) + 0.5, float(j) + 0.5));\n"
+                        + "        acc = acc + half3(half(w * float(s.r)), half(w * float(s.g)), half(w * float(s.b)));\n"
+                        + "        wsum = wsum + w;\n"
+                        + "      }\n"
+                        + "    }\n"
+                        + "  }\n"
+                        + "  half4 c00 = uTex.eval(g + float2(0.5, 0.5));\n"
+                        + "  half4 c10 = uTex.eval(g + float2(1.5, 0.5));\n"
+                        + "  half4 c01 = uTex.eval(g + float2(0.5, 1.5));\n"
+                        + "  half4 c11 = uTex.eval(g + float2(1.5, 1.5));\n"
+                        + "  half3 base = wsum > 0.0 ? acc / half(wsum) : c00.rgb;\n"
+                        + "  float l00 = dpLum(float3(c00.r, c00.g, c00.b));\n"
+                        + "  float l10 = dpLum(float3(c10.r, c10.g, c10.b));\n"
+                        + "  float l01 = dpLum(float3(c01.r, c01.g, c01.b));\n"
+                        + "  float l11 = dpLum(float3(c11.r, c11.g, c11.b));\n"
+                        + "  float lo = min(min(l00, l10), min(l01, l11));\n"
+                        + "  float hi = max(max(l00, l10), max(l01, l11));\n"
+                        + "  float amp = max(hi - lo, 0.004);\n"
+                        + "  float k = 0.20 / (1.0 + amp * 5.0);\n"
+                        + "  float neigh = (l00 + l10 + l01 + l11) * 0.25;\n"
+                        + "  float lc = dpLum(float3(base.r, base.g, base.b));\n"
+                        + "  float dl = (lc - neigh) * k;\n"
+                        + "  float3 res = clamp(float3(float(base.r), float(base.g), float(base.b)) + float3(dl, dl, dl), 0.0, 1.0);\n"
+                        + "  return half4(dpTone(half3(half(res.x), half(res.y), half(res.z))), c00.a);\n"
+                        + "}\n");
+
+        /** 直通档（内部）：只做双线性 + 色彩校正，给"没开滤镜但开了调色"用 */
+        private static final String AGSL_PLAIN = agsl(
+                "half4 main(float2 coord) {\n"
+                        + "  float2 p = toTex(coord) - 0.5;\n"
+                        + "  float2 g = floor(p);\n"
+                        + "  float2 f = p - g;\n"
+                        + "  half4 c00 = uTex.eval(g + float2(0.5, 0.5));\n"
+                        + "  half4 c10 = uTex.eval(g + float2(1.5, 0.5));\n"
+                        + "  half4 c01 = uTex.eval(g + float2(0.5, 1.5));\n"
+                        + "  half4 c11 = uTex.eval(g + float2(1.5, 1.5));\n"
+                        + "  half4 o = mix(mix(c00, c10, half(f.x)), mix(c01, c11, half(f.x)), half(f.y));\n"
+                        + "  return half4(dpTone(o.rgb), o.a);\n"
+                        + "}\n");
 
         ScreenView(Context ctx) {
             super(ctx);
@@ -954,6 +1103,51 @@ public class EmulatorActivity extends Activity {
             return filterMode;
         }
 
+        /** 0.1.93：色彩档（0 关 / 1 标准 / 2 NDS LCD / 3 3DS 浓艳），与滤镜正交 */
+        void setTintMode(int m) {
+            if (tintMode == m) return;
+            tintMode = m;
+            invalidate();
+        }
+
+        int tintMode() {
+            return tintMode;
+        }
+
+        /** 实际要跑的档：开了调色但没开滤镜时，用直通档把调色走一遍 */
+        private int effectiveMode() {
+            if (filterMode != FILTER_OFF) return filterMode;
+            return tintMode != TINT_OFF ? FILTER_PLAIN : FILTER_OFF;
+        }
+
+        /**
+         * 色彩档参数：gamma / 饱和度 / RGB 增益 / 黑位抬升。
+         * NDS 原机 LCD：偏淡、对比低、略偏绿 → 降饱和、抬黑位。
+         * 3DS 原机 IPS：饱和度高、暗部压得深 → 提饱和、轻微压暗。
+         */
+        private void applyTintUniforms(android.graphics.RuntimeShader sh) {
+            float gamma = 1.0f, sat = 1.0f, gr = 1f, gg = 1f, gb = 1f, lift = 0f;
+            switch (tintMode) {
+                case TINT_STD:
+                    gamma = 1.05f; sat = 1.06f; gr = 1.01f; gg = 1.00f; gb = 1.00f; lift = 0.004f;
+                    break;
+                case TINT_LCD:
+                    gamma = 0.96f; sat = 0.88f; gr = 0.99f; gg = 1.01f; gb = 0.98f; lift = 0.022f;
+                    break;
+                case TINT_VIVID:
+                    gamma = 1.10f; sat = 1.16f; gr = 1.02f; gg = 1.00f; gb = 0.99f; lift = 0f;
+                    break;
+                default:
+                    break;
+            }
+            sh.setFloatUniform("uGamma", gamma);
+            sh.setFloatUniform("uSat", sat);
+            sh.setFloatUniform("uGainR", gr);
+            sh.setFloatUniform("uGainG", gg);
+            sh.setFloatUniform("uGainB", gb);
+            sh.setFloatUniform("uLift", lift);
+        }
+
         /**
          * 用 AGSL 采样一次，返回 true 表示这帧已画完。
          * 任何一步失败（API<31 / shader 编译失败 / 矩阵不可逆）都返回 false 并永久关闭滤镜，
@@ -961,8 +1155,10 @@ public class EmulatorActivity extends Activity {
          */
         private boolean drawFiltered(Canvas canvas) {
             if (android.os.Build.VERSION.SDK_INT < 31) return false;
+            int mode = effectiveMode();
+            if (mode == FILTER_OFF) return false;
             try {
-                android.graphics.RuntimeShader sh = shaderFor(filterMode);
+                android.graphics.RuntimeShader sh = shaderFor(mode);
                 if (sh == null) return false;
                 if (bsh == null || bshSrc != bmp) {
                     bsh = new BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
@@ -980,6 +1176,7 @@ public class EmulatorActivity extends Activity {
                 sh.setFloatUniform("uD", m[4]);
                 sh.setFloatUniform("uE", m[2]);
                 sh.setFloatUniform("uF", m[5]);
+                applyTintUniforms(sh);
                 sh.setInputShader("uTex", bsh);
                 fpaint.reset();
                 fpaint.setShader(sh);
@@ -1006,6 +1203,18 @@ public class EmulatorActivity extends Activity {
                 if (mode == FILTER_SHARP) {
                     if (shSharp == null) shSharp = new android.graphics.RuntimeShader(AGSL_SHARP);
                     return shSharp;
+                }
+                if (mode == FILTER_PIXEL) {
+                    if (shPixel == null) shPixel = new android.graphics.RuntimeShader(AGSL_PIXEL);
+                    return shPixel;
+                }
+                if (mode == FILTER_FSR1) {
+                    if (shFsr == null) shFsr = new android.graphics.RuntimeShader(AGSL_FSR);
+                    return shFsr;
+                }
+                if (mode == FILTER_PLAIN) {
+                    if (shPlain == null) shPlain = new android.graphics.RuntimeShader(AGSL_PLAIN);
+                    return shPlain;
                 }
             } catch (Throwable t) {
                 android.util.Log.w("DP", "AGSL 编译失败: " + t);
@@ -1127,7 +1336,50 @@ public class EmulatorActivity extends Activity {
     }
 
     private static String filterName(int m) {
-        return m == 1 ? "保边" : (m == 2 ? "锐利" : "关");
+        switch (m) {
+            case 1: return "保边";
+            case 2: return "锐利";
+            case 3: return "像素画";
+            case 4: return "锐利+";
+            default: return "关";
+        }
+    }
+
+    private static String tintName(int m) {
+        switch (m) {
+            case 1: return "标准";
+            case 2: return "LCD 淡色";
+            case 3: return "浓艳";
+            default: return "关";
+        }
+    }
+
+    /** 每个内核只给自己合适的档：NDS 是 2D 位图（保边/像素画），3DS 是 3D 渲染（锐利/锐利+） */
+    private static int[] filterCycle(boolean is3ds) {
+        return is3ds
+                ? new int[]{ScreenView.FILTER_OFF, ScreenView.FILTER_SHARP, ScreenView.FILTER_FSR1}
+                : new int[]{ScreenView.FILTER_OFF, ScreenView.FILTER_EDGE, ScreenView.FILTER_PIXEL};
+    }
+
+    private int[] filterCycle() {
+        return filterCycle(core instanceof Emulator3DS);
+    }
+
+    /** 色彩档：NDS 用 LCD 淡色，3DS 用浓艳 */
+    private static int[] tintCycle(boolean is3ds) {
+        return is3ds
+                ? new int[]{ScreenView.TINT_OFF, ScreenView.TINT_STD, ScreenView.TINT_VIVID}
+                : new int[]{ScreenView.TINT_OFF, ScreenView.TINT_STD, ScreenView.TINT_LCD};
+    }
+
+    private int[] tintCycle() {
+        return tintCycle(core instanceof Emulator3DS);
+    }
+
+    /** 升级上来时旧存档值可能不在本内核档位表里（比如 3DS 存了 NDS 的"保边"），归一到推荐档 */
+    private static int normalize(int cur, int[] cycle) {
+        for (int v : cycle) if (v == cur) return cur;
+        return cycle.length > 1 ? cycle[1] : 0;
     }
 
     private void setFilter(int m) {
@@ -1137,6 +1389,14 @@ public class EmulatorActivity extends Activity {
         // 按内核分别记，NDS 与 3DS 的最佳档位不一样
         getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
                 .putInt(core instanceof Emulator3DS ? "filter3ds" : "filternds", m).apply();
+    }
+
+    private void setTint(int m) {
+        currentTint = m;
+        topView.setTintMode(m);
+        bottomView.setTintMode(m);
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                .putInt(core instanceof Emulator3DS ? "tint3ds" : "tintnds", m).apply();
     }
 
     private void setKey(int bit, boolean down) {
@@ -1416,11 +1676,34 @@ public class EmulatorActivity extends Activity {
         // 0.1.90：前端滤镜（每屏最后一次采样的算法）
         filterBtn = quickText("滤镜：" + filterName(currentFilter));
         filterBtn.setOnClickListener(v -> {
-            int next = (currentFilter + 1) % 3;
+            int[] cyc = filterCycle();
+            int next = cyc[0];
+            for (int i = 0; i < cyc.length; i++) {
+                if (cyc[i] == currentFilter) {
+                    next = cyc[(i + 1) % cyc.length];
+                    break;
+                }
+            }
             setFilter(next);
             filterBtn.setText("滤镜：" + filterName(next));
         });
         addQuickRow(filterBtn);
+
+        // 0.1.93：色彩档（NDS 淡色 / 3DS 浓艳），与滤镜正交，可以叠着开
+        tintBtn = quickText("色彩：" + tintName(currentTint));
+        tintBtn.setOnClickListener(v -> {
+            int[] cyc = tintCycle();
+            int next = cyc[0];
+            for (int i = 0; i < cyc.length; i++) {
+                if (cyc[i] == currentTint) {
+                    next = cyc[(i + 1) % cyc.length];
+                    break;
+                }
+            }
+            setTint(next);
+            tintBtn.setText("色彩：" + tintName(next));
+        });
+        addQuickRow(tintBtn);
         TextView layoutNext = quickText("布局：" + DisplayProfile.name(
                 layoutSpec == null ? DisplayProfile.MODE_POCKET : layoutSpec.mode));
         layoutNext.setOnClickListener(v -> {
