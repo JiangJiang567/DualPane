@@ -3,6 +3,7 @@ package io.dualpane.app;
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.net.Uri;
 import android.opengl.GLES30;
@@ -55,22 +56,45 @@ public class QualityLabActivity extends Activity {
     /** 关键步骤留痕，出问题直接看这段（同时写 logcat） */
     private final StringBuilder diagLog = new StringBuilder();
     private LinearLayout abRow;
-    private Button btnSample, btnRun, btnNpu, btnExport;
+    private Button btnSample, btnRun, btnNpu, btnExport, btnLong;
     private Button[] sampleBtns;
+    /** 结果区里的 1:1 放大镜（三后端 × 三区域，原尺寸不缩放） */
+    private ImageView zoomView;
+    private TextView longText;
 
-    private static final String[] SAMPLES = {"测试图 A：色条+网格", "测试图 B：文字+斜线"};
-    // 保留字段仅为兼容历史 JSON；0.1.70 起页面不再加载游戏截图，避免误认为进了游戏。
+    /**
+     * 样本来源：两张合成图（只看算法本身）+ 一张 NDS 真帧（像素画/菜单文字的真实表现）
+     * + 相册任选（3DS 真帧由用户自己出图，避免拿别人的截图特征当结论）。
+     *
+     * 早先为了「别让人误以为进了游戏」把真帧样本关掉了；M1 收尾要的是真帧 A/B，
+     * 所以恢复，并在标签里写明是「真帧样本」而不是游戏画面。
+     */
+    private static final String[] SAMPLES = {
+            "A 色条+网格", "B 文字+斜线", "NDS 真帧", "相册选图"
+    };
     private static final String[] SAMPLE_ASSETS = {
             "srlab/sample_nds_top.png", "srlab/sample_nds_bottom.png"
     };
+    /** 相册来图的像素上限：4x 后不超过 2048，既看得清，又不会在低端机上 OOM。 */
+    private static final int SAMPLE_MAX_SIDE = 512;
     private int sampleIndex = 0;
+    private Bitmap pickedBitmap;
+    private String pickedLabel = "";
+    /** NDS 真帧（assets 里的 256×192 实拍），懒加载后复用 */
+    private Bitmap ndsFrame;
+    /** 相册选图请求码（与导出的 3101/3102 区分开） */
+    private static final int REQ_PICK_IMAGE = 3103;
 
     private final List<SgsrBenchmark.Result> lastResults = new ArrayList<>();
+    private final List<SgsrBenchmark.SegResult> longSegs = new ArrayList<>();
     private String lastNpuLog = "";
 
     /** 跑分：预热/计时帧数。原来 30+200，帧数只影响统计稳定度，降到 20+120 让首轮结果快一倍。 */
     private static final int BENCH_WARMUP = 20;
     private static final int BENCH_FRAMES = 120;
+    /** 长跑：30 秒分 3 段（0-10 / 10-20 / 20-30），段间 P50 抬升即热降频。 */
+    private static final int LONG_SECONDS = 30;
+    private static final int LONG_SEGMENTS = 3;
     /** 看门狗：超过这个时间没拿到结果，就明确告诉用户超时，而不是一直「跑分中…」 */
     private static final long BENCH_TIMEOUT_MS = 90_000L;
 
@@ -80,6 +104,8 @@ public class QualityLabActivity extends Activity {
     private Thread benchThread;
     /** 本次跑分是否已经出结论（用于看门狗判断） */
     private volatile boolean benchDone = true;
+    /** 长跑是否在跑（长跑有独立看门狗，阈值不同） */
+    private volatile boolean longRunning = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -131,6 +157,8 @@ public class QualityLabActivity extends Activity {
         for (int i = 0; i < SAMPLES.length; i++) {
             final int idx = i;
             sampleBtns[i] = smallBtn(SAMPLES[i], v -> selectSample(idx));
+            sampleBtns[i].setMaxLines(1);
+            sampleBtns[i].setPadding(dp(2), 0, dp(2), 0);
             sampleRow.addView(sampleBtns[i], lpWeight());
         }
         root.addView(sampleRow, new LinearLayout.LayoutParams(
@@ -141,6 +169,14 @@ public class QualityLabActivity extends Activity {
         btnRun.setTextColor(Color.WHITE);
         btnRun.setBackgroundColor(Color.rgb(46, 104, 168));
         root.addView(btnRun, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 长跑：单帧 P50 看不出降频，连续跑 30 秒、分 3 段各取 P50 才看得出来。
+        btnLong = bigBtn("⏱ 长跑 " + LONG_SECONDS + " 秒（稳定性 / 热降频，只跑 SGSR1）",
+                v -> runLongRun());
+        btnLong.setTextColor(Color.WHITE);
+        btnLong.setBackgroundColor(Color.rgb(58, 96, 66));
+        root.addView(btnLong, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // 自检行：进页面就跑一次离屏 GL，把「能不能跑」直接写在按钮下面，
@@ -175,17 +211,34 @@ public class QualityLabActivity extends Activity {
         abRow = new LinearLayout(this);
         abRow.setOrientation(LinearLayout.HORIZONTAL);
         HorizontalScrollView abScroll = new HorizontalScrollView(this);
-        abScroll.addView(abRow);
+        // WRAP_CONTENT 而不是默认的 MATCH_PARENT：否则横排缩略图会被父容器宽度裁掉
+        abScroll.addView(abRow, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         panel.addView(abScroll);
 
-        panel.addView(section("② LiteRT NPU 可达性探测（Play services / Hexagon）"));
+        // 三张整图缩到 240 宽看的是「整体观感」，判断伪影必须看 1:1 原尺寸裁切。
+        panel.addView(section("② 1:1 放大镜（原尺寸裁切不缩放 —— 看伪影看这张）"));
+        zoomView = new ImageView(this);
+        zoomView.setAdjustViewBounds(true);
+        zoomView.setBackgroundColor(Color.rgb(12, 12, 14));
+        HorizontalScrollView zoomScroll = new HorizontalScrollView(this);
+        zoomScroll.addView(zoomView, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(zoomScroll);
+
+        panel.addView(section("③ 长跑 " + LONG_SECONDS + " 秒（段间 P50 抬升 = 热降频）"));
+        longText = monoText("尚未长跑。\n点上方绿色按钮，只用 SGSR1 连续绘制 "
+                + LONG_SECONDS + " 秒，按 " + (LONG_SECONDS / LONG_SEGMENTS) + " 秒分段给 P50/P95。");
+        panel.addView(longText);
+
+        panel.addView(section("④ LiteRT NPU 可达性探测（Play services / Hexagon）"));
         btnNpu = bigBtn("探测 NPU delegate 是否可达", v -> runNpuProbe());
         panel.addView(btnNpu);
         npuText = monoText("尚未探测。\n探测只读设备状态，不改任何设置。");
         panel.addView(npuText);
 
-        panel.addView(section("③ 导出（回传给开发者）"));
-        btnExport = bigBtn("导出结果 JSON + A/B 图片到「下载」", v -> exportAll());
+        panel.addView(section("⑤ 导出（回传给开发者）"));
+        btnExport = bigBtn("导出结果 JSON + 放大镜对比图", v -> exportAll());
         btnExport.setEnabled(false);
         panel.addView(btnExport);
 
@@ -269,10 +322,91 @@ public class QualityLabActivity extends Activity {
     }
 
     private void selectSample(int idx) {
+        // 「相册选图」是先选后切：用户在系统相册取消，就留在原来的样本上
+        if (idx == 3) {
+            Intent it = new Intent(Intent.ACTION_GET_CONTENT);
+            it.setType("image/*");
+            it.addCategory(Intent.CATEGORY_OPENABLE);
+            try {
+                startActivityForResult(Intent.createChooser(it, "选一张真帧（3DS 截图）"),
+                        REQ_PICK_IMAGE);
+            } catch (Throwable t) {
+                Toast.makeText(this, "打不开相册：" + t, Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         sampleIndex = idx;
         updateSampleButtons();
         loadSampleIntoRenderer();
-        Toast.makeText(this, "已选：" + SAMPLES[idx], Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "已选：" + currentSampleLabel(), Toast.LENGTH_SHORT).show();
+    }
+
+    /** 当前样本位图（每次现取，避免位图被回收后再用）。 */
+    private Bitmap currentSample() {
+        switch (sampleIndex) {
+            case 0:
+            case 1:
+                return testPattern(sampleIndex);
+            case 2:
+                if (ndsFrame == null) ndsFrame = loadAssetBitmap(SAMPLE_ASSETS[0]);
+                return ndsFrame != null ? ndsFrame : testPattern(0);
+            default:
+                return pickedBitmap != null ? pickedBitmap : testPattern(1);
+        }
+    }
+
+    private String currentSampleLabel() {
+        switch (sampleIndex) {
+            case 0: return "测试图 A：色条+网格 256x192";
+            case 1: return "测试图 B：文字+斜线 256x192";
+            case 2: {
+                if (ndsFrame == null) ndsFrame = loadAssetBitmap(SAMPLE_ASSETS[0]);
+                return ndsFrame == null ? "NDS 真帧（资源缺失）"
+                        : "NDS 真帧·上屏 " + ndsFrame.getWidth() + "x" + ndsFrame.getHeight();
+            }
+            default:
+                return pickedBitmap == null ? "相册图（未选）" : pickedLabel;
+        }
+    }
+
+    private Bitmap loadAssetBitmap(String name) {
+        try (InputStream in = getAssets().open(name)) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeStream(in, null, o);
+        } catch (Throwable t) {
+            Log.w(TAG, "load asset failed: " + name, t);
+            return null;
+        }
+    }
+
+    /** 相册大图先按「最长边 ≤ maxSide」收一遍：4x 之后才不会爆掉显存。 */
+    private Bitmap decodeBounded(Uri uri, int maxSide) throws Exception {
+        BitmapFactory.Options b = new BitmapFactory.Options();
+        b.inJustDecodeBounds = true;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            BitmapFactory.decodeStream(in, null, b);
+        }
+        int sample = 1;
+        while (Math.max(b.outWidth, b.outHeight) / sample > maxSide * 2) sample *= 2;
+        BitmapFactory.Options d = new BitmapFactory.Options();
+        d.inSampleSize = Math.max(1, sample);
+        d.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap bmp;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            bmp = BitmapFactory.decodeStream(in, null, d);
+        }
+        if (bmp == null) return null;
+        int m = Math.max(bmp.getWidth(), bmp.getHeight());
+        if (m > maxSide) {
+            float s = (float) maxSide / m;
+            Bitmap sc = Bitmap.createScaledBitmap(bmp,
+                    Math.max(1, Math.round(bmp.getWidth() * s)),
+                    Math.max(1, Math.round(bmp.getHeight() * s)), true);
+            if (sc != bmp) bmp.recycle();
+            bmp = sc;
+        }
+        return bmp;
     }
 
     /** 中性测试图（256×192），不加载游戏截图，避免误判为进入游戏画面。 */
@@ -331,7 +465,7 @@ public class QualityLabActivity extends Activity {
     }
 
     private void loadSampleIntoRenderer() {
-        renderer.setPreview(testPattern(sampleIndex));
+        renderer.setPreview(currentSample());
     }
 
     /** 进页面即自检：离屏 GL 能不能建起来 + GLES 版本/渲染器，直接写在按钮下面。 */
@@ -372,7 +506,7 @@ public class QualityLabActivity extends Activity {
         try {
             benchDone = false;
             diagLog.setLength(0);
-            diag("click run, sample=" + SAMPLES[sampleIndex]);
+            diag("click run, sample=" + currentSampleLabel());
             btnRun.setEnabled(false);
             btnExport.setEnabled(false);
             btnRun.setText("⏳ 跑分中…（预热 " + BENCH_WARMUP + " 帧 + 计时 " + BENCH_FRAMES + " 帧）");
@@ -381,8 +515,8 @@ public class QualityLabActivity extends Activity {
             resultText.setText("跑分中…\n① 正在创建离屏 GL 上下文（EGL14 / GLES3 / pbuffer）");
             ui.postDelayed(benchWatchdog, BENCH_TIMEOUT_MS);
 
-            final Bitmap sample = testPattern(sampleIndex);
-            final String sampleName = SAMPLES[sampleIndex];
+            final Bitmap sample = currentSample();
+            final String sampleName = currentSampleLabel();
             final long t0 = System.currentTimeMillis();
 
             benchThread = new Thread(() -> {
@@ -426,7 +560,7 @@ public class QualityLabActivity extends Activity {
             // 连线程都没起来（极少数机型会这样），也要把原因摆到屏幕上
             Log.e(TAG, "runBench threw", t);
             diag("runBench threw: " + t);
-            finishBench(new ArrayList<>(), SAMPLES[sampleIndex]);
+            finishBench(new ArrayList<>(), currentSampleLabel());
             setStatus("状态：启动失败 —— " + t);
         }
     }
@@ -465,6 +599,11 @@ public class QualityLabActivity extends Activity {
             showAB(results);
         } catch (Throwable t) {
             Log.e(TAG, "showAB failed", t);
+        }
+        try {
+            showZoom(results);
+        } catch (Throwable t) {
+            Log.e(TAG, "showZoom failed", t);
         }
         btnExport.setEnabled(true);
         btnRun.setEnabled(true);
@@ -515,6 +654,178 @@ public class QualityLabActivity extends Activity {
         }
     }
 
+    /**
+     * 1:1 放大镜：三个后端在同一坐标各裁一块**原尺寸**图，横排成表。
+     *
+     * 为什么必须 1:1：整图缩到 480 宽导出去看，等于先把差异平均掉了 —— 上次回传的
+     * 那张 A/B 拼图三块几乎一模一样，就是 2 倍下采样的结果，证明不了任何事。
+     * 裁块不缩放，才能在手机屏幕上直接看出「锯齿 / 糊 / 锐化白边」。
+     */
+    private Bitmap buildZoomSheet() {        List<SgsrBenchmark.Result> rs = new ArrayList<>();
+        for (SgsrBenchmark.Result r : lastResults) if (r.preview != null) rs.add(r);
+        if (rs.isEmpty()) return null;
+        int outW = rs.get(0).preview.getWidth();
+        int outH = rs.get(0).preview.getHeight();
+        int S = Math.max(96, Math.min(320, Math.min(outW, outH) / 2));
+        // 三个采样点（相对坐标）：合成图的文字在左下、真帧的 UI 多在中部、边缘斜线在右下
+        float[][] anchors = {{0.10f, 0.82f}, {0.50f, 0.45f}, {0.78f, 0.68f}};
+        String[] names = {"文字/UI", "中心", "斜线/边缘"};
+        int labelW = 78, headH = 28, gap = 4;
+        int cols = rs.size();
+        int W = labelW + cols * (S + gap);
+        int H = headH + anchors.length * (S + gap) + 8;
+        Bitmap sheet = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(sheet);
+        c.drawColor(Color.rgb(16, 16, 20));
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.WHITE);
+        p.setTextSize(13);
+        for (int i = 0; i < cols; i++) {
+            SgsrBenchmark.Result r = rs.get(i);
+            c.drawText(r.backend + "  " + String.format("%.2fms", r.p50Us / 1000f),
+                    labelW + i * (S + gap) + 3, 18, p);
+        }
+        p.setTextSize(12);
+        p.setColor(Color.rgb(150, 195, 235));
+        for (int row = 0; row < anchors.length; row++) {
+            int y0 = headH + row * (S + gap);
+            int cx = (int) (outW * anchors[row][0]);
+            int cy = (int) (outH * anchors[row][1]);
+            int left = Math.max(0, Math.min(outW - S, cx - S / 2));
+            int top = Math.max(0, Math.min(outH - S, cy - S / 2));
+            c.drawText(names[row], 4, y0 + S / 2f, p);
+            for (int i = 0; i < cols; i++) {
+                Bitmap crop = Bitmap.createBitmap(rs.get(i).preview, left, top, S, S);
+                c.drawBitmap(crop, labelW + i * (S + gap), y0, null);
+                // 不 recycle：部分版本的子图与原图共享像素，回收会连带毁掉 preview
+            }
+        }
+        return sheet;
+    }
+
+    private void showZoom(List<SgsrBenchmark.Result> results) {
+        if (zoomView == null) return;
+        Bitmap z = buildZoomSheet();
+        if (z == null) {
+            zoomView.setImageDrawable(null);
+            return;
+        }
+        zoomView.setImageBitmap(z);
+    }
+
+    /**
+     * 长跑：只跑 SGSR1，连续 {@link #LONG_SECONDS} 秒，按段统计。
+     *
+     * 它回答的是 M1 方案里「连续跑上千帧会不会崩/花屏/降频」这一项。
+     * 单次 120 帧的 P50 看不出一台机器有没有热降频；连续 30 秒分段才看得出来。
+     */
+    private void runLongRun() {
+        if (benchThread != null && benchThread.isAlive()) {
+            setStatus("状态：上一轮还在跑，先等它结束");
+            return;
+        }
+        benchDone = false;
+        longRunning = true;
+        diagLog.setLength(0);
+        diag("long run, sample=" + currentSampleLabel());
+        btnLong.setEnabled(false);
+        btnRun.setEnabled(false);
+        btnLong.setText("⏳ 长跑中… 0/" + LONG_SECONDS + " 秒");
+        setStatus("状态：长跑开始（" + LONG_SECONDS + " 秒；期间别切后台，切了会掉帧）");
+        longText.setText("长跑中…\n每 " + (LONG_SECONDS / LONG_SEGMENTS) + " 秒一段，跑完给三段 P50。");
+        final Bitmap sample = currentSample();
+        final String sampleName = currentSampleLabel();
+        final long t0 = System.currentTimeMillis();
+        ui.postDelayed(longWatchdog, (LONG_SECONDS + 45) * 1000L);
+        try {
+            benchThread = new Thread(() -> {
+                List<SgsrBenchmark.SegResult> segs;
+                OffscreenGl gl = new OffscreenGl();
+                try {
+                    String src = readAssetText("srlab/sgsr1.frag");
+                    if (!gl.init()) throw new RuntimeException("离屏 GL 初始化失败：" + gl.error);
+                    segs = SgsrBenchmark.longRun(src, sample, 4, LONG_SECONDS, LONG_SEGMENTS, sec -> {
+                        final int s = sec;
+                        ui.post(() -> {
+                            if (!longRunning) return;
+                            btnLong.setText("⏳ 长跑中… " + s + "/" + LONG_SECONDS + " 秒");
+                            setStatus("状态：长跑 " + s + "/" + LONG_SECONDS + " 秒");
+                        });
+                    });
+                    diag("long run done in " + (System.currentTimeMillis() - t0) + " ms");
+                } catch (Throwable t) {
+                    Log.e(TAG, "long run failed", t);
+                    diag("long run failed: " + t);
+                    segs = new ArrayList<>();
+                    SgsrBenchmark.SegResult er = new SgsrBenchmark.SegResult();
+                    er.label = "长跑";
+                    er.error = String.valueOf(t);
+                    segs.add(er);
+                } finally {
+                    gl.release();
+                }
+                final List<SgsrBenchmark.SegResult> out = segs;
+                ui.post(() -> finishLong(out, sampleName));
+            }, "lab-longrun");
+            benchThread.start();
+        } catch (Throwable t) {
+            Log.e(TAG, "runLongRun threw", t);
+            longRunning = false;
+            finishLong(new ArrayList<>(), currentSampleLabel());
+            setStatus("状态：长跑启动失败 —— " + t);
+        }
+    }
+
+    private void finishLong(List<SgsrBenchmark.SegResult> segs, String sampleName) {
+        longRunning = false;
+        benchDone = true;
+        ui.removeCallbacks(longWatchdog);
+        longSegs.clear();
+        longSegs.addAll(segs);
+        StringBuilder sb = new StringBuilder();
+        sb.append("样本：").append(sampleName).append("（SGSR1 连续 ")
+                .append(LONG_SECONDS).append(" 秒）\n");
+        if (segs.isEmpty()) sb.append("⚠ 没有结果，见诊断\n");
+        for (SgsrBenchmark.SegResult s : segs) sb.append(s).append('\n');
+        // 段间判读：末段 P50 比首段高 0.35ms 以上才叫「降频」，低于它是噪声
+        if (segs.size() >= 2 && segs.get(0).error == null
+                && segs.get(segs.size() - 1).error == null) {
+            float first = segs.get(0).p50Us / 1000f;
+            float last = segs.get(segs.size() - 1).p50Us / 1000f;
+            float d = last - first;
+            sb.append("判读：末段 − 首段 = ").append(String.format("%+.2fms", d));
+            if (d > 0.35f) sb.append(" → 疑似热降频（后段明显变慢）");
+            else if (d < -0.35f) sb.append(" → 后段更快（频率爬升/预热）");
+            else sb.append(" → 段间稳定（漂移在噪声内）");
+            sb.append('\n');
+        }
+        sb.append("\n— 诊断 —\n").append(diagLog);
+        longText.setText(sb.toString());
+        btnLong.setEnabled(true);
+        btnRun.setEnabled(true);
+        btnLong.setText("⏱ 长跑 " + LONG_SECONDS + " 秒（稳定性 / 热降频，只跑 SGSR1）");
+        btnExport.setEnabled(true);
+        boolean ok = false;
+        for (SgsrBenchmark.SegResult s : segs) if (s.error == null) ok = true;
+        setStatus(ok ? "状态：长跑完成，见下方「③ 长跑」" : "状态：长跑没拿到数据 —— 见结果里的错误行");
+    }
+
+    /** 长跑看门狗：卡住也要收尾，不能让按钮一直灰着。 */
+    private final Runnable longWatchdog = new Runnable() {
+        @Override public void run() {
+            if (!longRunning) return;
+            Log.w(TAG, "long watchdog fired");
+            diag("long watchdog fired");
+            longRunning = false;
+            btnLong.setEnabled(true);
+            btnRun.setEnabled(true);
+            btnLong.setText("⏱ 长跑 " + LONG_SECONDS + " 秒（稳定性 / 热降频，只跑 SGSR1）");
+            longText.setText("⚠ 长跑超时：超过 " + (LONG_SECONDS + 45) + " 秒没有收尾。\n"
+                    + "可能卡在 glFinish / shader 编译，请截图反馈。\n\n— 诊断 —\n" + diagLog);
+            setStatus("状态：长跑超时 —— 见下方「③ 长跑」");
+        }
+    };
+
     private void runNpuProbe() {
         btnNpu.setEnabled(false);
         npuText.setText("探测中…（最多 20 秒）");
@@ -556,7 +867,7 @@ public class QualityLabActivity extends Activity {
         sb.append("  \"version\": \"").append(esc(ver)).append("\",\n");
         sb.append("  \"device\": \"").append(android.os.Build.MODEL).append(" / ").append(android.os.Build.VERSION.RELEASE).append("\",\n");
         sb.append("  \"soc\": \"").append(android.os.Build.HARDWARE).append("\",\n");
-        sb.append("  \"sample\": \"").append(SAMPLES[sampleIndex]).append("\",\n");
+        sb.append("  \"sample\": \"").append(esc(currentSampleLabel())).append("\",\n");
         sb.append("  \"benchmarks\": [\n");
         for (int i = 0; i < lastResults.size(); i++) {
             SgsrBenchmark.Result r = lastResults.get(i);
@@ -571,6 +882,24 @@ public class QualityLabActivity extends Activity {
             sb.append(i + 1 < lastResults.size() ? ",\n" : "\n");
         }
         sb.append("  ],\n");
+        sb.append("  \"longrun\": {\n");
+        sb.append("    \"backend\": \"SGSR1\", \"seconds\": ").append(LONG_SECONDS)
+                .append(", \"segments\": ").append(LONG_SEGMENTS).append(",\n");
+        sb.append("    \"result\": [\n");
+        for (int i = 0; i < longSegs.size(); i++) {
+            SgsrBenchmark.SegResult s = longSegs.get(i);
+            sb.append("      {\"label\":\"").append(esc(s.label)).append("\"");
+            if (s.error != null) {
+                sb.append(",\"error\":\"").append(esc(s.error)).append("\"}");
+            } else {
+                sb.append(String.format(",\"p50_ms\":%.4f,\"p95_ms\":%.4f,\"max_ms\":%.4f,"
+                                + "\"frames\":%d,\"over_16_7\":%d,\"over_33\":%d}",
+                        s.p50Us / 1000f, s.p95Us / 1000f, s.maxUs / 1000f,
+                        s.frames, s.over16, s.over33));
+            }
+            sb.append(i + 1 < longSegs.size() ? ",\n" : "\n");
+        }
+        sb.append("    ]\n  },\n");
         sb.append("  \"npu_probe\": \"").append(esc(lastNpuLog.isEmpty() ? "未探测" : lastNpuLog)).append("\"\n");
         sb.append("}\n");
         return sb.toString();
@@ -586,6 +915,29 @@ public class QualityLabActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
+        if (req == REQ_PICK_IMAGE) {
+            // 相册真帧：按最长边 ≤ SAMPLE_MAX_SIDE 收一遍再当样本，4x 之后才不会 OOM
+            try {
+                Bitmap bmp = decodeBounded(uri, SAMPLE_MAX_SIDE);
+                if (bmp == null) {
+                    Toast.makeText(this, "这张图读不出来，换一张试试", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (pickedBitmap != null && pickedBitmap != ndsFrame) pickedBitmap.recycle();
+                pickedBitmap = bmp;
+                pickedLabel = "相册图 " + bmp.getWidth() + "x" + bmp.getHeight();
+                sampleIndex = 3;
+                updateSampleButtons();
+                loadSampleIntoRenderer();
+                Toast.makeText(this, "已选：" + pickedLabel + "（4x 后 "
+                        + (bmp.getWidth() * 4) + "x" + (bmp.getHeight() * 4) + "）",
+                        Toast.LENGTH_LONG).show();
+            } catch (Throwable t) {
+                Log.e(TAG, "pick image failed", t);
+                Toast.makeText(this, "选图失败：" + t, Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         if (req == REQ_EXPORT_JSON) {
             try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
                 os.write(pendingJson.getBytes(StandardCharsets.UTF_8));
@@ -593,28 +945,55 @@ public class QualityLabActivity extends Activity {
                 Toast.makeText(this, "JSON 导出失败：" + t, Toast.LENGTH_LONG).show();
                 return;
             }
-            // JSON 存好后，再让用户选位置存 A/B 对比拼图
-            cachedSheet = buildABSheet();
+            // JSON 存好后，再让用户选位置存「证据图」（1:1 放大镜 + 整体缩略）
+            cachedSheet = buildProofSheet();
             Bitmap sheet = cachedSheet;
             if (sheet != null) {
                 Intent png = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                 png.addCategory(Intent.CATEGORY_OPENABLE);
                 png.setType("image/png");
-                png.putExtra(Intent.EXTRA_TITLE, "m1-ab-" + stamp + ".png");
+                png.putExtra(Intent.EXTRA_TITLE, "m1-zoom-" + stamp + ".png");
                 startActivityForResult(png, REQ_EXPORT_PNG);
             } else {
                 Toast.makeText(this, "结果 JSON 已保存，请回传", Toast.LENGTH_LONG).show();
             }
         } else if (req == REQ_EXPORT_PNG) {
             try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
-                Bitmap toSave = cachedSheet != null ? cachedSheet : buildABSheet();
+                Bitmap toSave = cachedSheet != null ? cachedSheet : buildProofSheet();
                 if (toSave != null) toSave.compress(Bitmap.CompressFormat.PNG, 100, os);
                 cachedSheet = null;
-                Toast.makeText(this, "JSON + 对比图已保存到「下载」，请回传", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "JSON + 1:1 对比图已保存，请回传", Toast.LENGTH_LONG).show();
             } catch (Throwable t) {
                 Toast.makeText(this, "PNG 导出失败：" + t, Toast.LENGTH_LONG).show();
             }
         }
+    }
+
+    /**
+     * 导出的唯一一张证据图：上半 = 1:1 放大镜（判伪影），下半 = 480 宽整体缩略（看观感）。
+     * 只让用户选一次保存位置，少两次 SAF 弹窗。
+     */
+    private Bitmap buildProofSheet() {
+        Bitmap zoom = buildZoomSheet();
+        Bitmap montage = buildABSheet();
+        if (zoom == null) return montage;
+        if (montage == null) return zoom;
+        int head = 26;
+        int W = Math.max(zoom.getWidth(), montage.getWidth());
+        int H = head + zoom.getHeight() + head + montage.getHeight() + 8;
+        Bitmap sheet = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(sheet);
+        c.drawColor(Color.rgb(16, 16, 20));
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.rgb(240, 210, 130));
+        p.setTextSize(15);
+        c.drawText("1:1 放大镜（原尺寸裁切，不缩放）", 6, 18, p);
+        c.drawBitmap(zoom, (W - zoom.getWidth()) / 2f, head, null);
+        int y2 = head + zoom.getHeight() + 4;
+        p.setColor(Color.rgb(150, 195, 235));
+        c.drawText("整体缩略 480 宽（只看构图/观感，判伪影用上半）", 6, y2 + 16, p);
+        c.drawBitmap(montage, (W - montage.getWidth()) / 2f, y2 + head, null);
+        return sheet;
     }
 
     /** 把各后端输出图纵向拼成一张对比大图，并标注后端名与 P50。 */
@@ -668,6 +1047,7 @@ public class QualityLabActivity extends Activity {
     @Override
     protected void onDestroy() {
         ui.removeCallbacks(benchWatchdog);
+        ui.removeCallbacks(longWatchdog);
         if (glView != null) glView.onPause();
         super.onDestroy();
     }

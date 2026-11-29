@@ -107,6 +107,31 @@ final class SgsrBenchmark {
         void onResult(List<Result> done);
     }
 
+    /** 长跑进度回调：参数是开跑至今的秒数。 */
+    interface Tick {
+        void onTick(int elapsedSec);
+    }
+
+    /**
+     * 长跑分段结果。
+     *
+     * 单帧 P50 看不出「越跑越慢」——热降频只有在**分段**里才现形：第 1、2、3 段
+     * 各取一次 P50，后段明显抬升就是降频（或后台抢 GPU），三段一致就说明稳定。
+     */
+    static final class SegResult {
+        String label;
+        long p50Us, p95Us, maxUs;
+        int frames, over16, over33;
+        String error;
+
+        @Override public String toString() {
+            if (error != null) return label + ": ERR " + error;
+            return String.format("%s  P50=%.3fms P95=%.3fms max=%.3fms  n=%d  >16.7ms:%d  >33ms:%d",
+                    label, p50Us / 1000f, p95Us / 1000f, maxUs / 1000f,
+                    frames, over16, over33);
+        }
+    }
+
     /**
      * 跑一整套基准。必须在有当前 EGL context 的线程调用。
      * @param sgsr1FragSource assets/srlab/sgsr1.frag 的文本
@@ -198,6 +223,132 @@ final class SgsrBenchmark {
             if (inTex != 0) GLES30.glDeleteTextures(1, new int[]{inTex}, 0);
             if (baseProg != 0) GLES30.glDeleteProgram(baseProg);
             if (sgsrProg != 0) GLES30.glDeleteProgram(sgsrProg);
+            if (vbo != 0) GLES30.glDeleteBuffers(1, new int[]{vbo}, 0);
+            if (vao != 0) GLES30.glDeleteVertexArrays(1, new int[]{vao}, 0);
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        }
+    }
+
+    /**
+     * 长跑：只用 SGSR1 连续绘制 seconds 秒，按 segCount 等分成段、每段单独统计。
+     *
+     * 回答的是「连续跑几千帧会不会崩 / 花屏 / 降频」，不是「单 pass 多少钱」。
+     * 每帧仍然 draw + glFinish（与微基准同一口径），所以段内 P50 可以和微基准的
+     * SGSR1 P50 直接对照；段与段之间的漂移才是新信息。
+     *
+     * @param onSecond 每约 64 帧回调一次秒数（在跑分线程上，调用方自己 post 到 UI）
+     */
+    static List<SegResult> longRun(String sgsr1FragSource, Bitmap sample, int scale,
+                                   int seconds, int segCount, Tick onSecond) {
+        List<SegResult> out = new ArrayList<>();
+        int prog = 0, inTex = 0, outTex = 0, fbo = 0, vao = 0, vbo = 0;
+        try {
+            int sw = sample.getWidth(), sh = sample.getHeight();
+            int outW = sw * scale, outH = sh * scale;
+            prog = linkProgram(VS, sgsr1FragSource);
+
+            int[] va = new int[1]; GLES30.glGenVertexArrays(1, va, 0); vao = va[0];
+            GLES30.glBindVertexArray(vao);
+            int[] vb = new int[1]; GLES30.glGenBuffers(1, vb, 0); vbo = vb[0];
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo);
+            FloatBuffer fb = ByteBuffer.allocateDirect(QUAD.length * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+            fb.put(QUAD).position(0);
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, QUAD.length * 4, fb, GLES30.GL_STATIC_DRAW);
+            GLES30.glEnableVertexAttribArray(0);
+            GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0);
+
+            int[] tb = new int[1]; GLES30.glGenTextures(1, tb, 0); inTex = tb[0];
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inTex);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1);
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, sw, sh, 0,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, bitmapToBuffer(sample));
+
+            int[] ob = new int[1]; GLES30.glGenTextures(1, ob, 0); outTex = ob[0];
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, outTex);
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, outW, outH, 0,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+            int[] fbs = new int[1]; GLES30.glGenFramebuffers(1, fbs, 0); fbo = fbs[0];
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_TEXTURE_2D, outTex, 0);
+            int fs = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER);
+            if (fs != GLES30.GL_FRAMEBUFFER_COMPLETE) throw new RuntimeException("FBO 0x" + Integer.toHexString(fs));
+            GLES30.glViewport(0, 0, outW, outH);
+
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inTex);
+            GLES30.glUseProgram(prog);
+            int texLoc = GLES30.glGetUniformLocation(prog, "ps0");
+            if (texLoc >= 0) GLES30.glUniform1i(texLoc, 0);
+            int vpLoc = GLES30.glGetUniformLocation(prog, "ViewportInfo[0]");
+            if (vpLoc >= 0) {
+                GLES30.glUniform4fv(vpLoc, 1, new float[]{1f / sw, 1f / sh, (float) sw, (float) sh}, 0);
+            }
+
+            for (int i = 0; i < 60; i++) GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6);
+            GLES30.glFinish();
+
+            long[] buf = new long[1 << 15];
+            long t0ms = System.currentTimeMillis();
+            int segSec = Math.max(1, seconds / Math.max(1, segCount));
+            for (int s = 0; s < segCount; s++) {
+                long segEnd = t0ms + (long) segSec * 1000L * (s + 1);
+                int n = 0, over16 = 0, over33 = 0;
+                while (System.currentTimeMillis() < segEnd) {
+                    long a = System.nanoTime();
+                    GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6);
+                    GLES30.glFinish();
+                    long us = (System.nanoTime() - a) / 1000;
+                    if (n >= buf.length) {
+                        long[] nb = new long[buf.length * 2];
+                        System.arraycopy(buf, 0, nb, 0, n);
+                        buf = nb;
+                    }
+                    buf[n++] = us;
+                    if (us > 16700L) over16++;
+                    if (us > 33000L) over33++;
+                    if (onSecond != null && (n & 63) == 0) {
+                        onSecond.onTick((int) ((System.currentTimeMillis() - t0ms) / 1000));
+                    }
+                }
+                SegResult r = new SegResult();
+                r.label = "第" + (s + 1) + "段 " + (segSec * s) + "s~" + (segSec * (s + 1)) + "s";
+                r.frames = n;
+                r.over16 = over16;
+                r.over33 = over33;
+                if (n > 0) {
+                    long[] t = new long[n];
+                    System.arraycopy(buf, 0, t, 0, n);
+                    java.util.Arrays.sort(t);
+                    r.p50Us = t[n / 2];
+                    r.p95Us = t[Math.min(n - 1, (int) Math.floor(n * 0.95))];
+                    r.maxUs = t[n - 1];
+                }
+                out.add(r);
+            }
+            return out;
+        } catch (Throwable t) {
+            Log.e(TAG, "longRun failed", t);
+            SegResult r = new SegResult();
+            r.label = "长跑";
+            r.error = String.valueOf(t);
+            out.add(r);
+            return out;
+        } finally {
+            if (fbo != 0) GLES30.glDeleteFramebuffers(1, new int[]{fbo}, 0);
+            if (outTex != 0) GLES30.glDeleteTextures(1, new int[]{outTex}, 0);
+            if (inTex != 0) GLES30.glDeleteTextures(1, new int[]{inTex}, 0);
+            if (prog != 0) GLES30.glDeleteProgram(prog);
             if (vbo != 0) GLES30.glDeleteBuffers(1, new int[]{vbo}, 0);
             if (vao != 0) GLES30.glDeleteVertexArrays(1, new int[]{vao}, 0);
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
