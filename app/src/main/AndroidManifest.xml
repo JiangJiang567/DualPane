@@ -56,5 +56,13 @@
             android:exported="false"
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- 彩蛋小游戏：内嵌旧单文件 game.html + 虚拟键 + 物理键映射 -->
+        <activity
+            android:name=".MiniGameActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
     </application>
 </manifest>

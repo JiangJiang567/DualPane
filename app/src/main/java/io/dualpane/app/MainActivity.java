@@ -201,6 +201,14 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(this, InputMappingActivity.class))));
         left.addView(rowLab);
 
+        // 彩蛋小游戏（0.1.75）：双线操作的趣味入口，随机关卡、只统计坚持时长与长度
+        LinearLayout rowEgg = new LinearLayout(this);
+        rowEgg.setOrientation(LinearLayout.HORIZONTAL);
+        rowEgg.setGravity(Gravity.CENTER);
+        rowEgg.addView(button("彩蛋小游戏：气贯长蛇", v ->
+                startActivity(new Intent(this, MiniGameActivity.class))));
+        left.addView(rowEgg);
+
         // 界面布局：主副屏怎么摆、单屏时是否铺满高度、接副屏是否自动切
         left.addView(sectionHeader("界面布局"));
         LinearLayout rowL = new LinearLayout(this);
