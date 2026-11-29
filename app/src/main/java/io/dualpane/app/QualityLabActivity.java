@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -61,7 +62,19 @@ public class QualityLabActivity extends Activity {
 
     private final List<SgsrBenchmark.Result> lastResults = new ArrayList<>();
     private String lastNpuLog = "";
-    private Bitmap lastSgsrPreview;
+
+    /** 跑分：预热/计时帧数。原来 30+200，帧数只影响统计稳定度，降到 20+120 让首轮结果快一倍。 */
+    private static final int BENCH_WARMUP = 20;
+    private static final int BENCH_FRAMES = 120;
+    /** 看门狗：超过这个时间没拿到结果，就明确告诉用户超时，而不是一直「跑分中…」 */
+    private static final long BENCH_TIMEOUT_MS = 90_000L;
+
+    private static final String TAG = "DualPaneLab";
+
+    /** 正在跑分的工作线程；非空且存活时忽略重复点击 */
+    private Thread benchThread;
+    /** 本次跑分是否已经出结论（用于看门狗判断） */
+    private volatile boolean benchDone = true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -118,7 +131,8 @@ public class QualityLabActivity extends Activity {
         root.addView(sampleRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        btnRun = bigBtn("▶ 开始跑分（预热 30 帧 + 计时 200 帧）", v -> runBench());
+        btnRun = bigBtn("▶ 开始跑分（预热 " + BENCH_WARMUP + " 帧 + 计时 " + BENCH_FRAMES + " 帧）",
+                v -> runBench());
         btnRun.setTextColor(Color.WHITE);
         btnRun.setBackgroundColor(Color.rgb(46, 104, 168));
         root.addView(btnRun, new LinearLayout.LayoutParams(
@@ -291,26 +305,93 @@ public class QualityLabActivity extends Activity {
         renderer.setPreview(testPattern(sampleIndex));
     }
 
+    /**
+     * 跑分。**不再依赖 GLSurfaceView 的 onDrawFrame**：自建离屏 EGL 上下文，在独立线程跑完，
+     * 结果回主线程。这样即使渲染回调因为暂停/surface 重建没来，也不会卡在「跑分中…」。
+     */
     private void runBench() {
+        if (benchThread != null && benchThread.isAlive()) return;   // 防重复点击
+        benchDone = false;
         btnRun.setEnabled(false);
-        resultText.setText("跑分中…（预热 + 计时 + 读回，约几秒到几十秒，请勿切走）");
-        // 在 GL 线程跑（renderer 持有 EGL context），结果由 handler 回主线程
-        renderer.runBenchmark(testPattern(sampleIndex), new LabRenderer.BenchCallback() {
-            @Override public void onDone(final List<SgsrBenchmark.Result> results) {
-                ui.post(() -> {
-                    lastResults.clear();
-                    lastResults.addAll(results);
-                    StringBuilder sb = new StringBuilder();
-                    sb.append("样本：").append(SAMPLES[sampleIndex]).append('\n');
-                    for (SgsrBenchmark.Result r : results) sb.append(r).append('\n');
-                    resultText.setText(sb.toString());
-                    showAB(results);
-                    btnExport.setEnabled(true);
-                    btnRun.setEnabled(true);
-                });
+        btnExport.setEnabled(false);
+        resultText.setText("跑分中…\n① 正在创建离屏 GL 上下文（EGL14 / GLES3 / pbuffer）");
+        ui.postDelayed(benchWatchdog, BENCH_TIMEOUT_MS);
+
+        final Bitmap sample = testPattern(sampleIndex);
+        final String sampleName = SAMPLES[sampleIndex];
+        final long t0 = System.currentTimeMillis();
+
+        benchThread = new Thread(() -> {
+            List<SgsrBenchmark.Result> results;
+            OffscreenGl gl = new OffscreenGl();
+            try {
+                String src = readAssetText("srlab/sgsr1.frag");
+                if (!gl.init()) throw new RuntimeException("离屏 GL 初始化失败：" + gl.error);
+                Log.i(TAG, "offscreen GL ready, start bench " + sampleName);
+                results = SgsrBenchmark.run(src, sample, 4, BENCH_WARMUP, BENCH_FRAMES,
+                        (done) -> {
+                            // 每完成一项就刷一次中间结果，用户能看出它在动
+                            final String txt = progressText(done);
+                            ui.post(() -> {
+                                if (!benchDone) resultText.setText(txt);
+                            });
+                        });
+                Log.i(TAG, "bench done in " + (System.currentTimeMillis() - t0) + " ms");
+            } catch (Throwable t) {
+                Log.e(TAG, "bench failed", t);
+                results = new ArrayList<>();
+                SgsrBenchmark.Result er = new SgsrBenchmark.Result();
+                er.backend = "ALL";
+                er.error = String.valueOf(t);
+                results.add(er);
+            } finally {
+                gl.release();
             }
-        });
+            final List<SgsrBenchmark.Result> out = results;
+            ui.post(() -> finishBench(out, sampleName));
+        }, "lab-bench");
+        benchThread.start();
     }
+
+    private String progressText(List<SgsrBenchmark.Result> done) {
+        StringBuilder sb = new StringBuilder("跑分中…（已完成 ")
+                .append(done.size()).append("/3）\n");
+        for (SgsrBenchmark.Result r : done) sb.append(r).append('\n');
+        if (done.size() < 3) sb.append("剩余：").append(3 - done.size()).append(" 项");
+        return sb.toString();
+    }
+
+    /** 统一收尾：无论成功/失败/超时，按钮都要恢复，结果都要上屏。 */
+    private void finishBench(List<SgsrBenchmark.Result> results, String sampleName) {
+        benchDone = true;
+        ui.removeCallbacks(benchWatchdog);
+        lastResults.clear();
+        lastResults.addAll(results);
+        StringBuilder sb = new StringBuilder();
+        sb.append("样本：").append(sampleName).append('\n');
+        for (SgsrBenchmark.Result r : results) sb.append(r).append('\n');
+        resultText.setText(sb.toString());
+        try {
+            showAB(results);
+        } catch (Throwable t) {
+            Log.e(TAG, "showAB failed", t);
+        }
+        btnExport.setEnabled(true);
+        btnRun.setEnabled(true);
+        if (glView != null) glView.requestRender();
+    }
+
+    /** 看门狗：卡住也要给结论，绝不无声无息。 */
+    private final Runnable benchWatchdog = new Runnable() {
+        @Override public void run() {
+            if (benchDone) return;
+            Log.w(TAG, "bench watchdog fired");
+            resultText.setText(resultText.getText()
+                    + "\n\n⚠ 超时：" + (BENCH_TIMEOUT_MS / 1000) + " 秒内没有返回结果。\n"
+                    + "可能卡在 shader 编译或 glFinish。请把这段文字截图反馈。");
+            btnRun.setEnabled(true);
+        }
+    };
 
     private void showAB(List<SgsrBenchmark.Result> results) {
         abRow.removeAllViews();
@@ -470,27 +551,35 @@ public class QualityLabActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // GLSurfaceView 必须跟随 Activity 生命周期，否则 surface 重建后预览会一直黑
+        if (glView != null) {
+            glView.onResume();
+            glView.requestRender();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (glView != null) glView.onPause();
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
+        ui.removeCallbacks(benchWatchdog);
         if (glView != null) glView.onPause();
         super.onDestroy();
     }
 
-    /** GLSurfaceView renderer：持有 EGL context，跑 benchmark；平时显示样本原图。 */
+    /** GLSurfaceView renderer：只负责显示样本原图（预览）。基准改走离屏 EGL，见 runBench()。 */
     private final class LabRenderer implements GLSurfaceView.Renderer {
-        interface BenchCallback { void onDone(List<SgsrBenchmark.Result> results); }
 
         private Bitmap preview;
         private int tex = -1, prog = -1, vao = -1, vbo = -1;
-        private BenchCallback pendingCb;
-        private Bitmap pendingSample;
 
         void setPreview(Bitmap b) { this.preview = b; glView.requestRender(); }
-
-        void runBenchmark(Bitmap sample, BenchCallback cb) {
-            this.pendingSample = sample;
-            this.pendingCb = cb;
-            glView.requestRender();
-        }
 
         @Override public void onSurfaceCreated(GL10 gl, EGLConfig cfg) {
             GLES30.glClearColor(0, 0, 0, 1);
@@ -517,24 +606,6 @@ public class QualityLabActivity extends Activity {
 
         @Override public void onDrawFrame(GL10 gl) {
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
-            if (pendingCb != null) {
-                BenchCallback cb = pendingCb;
-                pendingCb = null;
-                List<SgsrBenchmark.Result> results;
-                try {
-                    String sgsrSrc = readAssetText("srlab/sgsr1.frag");
-                    Bitmap sample = pendingSample != null ? pendingSample : testPattern(sampleIndex);
-                    results = SgsrBenchmark.run(sgsrSrc, sample, 4, 30, 200);
-                    for (SgsrBenchmark.Result r : results) if (r.preview != null) lastSgsrPreview = r.preview;
-                } catch (Throwable t) {
-                    results = new ArrayList<>();
-                    SgsrBenchmark.Result er = new SgsrBenchmark.Result();
-                    er.backend = "ALL"; er.error = String.valueOf(t);
-                    results.add(er);
-                }
-                cb.onDone(results);
-                return;
-            }
             if (preview == null) return;
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);

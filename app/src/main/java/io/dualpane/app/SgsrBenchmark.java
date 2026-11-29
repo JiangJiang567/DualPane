@@ -102,6 +102,11 @@ final class SgsrBenchmark {
             -1,  1,  1, -1,  1, 1
     };
 
+    /** 每跑完一个后端就回调一次，用于把中间结果刷到界面（让用户看到「在动」）。 */
+    interface Progress {
+        void onResult(List<Result> done);
+    }
+
     /**
      * 跑一整套基准。必须在有当前 EGL context 的线程调用。
      * @param sgsr1FragSource assets/srlab/sgsr1.frag 的文本
@@ -111,6 +116,11 @@ final class SgsrBenchmark {
      * @param measured 计时帧
      */
     static List<Result> run(String sgsr1FragSource, Bitmap sample, int scale, int warmup, int measured) {
+        return run(sgsr1FragSource, sample, scale, warmup, measured, null);
+    }
+
+    static List<Result> run(String sgsr1FragSource, Bitmap sample, int scale, int warmup, int measured,
+                            Progress progress) {
         List<Result> out = new ArrayList<>();
         int baseProg = 0, sgsrProg = 0, inTex = 0, outTex = 0, fbo = 0, vao = 0, vbo = 0;
         try {
@@ -166,11 +176,14 @@ final class SgsrBenchmark {
 
             out.add(measure(baseProg, "NEAREST", GLES30.GL_NEAREST, null,
                     outW, outH, inTex, outTex, fbo, warmup, measured, false));
+            if (progress != null) progress.onResult(new ArrayList<>(out));
             out.add(measure(baseProg, "BILINEAR", GLES30.GL_LINEAR, null,
                     outW, outH, inTex, outTex, fbo, warmup, measured, false));
+            if (progress != null) progress.onResult(new ArrayList<>(out));
             float[] vp = new float[]{1f / sw, 1f / sh, (float) sw, (float) sh};
             out.add(measure(sgsrProg, "SGSR1", GLES30.GL_LINEAR, vp,
                     outW, outH, inTex, outTex, fbo, warmup, measured, true));
+            if (progress != null) progress.onResult(new ArrayList<>(out));
             return out;
         } catch (Throwable t) {
             Log.e(TAG, "run failed", t);
