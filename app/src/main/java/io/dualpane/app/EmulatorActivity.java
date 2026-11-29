@@ -378,7 +378,7 @@ public class EmulatorActivity extends Activity {
      * 之前摇杆 topMargin=-84dp 直接顶到左上角、正好压住三颗布局按钮，切屏键躺在十字键上，
      * Select/Start 又跟画面底边和自检行叠在一起（截图里全是被挡住的）。
      * 现在一列只管一侧，列内自上而下排，彼此不可能重叠：
-     *   左列：L → 摇杆 → 切屏 → 十字；
+     *   左列：[L 切屏] → 摇杆 → 十字；
      *   右列：R → Select/Start → ABXY。
      * 两列都贴边，中间整块留给画面。
      */
@@ -388,13 +388,14 @@ public class EmulatorActivity extends Activity {
         LinearLayout leftCol = new LinearLayout(this);
         leftCol.setOrientation(LinearLayout.VERTICAL);
         leftCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        leftCol.addView(reg("LP", makeKey("L", L, 30, 28, true), 0f), colLp(0, 0));
-        if (core instanceof Emulator3DS) {
-            StickView s = new StickView(this);
-            sticks.add(s);
-            reg("stickP", s, 0f);
-            leftCol.addView(s, colLp(dp(92), dp(92)));
-        }
+        // 0.1.85：L 与「切屏」并排放在最上面一行，切屏在 L 右边。
+        // 原来切屏竖排在列里，夹在摇杆和十字中间、正好压在十字/摇杆边缘上。
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        headRow.addView(reg("LP", makeKey("L", L, 30, 28, true), 0f),
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         // 掌机模式：切换上/下屏
         android.widget.Button swap = new android.widget.Button(this);
         swap.setText("切屏");
@@ -402,7 +403,16 @@ public class EmulatorActivity extends Activity {
         swap.setAllCaps(false);
         swap.setTextColor(0xFFDCEFE2);
         swap.setOnClickListener(v -> togglePocketScreen());
-        leftCol.addView(reg("swapP", swap, 0f), colLp(dp(54), dp(26)));
+        LinearLayout.LayoutParams swapLp = new LinearLayout.LayoutParams(dp(44), dp(26));
+        swapLp.leftMargin = dp(5);
+        headRow.addView(reg("swapP", swap, 0f), swapLp);
+        leftCol.addView(headRow, colLp(0, 0));
+        if (core instanceof Emulator3DS) {
+            StickView s = new StickView(this);
+            sticks.add(s);
+            reg("stickP", s, 0f);
+            leftCol.addView(s, colLp(dp(92), dp(92)));
+        }
         leftCol.addView(reg("dpadP", dpad(30, "dpadP"), 0f), colLp(0, 0));
         FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);

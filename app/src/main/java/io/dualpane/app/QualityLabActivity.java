@@ -50,6 +50,10 @@ public class QualityLabActivity extends Activity {
     private TextView resultText;
     private TextView npuText;
     private TextView selfCheckText;
+    /** 按钮下方的常驻状态行：不用滚动就能看到「点了有没有反应」 */
+    private TextView statusText;
+    /** 关键步骤留痕，出问题直接看这段（同时写 logcat） */
+    private final StringBuilder diagLog = new StringBuilder();
     private LinearLayout abRow;
     private Button btnSample, btnRun, btnNpu, btnExport;
     private Button[] sampleBtns;
@@ -148,6 +152,15 @@ public class QualityLabActivity extends Activity {
         selfCheckText.setText("自检：正在检查离屏 GL…");
         root.addView(selfCheckText, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 常驻状态行：点按钮后立刻有字，跑起来会一格格走，失败会把原因直接写出来。
+        statusText = new TextView(this);
+        statusText.setTextSize(12);
+        statusText.setTextColor(Color.rgb(255, 208, 120));
+        statusText.setPadding(dp(14), dp(3), dp(14), dp(3));
+        statusText.setText("状态：就绪（点「开始跑分」后这里会实时变化）");
+        root.addView(statusText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         runSelfCheck();
 
         ScrollView scroll = new ScrollView(this);
@@ -187,7 +200,11 @@ public class QualityLabActivity extends Activity {
 
         scroll.addView(panel, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroll, new LinearLayout.LayoutParams(0, 0, 1f));
+        // 0.1.85 修「点了没反应」：这里原来是 LayoutParams(0, 0, 1f)。
+        // 竖向 LinearLayout 里 weight 只分高度，宽度给 0 就等于宽度 0 —— 结果区整块不可见，
+        // 跑分其实在跑、结果也写进去了，屏幕上却只有一片黑。宽度必须是 MATCH_PARENT。
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
 
         updateSampleButtons();
@@ -348,47 +365,80 @@ public class QualityLabActivity extends Activity {
      * 结果回主线程。这样即使渲染回调因为暂停/surface 重建没来，也不会卡在「跑分中…」。
      */
     private void runBench() {
-        if (benchThread != null && benchThread.isAlive()) return;   // 防重复点击
-        benchDone = false;
-        btnRun.setEnabled(false);
-        btnExport.setEnabled(false);
-        resultText.setText("跑分中…\n① 正在创建离屏 GL 上下文（EGL14 / GLES3 / pbuffer）");
-        ui.postDelayed(benchWatchdog, BENCH_TIMEOUT_MS);
+        if (benchThread != null && benchThread.isAlive()) {
+            setStatus("状态：上一轮还在跑，先等它结束");
+            return;
+        }
+        try {
+            benchDone = false;
+            diagLog.setLength(0);
+            diag("click run, sample=" + SAMPLES[sampleIndex]);
+            btnRun.setEnabled(false);
+            btnExport.setEnabled(false);
+            btnRun.setText("⏳ 跑分中…（预热 " + BENCH_WARMUP + " 帧 + 计时 " + BENCH_FRAMES + " 帧）");
+            setStatus("状态：已开始，正在创建离屏 GL 上下文…");
+            Toast.makeText(this, "开始跑分…", Toast.LENGTH_SHORT).show();
+            resultText.setText("跑分中…\n① 正在创建离屏 GL 上下文（EGL14 / GLES3 / pbuffer）");
+            ui.postDelayed(benchWatchdog, BENCH_TIMEOUT_MS);
 
-        final Bitmap sample = testPattern(sampleIndex);
-        final String sampleName = SAMPLES[sampleIndex];
-        final long t0 = System.currentTimeMillis();
+            final Bitmap sample = testPattern(sampleIndex);
+            final String sampleName = SAMPLES[sampleIndex];
+            final long t0 = System.currentTimeMillis();
 
-        benchThread = new Thread(() -> {
-            List<SgsrBenchmark.Result> results;
-            OffscreenGl gl = new OffscreenGl();
-            try {
-                String src = readAssetText("srlab/sgsr1.frag");
-                if (!gl.init()) throw new RuntimeException("离屏 GL 初始化失败：" + gl.error);
-                Log.i(TAG, "offscreen GL ready, start bench " + sampleName);
-                results = SgsrBenchmark.run(src, sample, 4, BENCH_WARMUP, BENCH_FRAMES,
-                        (done) -> {
-                            // 每完成一项就刷一次中间结果，用户能看出它在动
-                            final String txt = progressText(done);
-                            ui.post(() -> {
-                                if (!benchDone) resultText.setText(txt);
+            benchThread = new Thread(() -> {
+                List<SgsrBenchmark.Result> results;
+                OffscreenGl gl = new OffscreenGl();
+                try {
+                    String src = readAssetText("srlab/sgsr1.frag");
+                    diag("shader loaded, len=" + (src == null ? -1 : src.length()));
+                    if (!gl.init()) throw new RuntimeException("离屏 GL 初始化失败：" + gl.error);
+                    diag("offscreen GL ready");
+                    ui.post(() -> setStatus("状态：GL 就绪，开始测 NEAREST / BILINEAR / SGSR1…"));
+                    results = SgsrBenchmark.run(src, sample, 4, BENCH_WARMUP, BENCH_FRAMES,
+                            (done) -> {
+                                // 每完成一项就刷一次中间结果，用户能看出它在动
+                                final String txt = progressText(done);
+                                final int n = done.size();
+                                diag("progress " + n + "/3");
+                                ui.post(() -> {
+                                    if (benchDone) return;
+                                    resultText.setText(txt);
+                                    setStatus("状态：已完成 " + n + "/3 项…");
+                                });
                             });
-                        });
-                Log.i(TAG, "bench done in " + (System.currentTimeMillis() - t0) + " ms");
-            } catch (Throwable t) {
-                Log.e(TAG, "bench failed", t);
-                results = new ArrayList<>();
-                SgsrBenchmark.Result er = new SgsrBenchmark.Result();
-                er.backend = "ALL";
-                er.error = String.valueOf(t);
-                results.add(er);
-            } finally {
-                gl.release();
-            }
-            final List<SgsrBenchmark.Result> out = results;
-            ui.post(() -> finishBench(out, sampleName));
-        }, "lab-bench");
-        benchThread.start();
+                    diag("bench done in " + (System.currentTimeMillis() - t0) + " ms");
+                } catch (Throwable t) {
+                    Log.e(TAG, "bench failed", t);
+                    diag("bench failed: " + t);
+                    results = new ArrayList<>();
+                    SgsrBenchmark.Result er = new SgsrBenchmark.Result();
+                    er.backend = "ALL";
+                    er.error = String.valueOf(t);
+                    results.add(er);
+                } finally {
+                    gl.release();
+                }
+                final List<SgsrBenchmark.Result> out = results;
+                ui.post(() -> finishBench(out, sampleName));
+            }, "lab-bench");
+            benchThread.start();
+        } catch (Throwable t) {
+            // 连线程都没起来（极少数机型会这样），也要把原因摆到屏幕上
+            Log.e(TAG, "runBench threw", t);
+            diag("runBench threw: " + t);
+            finishBench(new ArrayList<>(), SAMPLES[sampleIndex]);
+            setStatus("状态：启动失败 —— " + t);
+        }
+    }
+
+    /** 状态行：始终可见，不依赖滚动 */
+    private void setStatus(String s) {
+        if (statusText != null) statusText.setText(s);
+    }
+
+    private void diag(String s) {
+        Log.i(TAG, s);
+        diagLog.append(s).append('\n');
     }
 
     private String progressText(List<SgsrBenchmark.Result> done) {
@@ -408,6 +458,8 @@ public class QualityLabActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         sb.append("样本：").append(sampleName).append('\n');
         for (SgsrBenchmark.Result r : results) sb.append(r).append('\n');
+        if (results.isEmpty()) sb.append("⚠ 没有任何后端返回结果，见下方诊断。\n");
+        sb.append("\n— 诊断 —\n").append(diagLog);
         resultText.setText(sb.toString());
         try {
             showAB(results);
@@ -416,6 +468,11 @@ public class QualityLabActivity extends Activity {
         }
         btnExport.setEnabled(true);
         btnRun.setEnabled(true);
+        btnRun.setText("▶ 开始跑分（预热 " + BENCH_WARMUP + " 帧 + 计时 " + BENCH_FRAMES + " 帧）");
+        boolean ok = false;
+        for (SgsrBenchmark.Result r : results) if (r.error == null) ok = true;
+        setStatus(ok ? "状态：完成，结果见下方「① 跑分结果」（可点「导出」回传 JSON）"
+                : "状态：未拿到有效结果 —— 详情见下方「① 跑分结果」里的错误行");
         if (glView != null) glView.requestRender();
     }
 
@@ -424,10 +481,14 @@ public class QualityLabActivity extends Activity {
         @Override public void run() {
             if (benchDone) return;
             Log.w(TAG, "bench watchdog fired");
+            diag("watchdog fired");
             resultText.setText(resultText.getText()
                     + "\n\n⚠ 超时：" + (BENCH_TIMEOUT_MS / 1000) + " 秒内没有返回结果。\n"
-                    + "可能卡在 shader 编译或 glFinish。请把这段文字截图反馈。");
+                    + "可能卡在 shader 编译或 glFinish。请把这段文字截图反馈。\n"
+                    + "\n— 诊断 —\n" + diagLog);
             btnRun.setEnabled(true);
+            btnRun.setText("▶ 开始跑分（预热 " + BENCH_WARMUP + " 帧 + 计时 " + BENCH_FRAMES + " 帧）");
+            setStatus("状态：超时（" + (BENCH_TIMEOUT_MS / 1000) + " 秒）—— 详情见下方结果区");
         }
     };
 
