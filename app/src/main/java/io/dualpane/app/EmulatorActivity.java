@@ -1,0 +1,1971 @@
+package io.dualpane.app;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.GridLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * 主机手机上的游戏画面：双屏 + 下屏触摸 + 叠在底部的软按键。
+ *
+ * 帧由 MjpegServer 的 emu-clock 线程统一推进（60Hz，与推流帧率解耦），
+ * 本界面只做「取一份快照画出来」，不自己跑帧。
+ *
+ * 两块屏用自绘的 {@link ScreenView}：默认整数倍 + 最近邻，像素方方正正不发虚；
+ * 顶栏「像素/铺满」可切成双线性铺满（想尽量占满屏幕时用）。
+ */
+public class EmulatorActivity extends Activity {
+
+    private CoreSource core;
+    private FrameLayout root;
+    /** 屏幕层：两块屏的矩形由 {@link #layoutScreens()} 精确算出来，不再交给 LinearLayout 的权重 */
+    private FrameLayout screenLayer;
+    private ScreenView topView;
+    private ScreenView bottomView;
+    /** 0.1.72：唯一按键层，横屏槽位表；画面优先，半透明压在画面边缘 */
+    private FrameLayout keyLayer;
+    private final java.util.ArrayList<StickView> sticks = new java.util.ArrayList<>();
+    private LayoutSpec layoutSpec;
+    private int appliedLayoutMode = -1;
+    private boolean lastMainBottom = false;
+    private int lastClientCount = -1;
+    private long lastGeomSig = -1L;
+
+    // ---- 0.1.62 调整：多级菜单 / 拖动摆放 / 按键编辑 ----
+    /** 拖动摆放：-1 不拖，0 上屏，1 下屏 */
+    private int dragSid = -1;
+    private float dragLastX, dragLastY;
+    private FrameLayout adjustPanel;
+    private LinearLayout panelBody;
+    private TextView panelTitle;
+    /** 0 关闭 / 1 一级 / 2 屏参数 / 3 按键设置 */
+    private int panelLevel;
+    private int panelSid = AdjustBus.TOP;
+    /** 按键注册表：{名字, 视图, 基础旋转}，拖动与旋转都改它 */
+    private final java.util.ArrayList<Object[]> keyViews = new java.util.ArrayList<>();
+    private boolean keyEdit;
+    private String selKey;
+    private DirLabels dirLabels;
+    private long lastAdjustVer = -1L;
+    /** 0.1.62：布局模式——专门的「摆位置」模式，长按后拖屏幕、拖按键 */
+    private boolean layoutMode;
+    private TextView layoutModeBtn;
+    /** 长按后正在拖的那个按键（null = 没有在拖） */
+    private View dragKey;
+    private int layoutTick;
+    /** 0.1.57 单视口自检行：源尺寸/显示尺寸/画布/旋转/镜像，由内核给，Java 不再自己算方向 */
+    private String geomText = "";
+    private TextView hint;
+    private TextView modeBtn;
+    /** 游戏里的布局切换按钮（横屏/竖屏/单上屏/单下屏） */
+    private TextView layoutBtn;
+    /** 当前按下的按键位掩码（NDS 与 3DS 的 0-11 位序一致） */
+    private int keyMask = 0;
+
+    /** 0.1.67：导出走 ACTION_CREATE_DOCUMENT（Android 11+ 的 Android/data 文件管理器进不去） */
+    private static final int REQ_EXPORT_JSON = 2001;
+    private String pendingExportText;
+    private String pendingExportLabel;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean ticking = false;
+
+    // 0.1.72：物理键盘/手柄映射 + 虚拟键自动隐藏
+    private InputMapping inputMapping;
+    /** auto=外部输入时隐藏，always=常显，hidden=常隐 */
+    private String keysMode = "auto";
+    private boolean externalInputActive = false;
+    private final Runnable restoreKeys = () -> {
+        externalInputActive = false;
+        refreshKeyVisibility();
+    };
+
+    private static final int A = 1;
+    private static final int B = 1 << 1;
+    private static final int SELECT = 1 << 2;
+    private static final int START = 1 << 3;
+    private static final int RIGHT = 1 << 4;
+    private static final int LEFT = 1 << 5;
+    private static final int UP = 1 << 6;
+    private static final int DOWN = 1 << 7;
+    private static final int R = 1 << 8;
+    private static final int L = 1 << 9;
+    private static final int X = 1 << 10;
+    private static final int Y = 1 << 11;
+
+    private String hintBase = "";
+    private String baseHint = "";
+    /** 0.1.72：画面优先，虚拟键半透明压在画面边缘（约 70% 不透明） */
+    private static final String KEY_BG = "#B31B2129";
+    private static final String KEY_BG_DOWN = "#C33E6B4A";
+    private String topSid = "nds.top";
+    private String bottomSid = "nds.bottom";
+    private int lastShown = -1;
+    private boolean pixelPerfect = true;
+
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            if (!ticking) return;
+            CoreSource c = core;
+            if (c != null && c.isReady()) {
+                int f = c.frameIndex();
+                // 只在真有新帧时换图：内核原地改同一张 Bitmap，硬件加速 Canvas 按
+                // generationId 缓存纹理，直接复用会永远停在第一帧（真机全黑）。
+                if (f != lastShown) {
+                    lastShown = f;
+                    Bitmap t = c.snapshot(topSid);
+                    if (t != null) topView.setBitmap(t);
+                    Bitmap b = c.snapshot(bottomSid);
+                    if (b != null) bottomView.setBitmap(b);
+                    // 出帧后画幅可能变（换 ROM / 宽屏游戏 / 内核改旋转）：变了就重排一次
+                    if (geomSignature() != lastGeomSig) layoutScreens();
+                }
+                if (f >= 0) {
+                    // 几何自检每秒刷一次（字符串拼接不必每帧做）
+                    if (f % 60 == 0 || geomText.isEmpty()) {
+                        String g = Emulator3DS.geometry();
+                        if (!g.isEmpty()) geomText = g;
+                    }
+                    hint.setText(hintBase + (geomText.isEmpty() ? "" : " · " + geomText)
+                            + " · 帧 " + f);
+                }
+            }
+            // 调整状态被别人改过（副屏网页 /api/adjust）：立刻跟着重排，做到实时同步
+            if (AdjustBus.version() != lastAdjustVer) {
+                lastAdjustVer = AdjustBus.version();
+                layoutScreens();
+                applyKeyOverrides();
+            }
+            // 副屏连上/断开后就地切布局（每秒查一次，不每帧都算）
+            if ((++layoutTick % 60) == 0) applyLayout(false);
+            ui.postDelayed(this, 16);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        core = EmulatorCoreHolder.core();
+        AdjustBus.load(this);
+        inputMapping = InputMapping.load(this);
+        keysMode = getSharedPreferences("dp_pref", MODE_PRIVATE)
+                .getString("keysMode", "auto");
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        // 【0.1.61】屏幕层自己算矩形：竖屏贴顶、横屏/单屏等比最大化居中。
+        // 交给 LinearLayout 的 weight 分不出「短边吃满、长边按比例」，也没法让两屏贴顶
+        // 而把剩下的空间整块留给按键。
+        screenLayer = new FrameLayout(this);
+        root.addView(screenLayer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        topView = new ScreenView(this);
+        bottomView = new ScreenView(this);
+        screenLayer.addView(topView, new FrameLayout.LayoutParams(0, 0));
+        screenLayer.addView(bottomView, new FrameLayout.LayoutParams(0, 0));
+        attachTouch(topView, AdjustBus.TOP);
+        attachTouch(bottomView, AdjustBus.BOTTOM);
+
+        // 0.1.72：一套按键层 + 横屏槽位表，不再有两套 layer / -90° 整簇旋转。
+        keyLayer = buildLandscapeKeys();
+        root.addView(keyLayer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // 尺寸一变就重排（横竖切换、系统栏收起都走这里）
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> layoutScreens());
+
+        // 0.1.62：方向标记层（只在按键编辑时出现，给十字/摇杆标 上/下/左/右）
+        dirLabels = new DirLabels(this);
+        root.addView(dirLabels, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        dirLabels.setVisibility(View.GONE);
+        buildDirLabels();
+        applyKeyOverrides();
+
+        // 0.1.62：调整面板（三级），默认隐藏
+        adjustPanel = buildAdjustPanel();
+        root.addView(adjustPanel, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        adjustPanel.setVisibility(View.GONE);
+
+        // 缩放方式：像素（整数倍 + 最近邻，清晰）/ 铺满（双线性，面积大）
+        SharedPreferences pref = getSharedPreferences("dp_pref", MODE_PRIVATE);
+        pixelPerfect = pref.getBoolean("pixelPerfect", true);
+        topView.setPixelPerfect(pixelPerfect);
+        bottomView.setPixelPerfect(pixelPerfect);
+
+        modeBtn = new TextView(this);
+        modeBtn.setTextColor(Color.parseColor("#CCFFFFFF"));
+        modeBtn.setTextSize(11f);
+        modeBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        GradientDrawable modeBg = new GradientDrawable();
+        modeBg.setCornerRadius(dp(10));
+        modeBg.setColor(Color.parseColor("#FF171C22"));
+        modeBg.setStroke(dp(1), Color.parseColor("#FF3A4A56"));
+        modeBtn.setBackground(modeBg);
+        modeBtn.setText(pixelPerfect ? "像素缩放" : "铺满缩放");
+        modeBtn.setOnClickListener(v -> {
+            pixelPerfect = !pixelPerfect;
+            topView.setPixelPerfect(pixelPerfect);
+            bottomView.setPixelPerfect(pixelPerfect);
+            modeBtn.setText(pixelPerfect ? "像素缩放" : "铺满缩放");
+            pref.edit().putBoolean("pixelPerfect", pixelPerfect).apply();
+        });
+        FrameLayout.LayoutParams modeLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        modeLp.gravity = Gravity.START | Gravity.TOP;
+        modeLp.setMargins(dp(48), dp(8), 0, 0);
+        root.addView(modeBtn, modeLp);
+
+        // 布局调整（0.1.62）：点开三级面板 —— 布局 → 选屏 → 长宽/方向/镜像 + 拖动摆放
+        layoutBtn = new TextView(this);
+        layoutBtn.setTextColor(Color.parseColor("#CCFFFFFF"));
+        layoutBtn.setTextSize(11f);
+        layoutBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        GradientDrawable layoutBg = new GradientDrawable();
+        layoutBg.setCornerRadius(dp(10));
+        layoutBg.setColor(Color.parseColor("#FF171C22"));
+        layoutBg.setStroke(dp(1), Color.parseColor("#FF3A4A56"));
+        layoutBtn.setBackground(layoutBg);
+        layoutBtn.setText("布局调整");
+        layoutBtn.setOnClickListener(v -> showPanel(1));
+
+        // 布局模式（0.1.62）：专门摆位置的开关。开着时长按屏幕/按键即可拖动。
+        layoutModeBtn = new TextView(this);
+        layoutModeBtn.setTextColor(Color.parseColor("#CCFFFFFF"));
+        layoutModeBtn.setTextSize(11f);
+        layoutModeBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        GradientDrawable lmBg = new GradientDrawable();
+        lmBg.setCornerRadius(dp(10));
+        lmBg.setColor(Color.parseColor("#FF171C22"));
+        lmBg.setStroke(dp(1), Color.parseColor("#FF3A4A56"));
+        layoutModeBtn.setBackground(lmBg);
+        layoutModeBtn.setText("布局模式");
+        layoutModeBtn.setOnClickListener(v -> toggleLayoutMode());
+        FrameLayout.LayoutParams lmLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        lmLp.gravity = Gravity.START | Gravity.TOP;
+        lmLp.setMargins(dp(48), dp(64), 0, 0);
+        root.addView(layoutModeBtn, lmLp);
+        FrameLayout.LayoutParams layoutLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        layoutLp.gravity = Gravity.START | Gravity.TOP;
+        layoutLp.setMargins(dp(48), dp(36), 0, 0);
+        root.addView(layoutBtn, layoutLp);
+
+        // 关闭按钮
+        TextView close = new TextView(this);
+        close.setText(" ✕ ");
+        close.setTextColor(Color.parseColor("#CCFFFFFF"));
+        close.setTextSize(18f);
+        close.setOnClickListener(v -> finish());
+        FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        closeLp.gravity = Gravity.END | Gravity.TOP;
+        closeLp.setMargins(0, dp(4), dp(4), 0);
+        root.addView(close, closeLp);
+
+        hint = new TextView(this);
+        hint.setTextColor(Color.parseColor("#99FFFFFF"));
+        hint.setTextSize(10f);
+        hint.setShadowLayer(3f, 0, 2, Color.BLACK);
+        FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        hintLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        hintLp.setMargins(0, 0, 0, dp(4));
+        root.addView(hint, hintLp);
+
+        setContentView(root);
+        // 0.1.63：整棵视图树不裁剪（按键能被拖到任何位置而不消失），
+        // 并把按键层浮到最顶层；方向标记、调整面板、自检行依次再压上去。
+        noClip(root);
+        keyLayer.bringToFront();
+        dirLabels.bringToFront();
+        adjustPanel.bringToFront();
+        hint.bringToFront();
+        layoutSpec = LayoutSpec.load(this);
+        applyLayout(true);
+
+        CoreSource c = core;
+        if (c != null && c.isReady()) {
+            topSid = c.sids()[0];
+            bottomSid = c.touchSid();
+            Bitmap t = c.snapshot(topSid);
+            Bitmap b = c.snapshot(bottomSid);
+            if (t != null) topView.setBitmap(t);
+            if (b != null) bottomView.setBitmap(b);
+            hintBase = c instanceof Emulator3DS
+                    ? "Azhar · 下屏可触摸"
+                    : "melonDS · 下屏可触摸 · 存档自动回写";
+        } else {
+            hintBase = "没有运行中的内核，回上一页载入 ROM";
+        }
+        baseHint = hintBase;
+        if (appliedLayoutMode >= 0) {
+            hintBase = baseHint + " · 布局:" + LayoutSpec.modeName(appliedLayoutMode);
+        }
+        hint.setText(hintBase);
+    }
+
+    private int dp(int v) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
+                getResources().getDisplayMetrics()));
+    }
+
+    // ---- 按键层：0.1.72 起只有一套横屏槽位表 ----
+
+    /**
+     * 横屏握持按键槽位（画面优先，按键半透明压在画面边缘）：
+     * 左拇指区 = 十字键 + CirclePad，右拇指区 = ABXY 菱形（A 在右），
+     * L/R 在左上/右上，Start/Select 在下方居中。全部正立，baseRot=0。
+     */
+    private FrameLayout buildLandscapeKeys() {
+        FrameLayout layer = new FrameLayout(this);
+
+        GridLayout d = dpad(30, "dpadP");
+        reg("dpadP", d, 0f);
+        FrameLayout.LayoutParams dLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dLp.gravity = Gravity.START | Gravity.BOTTOM;
+        dLp.setMargins(dp(10), 0, 0, dp(12));
+        layer.addView(d, dLp);
+
+        GridLayout a = abxy(30, "abxyP");
+        reg("abxyP", a, 0f);
+        FrameLayout.LayoutParams aLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        aLp.gravity = Gravity.END | Gravity.BOTTOM;
+        aLp.setMargins(0, 0, dp(10), dp(12));
+        layer.addView(a, aLp);
+
+        LinearLayout sys = new LinearLayout(this);
+        sys.setOrientation(LinearLayout.HORIZONTAL);
+        sys.addView(reg("selectP", makeKey("Select", SELECT, 34, 30, true), 0f));
+        sys.addView(reg("startP", makeKey("Start", START, 34, 30, true), 0f));
+        FrameLayout.LayoutParams sysLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sysLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        sysLp.setMargins(0, 0, 0, dp(10));
+        layer.addView(sys, sysLp);
+
+        FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.gravity = Gravity.START | Gravity.TOP;
+        llp.setMargins(dp(10), dp(8), 0, 0);
+        layer.addView(reg("LP", makeKey("L", L, 30, 28, true), 0f), llp);
+
+        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.gravity = Gravity.END | Gravity.TOP;
+        rlp.setMargins(0, dp(8), dp(10), 0);
+        layer.addView(reg("RP", makeKey("R", R, 30, 28, true), 0f), rlp);
+
+        if (core instanceof Emulator3DS) {
+            StickView s = new StickView(this);
+            sticks.add(s);
+            reg("stickP", s, 0f);
+            FrameLayout.LayoutParams stickLp = new FrameLayout.LayoutParams(dp(92), dp(92));
+            stickLp.gravity = Gravity.START | Gravity.BOTTOM;
+            stickLp.setMargins(dp(116), 0, 0, dp(12));
+            layer.addView(s, stickLp);
+        }
+        noClip(layer);
+        return layer;
+    }
+
+    /** 登记一个可编辑的按键单元：名字、视图、基础旋转（0.1.72 起全部正立，baseRot=0） */
+    private View reg(String name, View v, float baseRot) {
+        v.setTag(name);
+        keyViews.add(new Object[]{name, v, baseRot});
+        return v;
+    }
+
+    /** 按键左转 90°：Android 的 rotation 正数是顺时针，所以 -90 才是左转（逆时针） */
+    private View left(View v) {
+        v.setRotation(-90f);
+        return v;
+    }
+
+    /**
+     * 关掉整棵子树的裁剪（0.1.63 修的 bug）。
+     * 原来按键被 setTranslationX/Y 挪出所在 LinearLayout/GridLayout 的边界后，
+     * 会被父容器 clipChildren 裁掉 —— 表现就是「拖到某个位置按钮不见了」。
+     */
+    private void noClip(View v) {
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            g.setClipChildren(false);
+            g.setClipToPadding(false);
+            for (int i = 0; i < g.getChildCount(); i++) noClip(g.getChildAt(i));
+        }
+    }
+
+    private LinearLayout.LayoutParams wrap() {
+        return new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    }
+
+    // ---- 屏幕摆放（0.1.63：上游 CustomLayout 模型） ----
+
+    /** 逻辑画布 → 视口的换算（拖动屏幕时要把像素位移折回逻辑像素） */
+    private float logicSx = 1f, logicSy = 1f, logicOx = 0f, logicOy = 0f;
+
+    /**
+     * 摆放只做三件事：
+     *  1) 取逻辑画布（upright 时宽高互换）；
+     *  2) 把画布按 aspect_ratio 换算到视口（Default 等比吃满 / Stretch 双轴吃满 / 其余按指定画幅）；
+     *  3) 每屏的 x/y/w/h 直接乘换算系数落成像素矩形。
+     *
+     * 宽高比问题在这里被彻底消掉：矩形宽高比就是屏上看到的宽高比，不再由「谁铺满谁」决定。
+     */
+    private void layoutScreens() {
+        if (root == null || topView == null || bottomView == null) return;
+        int W = root.getWidth();
+        int H = root.getHeight();
+        if (W <= 0 || H <= 0) return;
+        int mode = appliedLayoutMode < 0 ? DisplayProfile.MODE_A : appliedLayoutMode;
+
+        boolean showTop = mode != LayoutSpec.MODE_BOTTOM_ONLY;
+        boolean showBottom = mode != LayoutSpec.MODE_TOP_ONLY;
+        topView.setVisibility(showTop ? View.VISIBLE : View.INVISIBLE);
+        bottomView.setVisibility(showBottom ? View.VISIBLE : View.INVISIBLE);
+
+        topView.setManual(AdjustBus.rot[AdjustBus.TOP], AdjustBus.flip[AdjustBus.TOP]);
+        bottomView.setManual(AdjustBus.rot[AdjustBus.BOTTOM], AdjustBus.flip[AdjustBus.BOTTOM]);
+
+        float cw = AdjustBus.upright ? AdjustBus.LOGIC_H : AdjustBus.LOGIC_W;
+        float ch = AdjustBus.upright ? AdjustBus.LOGIC_W : AdjustBus.LOGIC_H;
+
+        float sx, sy;
+        int as = AdjustBus.aspect;
+        if (as == 5) {
+            // Stretch：宽高各自吃满（想强行填满就用它，画面会拉伸，用户自己决定）
+            sx = W / cw;
+            sy = H / ch;
+        } else {
+            float tw = W, th = H;
+            if (as > 0) {
+                float ar = aspectValue(as);
+                if (W / (float) H > ar) {
+                    th = H;
+                    tw = H * ar;
+                } else {
+                    tw = W;
+                    th = W / ar;
+                }
+            }
+            float s = Math.min(tw / cw, th / ch);
+            sx = s;
+            sy = s;
+        }
+        logicSx = sx;
+        logicSy = sy;
+        logicOx = (W - cw * sx) / 2f;
+        // 0.1.71：横屏原生参考系，所有模式画布居中；不再有「竖屏贴顶」这条遗留规则。
+        logicOy = (H - ch * sy) / 2f;
+
+        for (int sid = 0; sid < 2; sid++) {
+            if (sid == AdjustBus.TOP && !showTop) continue;
+            if (sid == AdjustBus.BOTTOM && !showBottom) continue;
+            float lx = AdjustBus.rx[sid], ly = AdjustBus.ry[sid];
+            float lw = AdjustBus.rw[sid], lh = AdjustBus.rh[sid];
+            if (AdjustBus.upright) {
+                float nx = AdjustBus.LOGIC_H - (ly + lh);
+                float ny = lx;
+                float nw = lh, nh = lw;
+                lx = nx;
+                ly = ny;
+                lw = nw;
+                lh = nh;
+            }
+            ScreenView v = sid == AdjustBus.TOP ? topView : bottomView;
+            setRect(v, Math.round(logicOx + lx * sx), Math.round(logicOy + ly * sy),
+                    Math.max(1, Math.round(lw * sx)), Math.max(1, Math.round(lh * sy)));
+        }
+        lastGeomSig = geomSignature();
+    }
+
+    private static float aspectValue(int a) {
+        switch (a) {
+            case 1: return 16f / 9f;
+            case 2: return 4f / 3f;
+            case 3: return 21f / 9f;
+            case 4: return 16f / 10f;
+            default: return 0f;
+        }
+    }
+
+    /**
+     * 0.1.71：按 DisplayProfile 给初始矩形。几何只在这里算一次，调到 AdjustBus 里
+     * 供手动微调；布局永远不写旋转，内容朝向只走 per-ROM 档。
+     */
+    private void seedLayout(int mode) {
+        float arT = topView == null ? 400f / 240f : topView.displayAspect();
+        float arB = bottomView == null ? 320f / 240f : bottomView.displayAspect();
+        if (arT <= 0.01f) arT = 400f / 240f;
+        if (arB <= 0.01f) arB = 320f / 240f;
+        int cw = AdjustBus.LOGIC_W;
+        int ch = AdjustBus.LOGIC_H;
+        boolean mainBottom = layoutSpec != null && layoutSpec.mainBottom;
+        for (int sid = 0; sid < 2; sid++) AdjustBus.setRot(sid, 0);
+
+        for (int sid = 0; sid < 2; sid++) {
+            DisplayProfile.Box b = DisplayProfile.rect(sid, cw, ch, arT, arB, mode, mainBottom);
+            AdjustBus.setRect(sid, b.x, b.y, b.w, b.h);
+        }
+    }
+
+    private void setRect(View v, int x, int y, int w, int h) {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+        if (lp == null) lp = new FrameLayout.LayoutParams(w, h);
+        lp.width = w;
+        lp.height = h;
+        lp.leftMargin = x;
+        lp.topMargin = y;
+        lp.gravity = Gravity.TOP | Gravity.START;
+        v.setLayoutParams(lp);
+    }
+
+    /** 影响摆放的几个数：视口尺寸、两屏画幅、当前布局、手动调整版本 */
+    private long geomSignature() {
+        int W = root == null ? 0 : root.getWidth();
+        int H = root == null ? 0 : root.getHeight();
+        return ((long) W << 40) ^ ((long) H << 24)
+                ^ ((long) Math.round(topView.displayAspect() * 1000) << 8)
+                ^ Math.round(bottomView.displayAspect() * 1000)
+                ^ (appliedLayoutMode + 1)
+                ^ (AdjustBus.version() << 3);
+    }
+
+    /**
+     * 一块屏的画布：负责缩放方式和触摸换算。
+     *
+     * 像素模式用整数倍 + 最近邻（关掉 filterBitmap），每个模拟器像素正好铺 N 个物理像素，
+     * 边缘是硬边；铺满模式走双线性，面积大但会发虚——大屏上这个差别非常明显。
+     */
+    /**
+     * 方向标记层（0.1.62）：只在按键编辑模式显示。
+     * 把「上/下/左/右」直接画在对应按键旁边，用来核对「转了 90° 之后方向有没有对上画面」。
+     */
+    private static class DirLabels extends View {
+        private final java.util.ArrayList<Object[]> items = new java.util.ArrayList<>();
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int[] a = new int[2];
+        private final int[] b = new int[2];
+
+        DirLabels(Context c) {
+            super(c);
+            p.setColor(Color.parseColor("#FFD24C"));
+            p.setTextAlign(Paint.Align.CENTER);
+        }
+
+        void add(View anchor, String text, float ox, float oy) {
+            items.add(new Object[]{anchor, text, ox, oy});
+        }
+
+        void removeAll() {
+            items.clear();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            p.setTextSize(12f * getResources().getDisplayMetrics().scaledDensity);
+            getLocationOnScreen(b);
+            for (Object[] it : items) {
+                View v = (View) it[0];
+                if (v == null || !v.isShown()) continue;
+                v.getLocationOnScreen(a);
+                float cx = a[0] - b[0] + v.getWidth() / 2f + (Float) it[2];
+                float cy = a[1] - b[1] + v.getHeight() / 2f + (Float) it[3];
+                canvas.drawText((String) it[1], cx, cy, p);
+            }
+        }
+    }
+
+    private static class ScreenView extends View {
+        private Bitmap bmp;
+        private boolean pixelPerfect = true;
+        /** 手动方向的额外旋转（0/90/180/270），叠加在内核已经算好的朝向上 */
+        int extraRot;
+        /** 手动左右镜像（在显示平面里翻，触控也一起跟着翻） */
+        boolean flipH;
+        /** 拖动摆放时的边框提示 */
+        boolean highlight;
+
+        private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Matrix mtx = new Matrix();
+        private final Matrix inv = new Matrix();
+        private final RectF box = new RectF();
+        private final float[] pt = new float[2];
+        private boolean matrixDirty = true;
+
+        ScreenView(Context ctx) {
+            super(ctx);
+            setBackgroundColor(Color.BLACK);
+            frame.setStyle(Paint.Style.STROKE);
+            frame.setColor(Color.parseColor("#7CFF9B"));
+            frame.setStrokeWidth(ctx.getResources().getDisplayMetrics().density * 2f);
+        }
+
+        void setBitmap(Bitmap b) {
+            bmp = b;
+            matrixDirty = true;
+            invalidate();
+        }
+
+        /** 当前这一屏的位图（宽高为内核给的显示画幅），摆放与触摸换算都读它 */
+        Bitmap bitmap() {
+            return bmp;
+        }
+
+        void setPixelPerfect(boolean v) {
+            if (pixelPerfect == v) return;
+            pixelPerfect = v;
+            invalidate();
+        }
+
+        /** 每屏自己的方向与镜像（0.1.62）：叠加在内核给的基准朝向上 */
+        void setManual(int rotDeg, boolean flip) {
+            if (extraRot == rotDeg && flipH == flip) return;
+            extraRot = rotDeg;
+            flipH = flip;
+            matrixDirty = true;
+            invalidate();
+        }
+
+        void setHighlight(boolean on) {
+            if (highlight == on) return;
+            highlight = on;
+            invalidate();
+        }
+
+        /** 显示宽高比（含手动旋转）：布局按它决定视口占多大 */
+        float displayAspect() {
+            if (bmp == null || bmp.getWidth() == 0) return 4f / 3f;
+            float w = bmp.getWidth();
+            float h = bmp.getHeight();
+            return (extraRot == 90 || extraRot == 270) ? h / w : w / h;
+        }
+
+        private void buildMatrix() {
+            mtx.reset();
+            if (bmp == null || getWidth() == 0 || getHeight() == 0) {
+                matrixDirty = false;
+                return;
+            }
+            box.set(0, 0, getWidth(), getHeight());
+            float rw = (extraRot == 90 || extraRot == 270) ? bmp.getHeight() : bmp.getWidth();
+            float rh = (extraRot == 90 || extraRot == 270) ? bmp.getWidth() : bmp.getHeight();
+            // 宽高分开算：View 的矩形已经是用户调过宽高比例的，这里就是「伸满这个框」，
+            // 100/100 时框本来等于画幅比例，退化成等比缩放。
+            float sx = box.width() / rw;
+            float sy = box.height() / rh;
+            mtx.postTranslate(-bmp.getWidth() / 2f, -bmp.getHeight() / 2f);
+            mtx.postScale(sx * (flipH ? -1 : 1), sy);
+            mtx.postRotate(extraRot);
+            mtx.postTranslate(box.centerX(), box.centerY());
+            matrixDirty = false;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (bmp == null || getWidth() == 0 || getHeight() == 0) return;
+            if (matrixDirty) buildMatrix();
+            paint.setFilterBitmap(!pixelPerfect);
+            canvas.drawBitmap(bmp, mtx, paint);
+            if (highlight) {
+                canvas.drawRect(2f, 2f, getWidth() - 2f, getHeight() - 2f, frame);
+            }
+        }
+
+        /**
+         * View 里的触点 → 位图归一化坐标（0~1）。
+         * 旋转/镜像/缩放都在一个矩阵里，这里只做一次逆映射，不会各算一遍。
+         */
+        boolean mapTouch(MotionEvent ev, float[] out) {
+            if (bmp == null || bmp.getWidth() == 0 || bmp.getHeight() == 0) return false;
+            if (matrixDirty) buildMatrix();
+            pt[0] = ev.getX();
+            pt[1] = ev.getY();
+            inv.set(mtx);
+            if (!inv.invert(inv)) return false;
+            inv.mapPoints(pt);
+            out[0] = Math.max(0f, Math.min(1f, pt[0] / bmp.getWidth()));
+            out[1] = Math.max(0f, Math.min(1f, pt[1] / bmp.getHeight()));
+            return true;
+        }
+    }
+
+    /** 十字键：3×3 网格，左上右下各留一个空位（每个格子都登记，便于单独拖动/标方向） */
+    private GridLayout dpad(int cellDp, String prefix) {
+        GridLayout g = new GridLayout(this);
+        g.setColumnCount(3);
+        g.setRowCount(3);
+        g.addView(reg(prefix + ".up", makeKey("▲", UP, cellDp, cellDp, true), 0f),
+                cell(1, 0, cellDp));
+        g.addView(reg(prefix + ".left", makeKey("◀", LEFT, cellDp, cellDp, true), 0f),
+                cell(0, 1, cellDp));
+        g.addView(reg(prefix + ".right", makeKey("▶", RIGHT, cellDp, cellDp, true), 0f),
+                cell(2, 1, cellDp));
+        g.addView(reg(prefix + ".down", makeKey("▼", DOWN, cellDp, cellDp, true), 0f),
+                cell(1, 2, cellDp));
+        return g;
+    }
+
+    /** 菱形四键：X 上、Y 左、A 右、B 下 */
+    private GridLayout abxy(int cellDp, String prefix) {
+        GridLayout g = new GridLayout(this);
+        g.setColumnCount(3);
+        g.setRowCount(3);
+        g.addView(reg(prefix + ".x", makeKey("X", X, cellDp, cellDp, true), 0f),
+                cell(1, 0, cellDp));
+        g.addView(reg(prefix + ".y", makeKey("Y", Y, cellDp, cellDp, true), 0f),
+                cell(0, 1, cellDp));
+        g.addView(reg(prefix + ".a", makeKey("A", A, cellDp, cellDp, true), 0f),
+                cell(2, 1, cellDp));
+        g.addView(reg(prefix + ".b", makeKey("B", B, cellDp, cellDp, true), 0f),
+                cell(1, 2, cellDp));
+        return g;
+    }
+
+    private GridLayout.LayoutParams cell(int col, int row, int cellDp) {
+        GridLayout.LayoutParams lp = new GridLayout.LayoutParams(
+                GridLayout.spec(row, 1f), GridLayout.spec(col, 1f));
+        lp.width = dp(cellDp);
+        lp.height = dp(cellDp);
+        lp.setMargins(dp(1), dp(1), dp(1), dp(1));
+        return lp;
+    }
+
+    /**
+     * 一个软键：不透明圆角块，按下变亮。触摸只认按下的那一刻，
+     * 抬起 / 取消都算松开，避免「键卡住」。
+     *
+     * 0.1.63：底色改实心（原来 #33FFFFFF 半透明，压在画面上会跟游戏内容混在一起看不清）。
+     */
+    private TextView makeKey(String label, int bit, int wDp, int hDp, boolean round) {
+        TextView b = new TextView(this);
+        b.setText(label);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(15f);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(4), 0, dp(4), 0);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(round ? 24 : 8));
+        bg.setColor(Color.parseColor(KEY_BG));
+        bg.setStroke(dp(1), Color.parseColor("#FF8FA6B8"));
+        b.setBackground(bg);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(wDp), dp(hDp));
+        lp.setMargins(dp(3), 0, dp(3), 0);
+        b.setLayoutParams(lp);
+
+        b.setOnTouchListener((v, ev) -> {
+            // 布局模式（0.1.63）：长按后拖动改位置，短按不生效、也不往游戏里传键值
+            if (layoutMode) {
+                Object tag0 = v.getTag();
+                if (tag0 instanceof String) {
+                    return touchKeyInLayoutMode(v, (String) tag0, ev);
+                }
+                return true;
+            }
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    bg.setColor(Color.parseColor(KEY_BG_DOWN));
+                    v.invalidate();
+                    setKey(bit, true);
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    bg.setColor(Color.parseColor(KEY_BG));
+                    v.invalidate();
+                    setKey(bit, false);
+                    break;
+                default:
+                    break;
+            }
+            return true;
+        });
+        return b;
+    }
+
+    private void setKey(int bit, boolean down) {
+        if (down) keyMask |= bit;
+        else keyMask &= ~bit;
+        // 走并集入口：副屏同时按的键不会被这里覆盖，也不会被副屏抬手清零
+        MjpegServer.setHostMask(keyMask);
+    }
+
+    /** 虚拟键显隐：auto=外部输入时自动隐藏，3 秒无输入恢复；always/hidden 为强制值。 */
+    private void refreshKeyVisibility() {
+        if (keyLayer == null) return;
+        boolean hide = "hidden".equals(keysMode)
+                || ("auto".equals(keysMode) && externalInputActive);
+        keyLayer.setVisibility(hide ? View.GONE : View.VISIBLE);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent ev) {
+        if (inputMapping != null && ev.getRepeatCount() == 0) {
+            int bit = inputMapping.bitFor(ev);
+            if (bit != 0 && (ev.getAction() == KeyEvent.ACTION_DOWN
+                    || ev.getAction() == KeyEvent.ACTION_UP)) {
+                setKey(bit, ev.getAction() == KeyEvent.ACTION_DOWN);
+                if (ev.getAction() == KeyEvent.ACTION_DOWN) noteExternalInput();
+                return true;
+            }
+        }
+        if (ev.getAction() == KeyEvent.ACTION_DOWN && InputMapping.isPhysical(ev)) {
+            noteExternalInput(); // 未绑定的物理键也算"有外部输入"，同样隐藏虚拟键
+        }
+        return super.dispatchKeyEvent(ev);
+    }
+
+    private void noteExternalInput() {
+        if (!"auto".equals(keysMode)) return;
+        externalInputActive = true;
+        ui.removeCallbacks(restoreKeys);
+        ui.postDelayed(restoreKeys, 3000);
+        refreshKeyVisibility();
+    }
+
+    /**
+     * CirclePad 摇杆：底盘 + 摇杆帽，拖动范围内按比例出值，松手回中。
+     *
+     * 值域 -1..1，右/上为正（屏幕坐标 y 向下，所以送内核前要取反）。
+     * 死区和低通滤波不在这里做——内核侧的 {@link StickTuning} 统一处理，
+     * 这样主机端摇杆和副屏网页摇杆的手感是同一套参数，不会各自飘。
+     */
+    private class StickView extends View {
+        private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint cap = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float cx, cy, r;
+        private float kx, ky;
+        private boolean active;
+
+        StickView(Context ctx) {
+            super(ctx);
+            setAlpha(1f);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            cx = w / 2f;
+            cy = h / 2f;
+            r = Math.min(w, h) / 2f - dp(3);
+            if (!active) {
+                kx = cx;
+                ky = cy;
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            // 底盘也改实心（0.1.63）：压着画面时不透出游戏内容，边界清楚
+            ring.setStyle(Paint.Style.FILL);
+            ring.setColor(Color.parseColor(KEY_BG));
+            canvas.drawCircle(cx, cy, r, ring);
+            ring.setStyle(Paint.Style.STROKE);
+            ring.setStrokeWidth(dp(2));
+            ring.setColor(Color.parseColor("#FF8FA6B8"));
+            canvas.drawCircle(cx, cy, r, ring);
+            // 中心十字线，方便判断「回中」有没有到位
+            ring.setStyle(Paint.Style.STROKE);
+            ring.setStrokeWidth(dp(1));
+            ring.setColor(Color.parseColor("#FF5C6B78"));
+            canvas.drawLine(cx - dp(10), cy, cx + dp(10), cy, ring);
+            canvas.drawLine(cx, cy - dp(10), cx, cy + dp(10), ring);
+
+            cap.setStyle(Paint.Style.FILL);
+            cap.setColor(Color.parseColor(active ? KEY_BG_DOWN : "#FF39434E"));
+            canvas.drawCircle(kx, ky, r * 0.34f, cap);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            // 布局模式：摇杆也当可拖动的块，长按后拖位置，不产生摇杆输入
+            if (layoutMode) {
+                Object tag = getTag();
+                if (tag instanceof String) {
+                    return touchKeyInLayoutMode(this, (String) tag, ev);
+                }
+                return true;
+            }
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                case MotionEvent.ACTION_MOVE: {
+                    active = true;
+                    float dx = ev.getX() - cx;
+                    float dy = ev.getY() - cy;
+                    float len = (float) Math.hypot(dx, dy);
+                    float max = r * 0.68f;
+                    if (len > max && len > 0.1f) {
+                        dx = dx / len * max;
+                        dy = dy / len * max;
+                    }
+                    kx = cx + dx;
+                    ky = cy + dy;
+                    CoreSource c = core;
+                    if (c != null && c.isReady()) {
+                        // 屏幕 y 向下为正，内核要求「上为正」，所以取反
+                        c.setCirclePad(dx / max, -dy / max);
+                    }
+                    invalidate();
+                    break;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    reset();
+                    break;
+                default:
+                    break;
+            }
+            return true;
+        }
+
+        /** 回中：帽子归位 + 给内核送 0,0（离开界面、换 ROM 都要调） */
+        void reset() {
+            active = false;
+            kx = cx;
+            ky = cy;
+            CoreSource c = core;
+            if (c != null && c.isReady()) {
+                c.setCirclePad(0f, 0f);
+            }
+            invalidate();
+        }
+    }
+
+    /**
+     * 触摸：ScreenView 是「等比居中 + 可整数倍」，先把手指位置换算到画面矩形，
+     * 再归一化成 0~1 交给内核（NDS/3DS 都只认下屏触摸）。
+     */
+    /**
+     * 按 LayoutSpec 的四种排法重排（0.1.61，参考系固定手机竖持）：
+     *  竖屏 —— 不转，两块横画幅上下堆叠、宽度铺满、贴顶，底部整块留给按键；
+     *  横屏 —— 两屏各左转 90° 成竖条，上下串、居中，短边吃满（两屏合计 3:1）；
+     *  单上屏 / 单下屏 —— 左转 90° 的竖条，等比最大、居中，按键压在画面上下。
+     * 副屏连上且 autoOnRemote 开时自动落成「单下屏」。
+     */
+    /**
+     * 0.1.68：进入某颗 ROM 时套用「按游戏记忆的朝向」。
+     * 只为存过偏好的 ROM 下发；没存过就沿用全局默认（native 现在默认不转=横屏）。
+     * 这样竖排游戏拨一次后，以后进同一颗游戏自动正；横屏游戏零配置就是对的。
+     */
+    private void applyPerGameOrientation() {
+        if (!(core instanceof Emulator3DS) || !core.isReady()) return;
+        String pid = Emulator3DS.programId();
+        int saved = PerGameOrientation.get(this, pid);
+        if (saved == Integer.MIN_VALUE) return; // 没存过，保持全局档
+        if (Emulator3DS.screenRotate() != saved) {
+            Emulator3DS.setScreenRotate(saved);
+        }
+    }
+
+    private void applyLayout(boolean force) {
+        if (screenLayer == null || layoutSpec == null) return;
+        if (!force) layoutSpec = LayoutSpec.load(this); // 设置页改了布局，进游戏后原地生效
+        MjpegServer srv = MjpegServer.current();
+        int clients = srv == null ? 0 : srv.clientCount();
+        lastClientCount = clients;
+        int mode = layoutSpec.effectiveMode(clients);
+        boolean mainBottom = layoutSpec.mainBottom;
+        if (!force && mode == appliedLayoutMode && mainBottom == lastMainBottom) return;
+        appliedLayoutMode = mode;
+        lastMainBottom = mainBottom;
+
+        // 0.1.71：几何按 DisplayProfile 重算；布局不再触发任何旋转。
+        seedLayout(mode);
+        Emulator3DS.setLayoutLandscape(false);
+        // 内容朝向只认 per-ROM 档，这里只把它同步进 DisplayProfile 供导出/自检读取。
+        DisplayProfile profile = layoutSpec.profile();
+        if (core instanceof Emulator3DS && PerGameOrientation.has(this, Emulator3DS.programId())) {
+            profile.rotation = PerGameOrientation.get(this, Emulator3DS.programId());
+        } else {
+            profile.rotation = 0;
+        }
+        applyPerGameOrientation();
+        AdjustBus.mode = mode;
+
+        // 外部输入刚按下时整层隐藏；无外部输入时恢复。
+        refreshKeyVisibility();
+
+        layoutScreens();
+        applyKeyOverrides();
+
+        if (!baseHint.isEmpty() && hint != null) {
+            String side = mode == DisplayProfile.MODE_B
+                    ? (mainBottom ? "（下大上小）" : "（上大下小）") : "";
+            hintBase = baseHint + " · " + DisplayProfile.name(mode) + side;
+            hint.setText(hintBase);
+        }
+        updateLayoutBtnText();
+    }
+
+    /** 游戏画面里的切换入口：A → B → C 单上 → C 单下 → A；布局不触发旋转 */
+    private void cycleLayout() {
+        if (layoutSpec == null) return;
+        int next = LayoutSpec.modeNext(layoutSpec.mode);
+        // 自动切「单下屏」时手动点按钮，先把自动切关掉，否则永远停在单下屏
+        if (layoutSpec.autoOnRemote && MjpegServer.current() != null
+                && MjpegServer.current().clientCount() > 0) {
+            layoutSpec.autoOnRemote = false;
+        }
+        layoutSpec.mode = next;
+        layoutSpec.save(this);
+        applyLayout(true);
+    }
+
+    private void updateLayoutBtnText() {
+        if (layoutBtn == null) return;
+        layoutBtn.setText("布局调整");
+    }
+
+    /**
+     * 一块屏的双重职责：
+     *  1) 正常模式 → 触摸换算（矩阵逆映射，旋转/镜像/缩放一次抵消）；
+     *  2) 拖动模式（{@link #dragSid}）→ 拖动这块屏在画布里的位置，松手落盘。
+     */
+    // ================= 0.1.62 三级调整面板 =================
+
+    private FrameLayout buildAdjustPanel() {
+        FrameLayout layer = new FrameLayout(this);
+        layer.setBackgroundColor(Color.parseColor("#66000000"));
+        layer.setOnClickListener(v -> showPanel(0));
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(12));
+        bg.setColor(Color.parseColor("#F2101216"));
+        bg.setStroke(dp(1), Color.parseColor("#3AFFFFFF"));
+        box.setBackground(bg);
+        box.setPadding(dp(10), dp(10), dp(10), dp(10));
+        box.setOnClickListener(v -> { /* 吞掉，别点面板把自己关了 */ });
+
+        panelTitle = new TextView(this);
+        panelTitle.setTextColor(Color.parseColor("#FF7CFF9B"));
+        panelTitle.setTextSize(13f);
+        panelTitle.setPadding(dp(2), 0, 0, dp(6));
+        box.addView(panelTitle);
+
+        panelBody = new LinearLayout(this);
+        panelBody.setOrientation(LinearLayout.VERTICAL);
+        box.addView(panelBody);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                dp(258), FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        lp.setMargins(dp(8), 0, 0, 0);
+        layer.addView(box, lp);
+        return layer;
+    }
+
+    /** 打开面板：0 关闭 / 1 一级 / 2 屏参数 / 3 按键设置 */
+    private void showPanel(int level) {
+        panelLevel = level;
+        if (level == 0) {
+            if (adjustPanel != null) adjustPanel.setVisibility(View.GONE);
+            if (dragSid >= 0) setDrag(-1);
+            setKeyEdit(false);
+            return;
+        }
+        if (adjustPanel == null) return;
+        adjustPanel.setVisibility(View.VISIBLE);
+        panelBody.removeAllViews();
+        if (level == 1) buildLevel1();
+        else if (level == 2) buildLevel2();
+        else buildLevel3();
+    }
+
+    private void buildLevel1() {
+        panelTitle.setText("布局调整");
+        LinearLayout row1 = row();
+        row1.addView(pbtn("A 并排", appliedLayoutMode == DisplayProfile.MODE_A,
+                () -> setLayoutMode(DisplayProfile.MODE_A)));
+        row1.addView(pbtn("B 一大一小", appliedLayoutMode == DisplayProfile.MODE_B,
+                () -> setLayoutMode(DisplayProfile.MODE_B)));
+        panelBody.addView(row1);
+        LinearLayout row2 = row();
+        row2.addView(pbtn("C 单上屏", appliedLayoutMode == DisplayProfile.MODE_C_TOP,
+                () -> setLayoutMode(DisplayProfile.MODE_C_TOP)));
+        row2.addView(pbtn("C 单下屏", appliedLayoutMode == DisplayProfile.MODE_C_BOTTOM,
+                () -> setLayoutMode(DisplayProfile.MODE_C_BOTTOM)));
+        panelBody.addView(row2);
+
+        // B 模式主副大小一键互换；只改大小归属，不改画幅、不触发旋转。
+        LinearLayout rowMain = row();
+        String mainLabel = layoutSpec != null && layoutSpec.mainBottom
+                ? "主屏：下（B2 下大）" : "主屏：上（B1 上大）";
+        rowMain.addView(pbtn(mainLabel, appliedLayoutMode == DisplayProfile.MODE_B,
+                () -> toggleMainSide()));
+        panelBody.addView(rowMain);
+
+        panelBody.addView(gap());
+        // 画布参数（上游同构）：aspect_ratio / screen_gap / upright
+        LinearLayout row3 = row();
+        row3.addView(pbtn("比例 " + AdjustBus.aspectName(AdjustBus.aspect), true, () -> {
+            AdjustBus.nextAspect();
+            layoutScreens();
+            showPanel(1);
+        }));
+        row3.addView(pbtn("缝 −", false, () -> {
+            AdjustBus.setGap(AdjustBus.gap - 5);
+            layoutScreens();
+            showPanel(1);
+        }));
+        row3.addView(pbtn(AdjustBus.gap + "", true, () -> {
+        }));
+        row3.addView(pbtn("缝 +", false, () -> {
+            AdjustBus.setGap(AdjustBus.gap + 5);
+            layoutScreens();
+            showPanel(1);
+        }));
+        panelBody.addView(row3);
+
+        LinearLayout row3b = row();
+        row3b.addView(pbtn("按版式重排", false, () -> {
+            seedLayout(appliedLayoutMode < 0 ? DisplayProfile.MODE_A : appliedLayoutMode);
+            layoutScreens();
+            showPanel(1);
+        }));
+        panelBody.addView(row3b);
+
+        panelBody.addView(gap());
+        LinearLayout row3c = row();
+        row3c.addView(pbtn("上屏", false, () -> {
+            panelSid = AdjustBus.TOP;
+            showPanel(2);
+        }));
+        row3c.addView(pbtn("下屏", false, () -> {
+            panelSid = AdjustBus.BOTTOM;
+            showPanel(2);
+        }));
+        panelBody.addView(row3c);
+
+        LinearLayout row4 = row();
+        row4.addView(pbtn("按键设置", false, () -> showPanel(3)));
+        row4.addView(pbtn(layoutMode ? "布局模式 开" : "布局模式", layoutMode,
+                () -> toggleLayoutMode()));
+        panelBody.addView(row4);
+
+        LinearLayout row5 = row();
+        row5.addView(pbtn("导出布局参数", false, () -> exportLayout()));
+        row5.addView(pbtn("导出按键布局", false, () -> exportKeys()));
+        panelBody.addView(row5);
+
+        // 0.1.68：每颗 ROM 各自的朝向。默认不转(横屏)，竖排游戏在这里拨一档即被记住。
+        LinearLayout rowOrient = row();
+        String pid = core instanceof Emulator3DS ? Emulator3DS.programId() : null;
+        int cur = PerGameOrientation.has(this, pid)
+                ? PerGameOrientation.get(this, pid) : Emulator3DS.screenRotate();
+        rowOrient.addView(pbtn("本游戏朝向：" + PerGameOrientation.label(cur), false,
+                () -> cyclePerGameOrientation()));
+        panelBody.addView(rowOrient);
+
+        LinearLayout row6 = row();
+        row6.addView(pbtn("全部复位", false, () -> {
+            AdjustBus.resetAll();
+            layoutScreens();
+            applyKeyOverrides();
+            showPanel(1);
+        }));
+        row6.addView(pbtn("关闭", false, () -> showPanel(0)));
+        panelBody.addView(row6);
+
+        TextView tip = new TextView(this);
+        tip.setTextColor(Color.parseColor("#99FFFFFF"));
+        tip.setTextSize(10f);
+        tip.setPadding(dp(2), dp(6), 0, 0);
+        tip.setText("上屏/下屏 → 进二级，微调 x/y/宽/高（横屏画布 1600×720）\n"
+                + "布局模式开着时，长按屏幕或按键就能拖；布局不触发旋转");
+        panelBody.addView(tip);
+    }
+
+    /** 0.1.68：循环切换「当前 ROM 的朝向」，即时生效并按 title id 记住。 */
+    private void cyclePerGameOrientation() {
+        if (!(core instanceof Emulator3DS)) {
+            toast("仅 3DS 游戏支持按游戏朝向");
+            return;
+        }
+        String pid = Emulator3DS.programId();
+        int cur = PerGameOrientation.has(this, pid)
+                ? PerGameOrientation.get(this, pid) : 0;
+        // 0 不转 → 2 逆时针 → 1 顺时针 → 回 0（竖排游戏一般 1/2 二选一即可正）
+        int next = (cur == 0) ? 2 : (cur == 2 ? 1 : 0);
+        PerGameOrientation.set(this, pid, next);
+        Emulator3DS.setScreenRotate(next);
+        toast("本游戏朝向：" + PerGameOrientation.label(next) + "（已记住）");
+        showPanel(1); // 重建面板以刷新按钮文案（showPanel 会先 removeAllViews）
+    }
+
+    private void buildLevel2() {
+        String n = panelSid == AdjustBus.TOP ? "上屏" : "下屏";
+        panelTitle.setText(n + " · 上游 custom_ 参数");
+        int sid = panelSid;
+
+        // x / y
+        panelBody.addView(stepRow("x", AdjustBus.rx[sid], 10,
+                v -> AdjustBus.setX(sid, v)));
+        panelBody.addView(stepRow("y", AdjustBus.ry[sid], 10,
+                v -> AdjustBus.setY(sid, v)));
+        // 0.1.71：宽/高按自然语义显示，不再沿用 0.1.65 的「高写进 width」交换叫法。
+        panelBody.addView(stepRow("宽", AdjustBus.rw[sid], 20,
+                v -> AdjustBus.setW(sid, v)));
+        panelBody.addView(stepRow("高", AdjustBus.rh[sid], 20,
+                v -> AdjustBus.setH(sid, v)));
+
+        LinearLayout fixRow = row();
+        fixRow.addView(pbtn("按内容比例", false, () -> {
+            // 保持宽度不动，把高度改成内容真实比例 → 一键消掉拉伸
+            ScreenView v = sid == AdjustBus.TOP ? topView : bottomView;
+            float ar = v == null ? 1f : v.displayAspect();
+            if (ar > 0) AdjustBus.setH(sid, Math.round(AdjustBus.rw[sid] / ar));
+            layoutScreens();
+            showPanel(2);
+        }));
+        fixRow.addView(pbtn("缩放 2×", false, () -> {
+            AdjustBus.setW(sid, AdjustBus.rw[sid] * 2);
+            AdjustBus.setH(sid, AdjustBus.rh[sid] * 2);
+            layoutScreens();
+            showPanel(2);
+        }));
+        fixRow.addView(pbtn("缩放 ½", false, () -> {
+            AdjustBus.setW(sid, AdjustBus.rw[sid] / 2);
+            AdjustBus.setH(sid, AdjustBus.rh[sid] / 2);
+            layoutScreens();
+            showPanel(2);
+        }));
+        panelBody.addView(fixRow);
+
+        LinearLayout rotRow = row();
+        for (int deg : new int[]{0, 90, 180, 270}) {
+            rotRow.addView(pbtn(deg + "°", AdjustBus.rot[sid] == deg, () -> {
+                AdjustBus.setRot(sid, deg);
+                layoutScreens();
+                showPanel(2);
+            }));
+        }
+        panelBody.addView(rotRow);
+
+        LinearLayout flipRow = row();
+        flipRow.addView(pbtn("镜像 开", AdjustBus.flip[sid], () -> {
+            AdjustBus.setFlip(sid, true);
+            layoutScreens();
+            showPanel(2);
+        }));
+        flipRow.addView(pbtn("镜像 关", !AdjustBus.flip[sid], () -> {
+            AdjustBus.setFlip(sid, false);
+            layoutScreens();
+            showPanel(2);
+        }));
+        flipRow.addView(pbtn("本屏复位", false, () -> {
+            AdjustBus.resetScreen(sid);
+            layoutScreens();
+            showPanel(2);
+        }));
+        panelBody.addView(flipRow);
+
+        TextView tip = new TextView(this);
+        tip.setTextColor(Color.parseColor("#99FFFFFF"));
+        tip.setTextSize(10f);
+        tip.setPadding(dp(2), dp(6), 0, 0);
+        tip.setText("宽=rw / 高=rh，与导出 JSON 的 custom_*_width/height 一一对应（下屏同理）。\n"
+                + "横屏画布 1600×720；布局不触发旋转，朝向只认「本游戏朝向」。\n"
+                + "想直接拖：退出面板 → 打开「布局模式」→ 长按画面拖动。");
+        panelBody.addView(tip);
+
+        panelBody.addView(gap());
+        panelBody.addView(row(pbtn("返回", false, () -> showPanel(1))));
+    }
+
+    /** 一行参数：名称 −/当前值/+，step 为逻辑像素 */
+    private LinearLayout stepRow(String label, int value, int step, IntOp apply) {
+        LinearLayout r = row();
+        r.addView(pbtn(label + " −", false, () -> {
+            apply.run(value - step);
+            layoutScreens();
+            showPanel(2);
+        }));
+        r.addView(pbtn(label + " " + value, true, () -> {
+        }));
+        r.addView(pbtn(label + " +", false, () -> {
+            apply.run(value + step);
+            layoutScreens();
+            showPanel(2);
+        }));
+        return r;
+    }
+
+    /** 面板参数按钮用的最简单回调（不用 java.util.function，避免旧机型 desugar 差异） */
+    private interface IntOp {
+        void run(int v);
+    }
+
+    private void buildLevel3() {
+        panelTitle.setText("按键设置");
+        setKeyEdit(true);
+
+        // 旋转是「全部按键一起转」（0.1.63 用户口径）：单键只调位置，不单独调方向
+        float[] first = keyViews.isEmpty() ? new float[]{0f, 0f, 0f}
+                : AdjustBus.key((String) keyViews.get(0)[0]);
+        LinearLayout r1 = row();
+        r1.addView(pbtn("全体 −90°", false, () -> {
+            rotateAllKeys(-90);
+            showPanel(3);
+        }));
+        r1.addView(pbtn("全体 " + ((int) first[2]) + "°", true, () -> {
+        }));
+        r1.addView(pbtn("全体 +90°", false, () -> {
+            rotateAllKeys(90);
+            showPanel(3);
+        }));
+        panelBody.addView(r1);
+
+        LinearLayout r1b = row();
+        r1b.addView(pbtn("全部归零", false, () -> {
+            rotateAllKeys(-((int) first[2]));
+            showPanel(3);
+        }));
+        r1b.addView(pbtn("位置复位", false, () -> {
+            AdjustBus.resetKeys();
+            applyKeyOverrides();
+            showPanel(3);
+        }));
+        panelBody.addView(r1b);
+
+        LinearLayout r2 = row();
+        r2.addView(pbtn("方向标记 关", false, () -> {
+            dirLabels.setVisibility(View.GONE);
+            showPanel(3);
+        }));
+        r2.addView(pbtn("方向标记 开", false, () -> {
+            dirLabels.setVisibility(View.VISIBLE);
+            dirLabels.invalidate();
+            showPanel(3);
+        }));
+        panelBody.addView(r2);
+
+        // 0.1.72：虚拟键显隐策略 + 物理键录制入口
+        LinearLayout r2b = row();
+        String visLabel = "虚拟键：" + ("auto".equals(keysMode) ? "自动"
+                : ("always".equals(keysMode) ? "常显" : "常隐"));
+        r2b.addView(pbtn(visLabel, false, () -> {
+            keysMode = "auto".equals(keysMode) ? "always"
+                    : ("always".equals(keysMode) ? "hidden" : "auto");
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                    .putString("keysMode", keysMode).apply();
+            externalInputActive = false;
+            refreshKeyVisibility();
+            showPanel(3);
+        }));
+        r2b.addView(pbtn("按键映射", false, () ->
+                startActivity(new Intent(this, InputMappingActivity.class))));
+        panelBody.addView(r2b);
+
+        LinearLayout r3 = row();
+        r3.addView(pbtn("导出按键布局", false, () -> exportKeys()));
+        panelBody.addView(r3);
+
+        TextView tip = new TextView(this);
+        tip.setTextColor(Color.parseColor("#99FFFFFF"));
+        tip.setTextSize(10f);
+        tip.setPadding(dp(2), dp(6), 0, 0);
+        tip.setText("0.1.72：按键全部正立、半透明压画面；接手柄/键盘后自动隐藏，停手 3 秒恢复。\n"
+                + "「按键映射」里可为键盘/手柄键位录制绑定到 3DS 各键。\n"
+                + "布局模式下长按任意按键可拖位置；导出按键布局会带上 input_mapping。");
+        panelBody.addView(tip);
+
+        panelBody.addView(gap());
+        panelBody.addView(row(pbtn("返回", false, () -> showPanel(1))));
+    }
+
+    /** 全部按键一起转：把每个键的旋转增量统一加 deg（0.1.63 用户要求「整组旋转」） */
+    private void rotateAllKeys(int deg) {
+        for (Object[] e : keyViews) {
+            String name = (String) e[0];
+            float[] k = AdjustBus.key(name);
+            int next = (((int) k[2] + deg) % 360 + 360) % 360;
+            AdjustBus.setKeyRot(name, next);
+        }
+        applyKeyOverrides();
+        if (dirLabels != null) dirLabels.invalidate();
+    }
+
+    private LinearLayout row() {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        return r;
+    }
+
+    private LinearLayout row(View v) {
+        LinearLayout r = row();
+        r.addView(v);
+        return r;
+    }
+
+    private View gap() {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(1, dp(8)));
+        return v;
+    }
+
+    private TextView pbtn(String text, boolean on, Runnable r) {
+        TextView b = new TextView(this);
+        b.setText(text);
+        b.setTextSize(11f);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(8));
+        bg.setColor(Color.parseColor(on ? "#337CFF9B" : "#33FFFFFF"));
+        bg.setStroke(dp(1), Color.parseColor(on ? "#7CFF9B" : "#40FFFFFF"));
+        b.setBackground(bg);
+        b.setTextColor(Color.parseColor(on ? "#FF7CFF9B" : "#E6FFFFFF"));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+        b.setLayoutParams(lp);
+        b.setOnClickListener(v -> r.run());
+        return b;
+    }
+
+    /** 面板里切布局：和旧的循环按钮同一条路径，接副屏时先关自动切 */
+    private void setLayoutMode(int mode) {
+        if (layoutSpec == null) return;
+        if (layoutSpec.autoOnRemote && MjpegServer.current() != null
+                && MjpegServer.current().clientCount() > 0) {
+            layoutSpec.autoOnRemote = false;
+        }
+        layoutSpec.mode = mode;
+        layoutSpec.save(this);
+        applyLayout(true);
+        showPanel(1);
+    }
+
+    /** B 模式主副大小互换：只改「哪块屏大」，不改画幅、不触发旋转。 */
+    private void toggleMainSide() {
+        if (layoutSpec == null) return;
+        layoutSpec.mainBottom = !layoutSpec.mainBottom;
+        layoutSpec.mode = DisplayProfile.MODE_B;
+        layoutSpec.save(this);
+        applyLayout(true);
+        showPanel(1);
+        toast(layoutSpec.mainBottom ? "B2：下屏大、上屏小" : "B1：上屏大、下屏小");
+    }
+
+    /** 长按判定阈值（毫秒）：布局模式里要按住一会儿才开始拖，避免误拖 */
+    private static final long LONG_PRESS_MS = 420;
+    private long downAtMs;
+    private float downRawX, downRawY;
+
+    /**
+     * 布局模式开关（0.1.63）：单独一个按钮，不藏在面板里。
+     * 开着时：屏幕与按键都能「长按后拖动」，短按不生效、也不往游戏里传触摸。
+     */
+    private void toggleLayoutMode() {
+        layoutMode = !layoutMode;
+        if (layoutModeBtn != null) {
+            layoutModeBtn.setText(layoutMode ? "布局模式 ON" : "布局模式");
+            layoutModeBtn.setTextColor(Color.parseColor(layoutMode ? "#FF7CFF9B" : "#CCFFFFFF"));
+        }
+        // 布局模式下顺带显示方向标记，拖十字/摇杆时能对着画面核对
+        if (dirLabels != null) {
+            dirLabels.setVisibility(layoutMode ? View.VISIBLE : View.GONE);
+            dirLabels.invalidate();
+        }
+        if (topView != null) topView.setHighlight(layoutMode);
+        if (bottomView != null) bottomView.setHighlight(layoutMode);
+        if (!layoutMode) {
+            dragKey = null;
+            setDrag(-1);
+        } else {
+            showPanel(0);   // 面板挡住画面没法拖，进来先收起
+        }
+        toast(layoutMode ? "布局模式：长按屏幕或按键后可拖动" : "布局模式已关闭");
+    }
+
+    private void toast(String msg) {
+        try {
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 0.1.67：统一走 ACTION_CREATE_DOCUMENT 弹系统保存对话框，用户选「下载」等能找到的目录。
+     * 旧实现直接写 Android/data/io.dualpane.app/files/，Android 11+ 文件管理器进不去，
+     * 导致「导出成功但找不到文件」。这里和 MainActivity.exportText() 保持同一套机制。
+     */
+    private void saveJsonToUser(String fileName, String json, String label) {
+        pendingExportText = json;
+        pendingExportLabel = label;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        intent.putExtra(Intent.EXTRA_TITLE, fileName);
+        try {
+            startActivityForResult(intent, REQ_EXPORT_JSON);
+        } catch (Throwable t) {
+            pendingExportText = null;
+            toast("打不开保存对话框：" + t);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_EXPORT_JSON) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            pendingExportText = null;
+            return;
+        }
+        Uri uri = data.getData();
+        String text = pendingExportText;
+        String label = pendingExportLabel;
+        pendingExportText = null;
+        if (text == null) return;
+        try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+            out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            toast("已保存" + label + "：可在「下载」里找到并发回");
+        } catch (Exception e) {
+            toast("保存失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 导出布局参数（0.1.63）：把内存里这套矩形落成 JSON，字段名对齐上游 custom_*。
+     * 0.1.67 起改走系统保存对话框，不再写死 Android/data。
+     */
+    private void exportLayout() {
+        try {
+            AdjustBus.save(this);
+            int W = root == null ? 0 : root.getWidth();
+            int H = root == null ? 0 : root.getHeight();
+            StringBuilder sb = new StringBuilder();
+            sb.append("{\n");
+            sb.append("  \"version\": \"").append(appVersion()).append("\",\n");
+            sb.append("  \"viewport\": {\"w\": ").append(W).append(", \"h\": ").append(H).append("},\n");
+            sb.append("  \"layout\": \"").append(layoutKey(appliedLayoutMode)).append("\",\n");
+            DisplayProfile dp = layoutSpec == null ? new DisplayProfile() : layoutSpec.profile();
+            sb.append("  \"display_profile\": {")
+                    .append("\"layout\": \"").append(DisplayProfile.name(appliedLayoutMode < 0 ? dp.layout : appliedLayoutMode))
+                    .append("\", \"main_bottom\": ").append(dp.mainBottom)
+                    .append(", \"rotation\": ").append(dp.rotation)
+                    .append(", \"portrait_slot\": ").append(dp.portraitSlot)
+                    .append("},\n");
+            sb.append("  \"canvas\": {")
+                    .append("\"logic_w\": ").append(AdjustBus.LOGIC_W)
+                    .append(", \"logic_h\": ").append(AdjustBus.LOGIC_H)
+                    .append(", \"upright\": ").append(AdjustBus.upright)
+                    .append(", \"aspect_ratio\": \"").append(AdjustBus.aspectName(AdjustBus.aspect))
+                    .append("\", \"screen_gap\": ").append(AdjustBus.gap)
+                    .append(", \"scale_x\": ").append(round2(logicSx))
+                    .append(", \"scale_y\": ").append(round2(logicSy))
+                    .append(", \"origin_x\": ").append(round2(logicOx))
+                    .append(", \"origin_y\": ").append(round2(logicOy))
+                    .append("},\n");
+            // 上游同名参数（CustomFrameLayout 就是读这 8 个数）
+            sb.append("  \"custom_top_x\": ").append(AdjustBus.rx[AdjustBus.TOP])
+                    .append(", \"custom_top_y\": ").append(AdjustBus.ry[AdjustBus.TOP])
+                    .append(", \"custom_top_width\": ").append(AdjustBus.rw[AdjustBus.TOP])
+                    .append(", \"custom_top_height\": ").append(AdjustBus.rh[AdjustBus.TOP]).append(",\n");
+            sb.append("  \"custom_bottom_x\": ").append(AdjustBus.rx[AdjustBus.BOTTOM])
+                    .append(", \"custom_bottom_y\": ").append(AdjustBus.ry[AdjustBus.BOTTOM])
+                    .append(", \"custom_bottom_width\": ").append(AdjustBus.rw[AdjustBus.BOTTOM])
+                    .append(", \"custom_bottom_height\": ").append(AdjustBus.rh[AdjustBus.BOTTOM]).append(",\n");
+
+            sb.append("  \"screens\": [\n");
+            sb.append(screenJson(AdjustBus.TOP, topView));
+            sb.append(",\n");
+            sb.append(screenJson(AdjustBus.BOTTOM, bottomView));
+            sb.append("\n  ],\n");
+
+            sb.append("  \"keys\": [\n");
+            for (int i = 0; i < keyViews.size(); i++) {
+                Object[] e = keyViews.get(i);
+                float[] kk = AdjustBus.key((String) e[0]);
+                sb.append("    {\"name\": \"").append(e[0]).append("\", \"dx_dp\": ").append(round2(kk[0]))
+                        .append(", \"dy_dp\": ").append(round2(kk[1]))
+                        .append(", \"rot\": ").append(round2(kk[2])).append('}')
+                        .append(i == keyViews.size() - 1 ? "\n" : ",\n");
+            }
+            sb.append("  ]\n}\n");
+
+            // 一个文件一套布局：A/B/C 各存各的，互不覆盖
+            saveJsonToUser("layout-export-" + layoutKey(appliedLayoutMode) + ".json",
+                    sb.toString(), "布局参数");
+        } catch (Throwable t) {
+            toast("导出失败：" + t);
+        }
+    }
+
+    private String screenJson(int sid, ScreenView v) {
+        Bitmap b = v == null ? null : v.bitmap();
+        StringBuilder sb = new StringBuilder();
+        sb.append("    {\"sid\": \"").append(sid == AdjustBus.TOP ? "top" : "bot")
+                .append("\", \"src_w\": ").append(b == null ? 0 : b.getWidth())
+                .append(", \"src_h\": ").append(b == null ? 0 : b.getHeight())
+                .append(", \"display_aspect\": ").append(v == null ? 0 : round2(v.displayAspect()))
+                .append(", \"rot\": ").append(AdjustBus.rot[sid])
+                .append(", \"flip\": ").append(AdjustBus.flip[sid]);
+        if (v != null) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+            if (lp != null) {
+                sb.append(", \"box_px\": [").append(lp.leftMargin).append(", ").append(lp.topMargin)
+                        .append(", ").append(lp.width).append(", ").append(lp.height).append(']');
+                sb.append(", \"box_aspect\": ").append(lp.height == 0 ? 0
+                        : round2((float) lp.width / lp.height));
+            }
+        }
+        sb.append(", \"visible\": ").append(v != null && v.getVisibility() == View.VISIBLE);
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private static double round2(double v) {
+        return Math.round(v * 100.0) / 100.0;
+    }
+
+    /** 布局名当文件名用：A/B/C 模式各自独立 */
+    private static String layoutKey(int mode) {
+        return DisplayProfile.key(mode);
+    }
+
+    private String appVersion() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return v == null ? "unknown" : v;
+        } catch (Throwable t) {
+            return "unknown";
+        }
+    }
+
+    /**
+     * 导出按键布局（0.1.63）：一套按键，一个文件。
+     * 每组按键的位置（dx/dy dp）、旋转增量、基础旋转、实际尺寸都写清楚，
+     * 后面直接拿这份数据做「初始按键设定」。
+     */
+    private void exportKeys() {
+        try {
+            AdjustBus.save(this);
+            StringBuilder sb = new StringBuilder();
+            sb.append("{\n");
+            sb.append("  \"version\": \"").append(appVersion()).append("\",\n");
+            sb.append("  \"layout\": \"").append(layoutKey(appliedLayoutMode)).append("\",\n");
+            sb.append("  \"viewport\": {\"w\": ").append(root == null ? 0 : root.getWidth())
+                    .append(", \"h\": ").append(root == null ? 0 : root.getHeight()).append("},\n");
+            sb.append("  \"screen_gap\": ").append(AdjustBus.gap)
+                    .append(", \"aspect_ratio\": \"").append(AdjustBus.aspectName(AdjustBus.aspect))
+                    .append("\", \"upright\": ").append(AdjustBus.upright).append(",\n");
+            sb.append("  \"keys\": [\n");
+            for (int i = 0; i < keyViews.size(); i++) {
+                Object[] e = keyViews.get(i);
+                View v = (View) e[1];
+                float[] kk = AdjustBus.key((String) e[0]);
+                sb.append("    {\"name\": \"").append(e[0]).append("\"")
+                        .append(", \"base_rot\": ").append(((Float) e[2]).intValue())
+                        .append(", \"dx_dp\": ").append(round2(kk[0]))
+                        .append(", \"dy_dp\": ").append(round2(kk[1]))
+                        .append(", \"rot\": ").append(round2(kk[2]))
+                        .append(", \"w_px\": ").append(v.getWidth())
+                        .append(", \"h_px\": ").append(v.getHeight()).append('}')
+                        .append(i == keyViews.size() - 1 ? "\n" : ",\n");
+            }
+            sb.append("  ],\n");
+            sb.append("  \"keys_mode\": \"").append(keysMode).append("\",\n");
+            sb.append("  \"input_mapping\": ")
+                    .append(inputMapping == null ? new InputMapping().exportJson()
+                            : inputMapping.exportJson()).append("\n}\n");
+
+            saveJsonToUser("keys-export-" + layoutKey(appliedLayoutMode) + ".json",
+                    sb.toString(), "按键布局");
+        } catch (Throwable t) {
+            toast("导出按键失败：" + t);
+        }
+    }
+
+    private void setDrag(int sid) {
+        dragSid = sid;
+        if (topView != null) topView.setHighlight(sid == AdjustBus.TOP);
+        if (bottomView != null) bottomView.setHighlight(sid == AdjustBus.BOTTOM);
+    }
+
+    private void setKeyEdit(boolean on) {
+        keyEdit = on;
+        if (dirLabels != null) {
+            dirLabels.setVisibility(on ? View.VISIBLE : View.GONE);
+            dirLabels.invalidate();
+        }
+    }
+
+    /** 把 AdjustBus 里的按键偏移/旋转应用到所有按键（拖动时逐帧调用） */
+    private void applyKeyOverrides() {
+        for (Object[] e : keyViews) {
+            String name = (String) e[0];
+            View v = (View) e[1];
+            float base = (Float) e[2];
+            float[] k = AdjustBus.key(name);
+            v.setRotation(base + k[2]);
+            v.setTranslationX(dp(Math.round(k[0])));
+            v.setTranslationY(dp(Math.round(k[1])));
+        }
+    }
+
+    /** 方向标记：把 上/下/左/右 画在对应按钮旁边，方便核对旋转后方向对不对 */
+    private void buildDirLabels() {
+        if (dirLabels == null) return;
+        dirLabels.removeAll();
+        String[][] map = {
+                {"dpadP.up", "上", "0", "-44"}, {"dpadP.down", "下", "0", "44"},
+                {"dpadP.left", "左", "-44", "0"}, {"dpadP.right", "右", "44", "0"},
+                {"dpadL.up", "上", "0", "-44"}, {"dpadL.down", "下", "0", "44"},
+                {"dpadL.left", "左", "-44", "0"}, {"dpadL.right", "右", "44", "0"},
+                {"stickP", "上", "0", "-58"}, {"stickP", "下", "0", "58"},
+                {"stickP", "左", "-58", "0"}, {"stickP", "右", "58", "0"},
+                {"stickL", "上", "0", "-58"}, {"stickL", "下", "0", "58"},
+                {"stickL", "左", "-58", "0"}, {"stickL", "右", "58", "0"},
+        };
+        for (String[] m : map) {
+            Object[] reg = findKey(m[0]);
+            if (reg == null) continue;
+            dirLabels.add((View) reg[1], m[1],
+                    Integer.parseInt(m[2]) * dp(1), Integer.parseInt(m[3]) * dp(1));
+        }
+    }
+
+    private Object[] findKey(String name) {
+        for (Object[] e : keyViews) {
+            if (name.equals(e[0])) return e;
+        }
+        return null;
+    }
+
+    /**
+     * 布局模式下的按键拖动（0.1.63）：必须「按住超过 LONG_PRESS_MS」才开始拖，
+     * 松手落盘。没拖成只是一下轻点 → 选中这个键（便于接着转方向）。
+     */
+    private boolean touchKeyInLayoutMode(View v, String name, MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downAtMs = System.currentTimeMillis();
+                downRawX = ev.getRawX();
+                downRawY = ev.getRawY();
+                dragLastX = downRawX;
+                dragLastY = downRawY;
+                return true;
+            case MotionEvent.ACTION_MOVE: {
+                if (dragKey != v) {
+                    if (System.currentTimeMillis() - downAtMs < LONG_PRESS_MS) return true;
+                    dragKey = v;
+                    dragLastX = downRawX;
+                    dragLastY = downRawY;
+                }
+                float f = getResources().getDisplayMetrics().density;
+                float fx = (ev.getRawX() - dragLastX) / f;
+                float fy = (ev.getRawY() - dragLastY) / f;
+                dragLastX = ev.getRawX();
+                dragLastY = ev.getRawY();
+                float[] k = AdjustBus.key(name);
+                AdjustBus.setKeyOffset(name, k[0] + fx, k[1] + fy);
+                applyKeyOverrides();
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (dragKey == v) {
+                    dragKey = null;
+                } else {
+                    selKey = name;
+                    toast("已选中 " + name + "（可回面板按 90° 转方向）");
+                }
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private boolean keyDragMoved;
+
+    private void attachTouch(ScreenView view, int sid) {
+        view.setOnTouchListener((v, ev) -> {
+            // 布局模式（0.1.63）：长按后按逻辑像素拖这块屏，短按不往游戏里传触摸
+            if (layoutMode) {
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downAtMs = System.currentTimeMillis();
+                        downRawX = ev.getRawX();
+                        downRawY = ev.getRawY();
+                        dragLastX = downRawX;
+                        dragLastY = downRawY;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        if (dragSid != sid) {
+                            if (System.currentTimeMillis() - downAtMs < LONG_PRESS_MS) return true;
+                            setDrag(sid);
+                            dragLastX = downRawX;
+                            dragLastY = downRawY;
+                        }
+                        float dxPx = ev.getRawX() - dragLastX;
+                        float dyPx = ev.getRawY() - dragLastY;
+                        dragLastX = ev.getRawX();
+                        dragLastY = ev.getRawY();
+                        AdjustBus.setX(sid, AdjustBus.rx[sid]
+                                + Math.round(dxPx / Math.max(0.05f, logicSx)));
+                        AdjustBus.setY(sid, AdjustBus.ry[sid]
+                                + Math.round(dyPx / Math.max(0.05f, logicSy)));
+                        layoutScreens();
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        if (dragSid == sid) {
+                            setDrag(-1);
+                            toast((sid == AdjustBus.TOP ? "上屏" : "下屏") + " x="
+                                    + AdjustBus.rx[sid] + " y=" + AdjustBus.ry[sid]);
+                        }
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+
+            CoreSource c = core;
+            if (c == null || !c.isReady()) return true;
+            // 0.1.74：本机触摸可配置关闭；开启时记录时间戳供副机去重参考
+            if (!InputPolicy.get().localTouch) return true;
+            InputPolicy.get().noteLocalTouch();
+            // 只有能触摸的那块屏收输入（3DS/NDS 都是下屏）
+            if (sid != touchSidIndex()) return true;
+
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                case MotionEvent.ACTION_MOVE: {
+                    float[] n = new float[2];
+                    if (view.mapTouch(ev, n)) {
+                        c.touch(c.touchSid(), n[0], n[1]);
+                    }
+                    break;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    c.releaseTouch();
+                    break;
+                default:
+                    break;
+            }
+            return true;
+        });
+    }
+
+    private int touchSidIndex() {
+        CoreSource c = core;
+        if (c == null || !c.isReady()) return AdjustBus.BOTTOM;
+        String[] sids = c.sids();
+        String touch = c.touchSid();
+        return (sids.length > 1 && touch != null && touch.equals(sids[1]))
+                ? AdjustBus.BOTTOM : AdjustBus.TOP;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        core = EmulatorCoreHolder.core();
+        ticking = true;
+        ui.post(tick);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        ticking = false;
+        ui.removeCallbacks(tick);
+        // 离开这一屏就把按键全放开，避免「退出时还按着 A」让游戏一直连跳
+        if (keyMask != 0) {
+            keyMask = 0;
+            MjpegServer.setHostMask(0);
+        }
+        CoreSource c = core;
+        if (c != null && c.isReady()) {
+            c.releaseTouch();
+            saveLastFrame(c);
+        }
+        if (!sticks.isEmpty()) {
+            for (StickView s : sticks) s.reset();
+        }
+        // 手动调整（大小/方向/镜像/拖动/按键位置）落盘，下次进来沿用
+        AdjustBus.save(this);
+        setDrag(-1);
+        setKeyEdit(false);
+    }
+
+    /**
+     * 退出游戏画面时把上下两屏各存一张 PNG，主页的预览槽直接读它。
+     * 只落一份「最后一帧」：不追求实时，只要求「载入过就能看见画」，
+     * 真正的活动预览要等 LayoutSpec 把帧来源和布局解耦（P1 尾）。
+     */
+    private void saveLastFrame(CoreSource c) {
+        try {
+            final Bitmap top = c.snapshot(topSid);
+            final Bitmap bottom = c.snapshot(bottomSid);
+            if (top == null && bottom == null) return;
+            // 内核会原地改同一张 Bitmap，所以必须立刻拷贝，否则后台写盘时内容已经变了
+            final Bitmap topCopy = top == null ? null : top.copy(Bitmap.Config.ARGB_8888, false);
+            final Bitmap bottomCopy =
+                    bottom == null ? null : bottom.copy(Bitmap.Config.ARGB_8888, false);
+            final java.io.File dir = new java.io.File(getFilesDir(), "preview");
+            new Thread(() -> {
+                dir.mkdirs();
+                writePng(topCopy, new java.io.File(dir, "top.png"));
+                writePng(bottomCopy, new java.io.File(dir, "bottom.png"));
+            }, "preview-save").start();
+        } catch (Throwable ignored) {
+            // 存预览失败不影响退出，绝不能因此抛到主线程
+        }
+    }
+
+    private static void writePng(Bitmap b, java.io.File f) {
+        if (b == null) return;
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+            b.compress(Bitmap.CompressFormat.PNG, 100, out);
+        } catch (Throwable ignored) {
+        } finally {
+            b.recycle();
+        }
+    }
+}
+

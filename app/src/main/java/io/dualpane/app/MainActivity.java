@@ -1,0 +1,1936 @@
+package io.dualpane.app;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * 主机端界面：选 ROM、启动服务、显示接入地址与实时状态。
+ * ROM 支持两种来源：SAF 选单个文件、SAF 选一个目录后从列表里挑；
+ * 也保留「应用私有目录下的 rom.nds」这条无权限路径。
+ */
+public class MainActivity extends Activity {
+
+    private static final int REQ_ROM_FILE = 1001;
+    private static final int REQ_ROM_TREE = 1002;
+    private static final int REQ_KEY_FILE = 1003;
+    private static final int REQ_SEED_FILE = 1004;
+    private static final int REQ_CRASH_EXPORT = 1005;
+    private String pendingExportText;
+
+    private MjpegServer server;
+    private Throwable bootError;
+    private Button autoLoadBtn;
+    private Button qualityBtn;
+    private Button aaBtn;
+    private Button rotBtn;
+    private Button flipBtn;
+    private boolean autoLoadEnabled;
+    private final AudioOut audio = new AudioOut();
+    private CoreSource emulator;
+    private String kernelLabel = "测试图案";
+    private boolean romLoaded;
+    private String romLabel = "未载入";
+    private TextView status;
+    private TextView romText;
+    private ImageView qrView;
+    private TextView urlText;
+    private TextView deviceText;
+    private TextView qrTip;
+    private Button backBtn;
+    private android.view.View homePage;
+    private android.view.View pageSettings;
+    private android.view.View pageLibrary;
+    private LinearLayout libraryList;
+    private TextView libraryDir;
+    private LinearLayout libraryPageRoot;
+    private LinearLayout homePreviewBox;
+    private android.view.View homeTopBox;
+    private android.view.View homeBottomBox;
+    private Button layoutBtn;
+    private Button mainSideBtn;
+    private Button fitHeightBtn;
+    private Button layoutAutoBtn;
+    private Button remoteSidBtn;
+    private Button remoteLayoutBtn;
+    private Button remoteMainBtn;
+    private Button remoteKeysBtn;
+    private Button inputLocalBtn;
+    private Button inputRemoteBtn;
+    private Button inputDedupeBtn;
+    private Button portraitSlotBtn;
+    private RemotePreviewView remotePreview;
+    private LayoutSpec spec;
+    private TextView homeRom;
+    private ImageView homeTopImg;
+    private ImageView homeBottomImg;
+    private TextView homeTopLabel;
+    private TextView homeBottomLabel;
+    private String qrFor = "";
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        BootTrace.stage(this, "onCreate:开始");
+        // 布局规格先读出来：设置页的按钮文案、主页预览、进游戏后的摆放都用它
+        spec = LayoutSpec.load(this);
+
+        // 横屏下竖向堆一列会被切掉（二维码只剩上半截），改成左右两栏：
+        // 左边按钮列（可滚动），右边二维码单独一栏。
+        // 两层页面：主页（双屏预览 + 4 个入口）与设置页（参数与高级操作），用一个 FrameLayout 切换。
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        LinearLayout settingsPage = new LinearLayout(this);
+        settingsPage.setOrientation(LinearLayout.HORIZONTAL);
+        settingsPage.setGravity(Gravity.CENTER_VERTICAL);
+        settingsPage.setPadding(24, 12, 24, 12);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setGravity(Gravity.CENTER_HORIZONTAL);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(left, new android.widget.ScrollView.LayoutParams(
+                android.widget.ScrollView.LayoutParams.MATCH_PARENT,
+                android.widget.ScrollView.LayoutParams.WRAP_CONTENT));
+        settingsPage.addView(scroll, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        TextView settingsTitle = new TextView(this);
+        settingsTitle.setText("设置");
+        settingsTitle.setTextColor(Color.WHITE);
+        settingsTitle.setTextSize(22f);
+        settingsTitle.setGravity(Gravity.CENTER);
+        left.addView(settingsTitle);
+
+        left.addView(sectionHeader("游戏与存储"));
+
+        romText = new TextView(this);
+        romText.setTextColor(Color.parseColor("#FFD24C"));
+        romText.setTextSize(13f);
+        romText.setGravity(Gravity.CENTER);
+        romText.setPadding(0, 12, 0, 0);
+        left.addView(romText);
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setGravity(Gravity.CENTER);
+        row1.setPadding(0, 12, 0, 0);
+        row1.addView(button("选 ROM 文件", v -> pickRomFile()));
+        row1.addView(button("选 ROM 目录", v -> pickRomTree()));
+        left.addView(row1);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setGravity(Gravity.CENTER);
+        row2.setPadding(0, 10, 0, 0);
+        row2.addView(button("从目录选择", v -> showRomList()));
+        row2.addView(button("重载 ROM", v -> reloadCurrent()));
+        autoLoadBtn = button("", v -> toggleAutoLoad());
+        row2.addView(autoLoadBtn);
+        left.addView(row2);
+
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
+        row3.setGravity(Gravity.CENTER);
+        row3.setPadding(0, 10, 0, 0);
+        row3.addView(button("打开游戏画面", v -> openEmulator()));
+        row3.addView(button("副机模式", v -> connectAsClient()));
+        left.addView(row3);
+
+        left.addView(sectionHeader("高级：密钥与种子库"));
+
+        // 3DS 密钥 / 种子库：只导入用户自己的文件，程序不内置任何密钥
+        LinearLayout row4 = new LinearLayout(this);
+        row4.setOrientation(LinearLayout.HORIZONTAL);
+        row4.setGravity(Gravity.CENTER);
+        row4.setPadding(0, 10, 0, 0);
+        row4.addView(button("导入密钥", v -> pickKeysFile()));
+        row4.addView(button("导入种子库", v -> pickSeedFile()));
+        left.addView(row4);
+
+        // 崩溃记录：Android 11 之后 Android/data 用文件管理器进不去，改成应用内导出到「下载」
+        left.addView(sectionHeader("诊断与日志"));
+        LinearLayout row5 = new LinearLayout(this);
+        row5.setOrientation(LinearLayout.HORIZONTAL);
+        row5.setGravity(Gravity.CENTER);
+        row5.setPadding(0, 10, 0, 0);
+        row5.addView(button("导出崩溃记录", v -> exportCrashLog()));
+        row5.addView(button("设备诊断", v -> showDiag()));
+        left.addView(row5);
+
+        // M1 画质实验室（实验性，隐藏在诊断区）：SGSR1 GPU 微基准 + LiteRT NPU 探测。
+        // 只在用户明确点击时进入，不加载内核、不改主渲染路径，不影响正常使用。
+        LinearLayout rowLab = new LinearLayout(this);
+        rowLab.setOrientation(LinearLayout.HORIZONTAL);
+        rowLab.setGravity(Gravity.CENTER);
+        rowLab.addView(button("画质实验室 (M1 实验)", v ->
+                startActivity(new Intent(this, QualityLabActivity.class))));
+        rowLab.addView(button("按键映射", v ->
+                startActivity(new Intent(this, InputMappingActivity.class))));
+        left.addView(rowLab);
+
+        // 界面布局：主副屏怎么摆、单屏时是否铺满高度、接副屏是否自动切
+        left.addView(sectionHeader("界面布局"));
+        LinearLayout rowL = new LinearLayout(this);
+        rowL.setOrientation(LinearLayout.HORIZONTAL);
+        rowL.setGravity(Gravity.CENTER);
+        rowL.setPadding(0, dp(6), 0, 0);
+        layoutBtn = button("布局：左右", v -> cycleLayoutMode());
+        fitHeightBtn = button("铺满高度：开", v -> toggleFitHeight());
+        layoutAutoBtn = button("副屏自动切：开", v -> toggleLayoutAuto());
+        rowL.addView(layoutBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        rowL.addView(fitHeightBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        rowL.addView(layoutAutoBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        left.addView(rowL);
+
+        // B 模式的主副大小切换：与游戏内布局面板同一份状态。
+        LinearLayout rowMain = new LinearLayout(this);
+        rowMain.setOrientation(LinearLayout.HORIZONTAL);
+        rowMain.setGravity(Gravity.CENTER);
+        rowMain.setPadding(0, dp(4), 0, 0);
+        mainSideBtn = button("", v -> toggleMainSide());
+        rowMain.addView(mainSideBtn);
+        left.addView(rowMain);
+
+        // 副屏独立布局：主机端参数管理 + 实时缩略预览（写 RemoteProfile，副屏实时跟随）
+        left.addView(sectionHeader("副屏布局（主机管理）"));
+        remotePreview = new RemotePreviewView(this);
+        LinearLayout previewBox = new LinearLayout(this);
+        previewBox.setOrientation(LinearLayout.VERTICAL);
+        previewBox.setBackgroundColor(Color.rgb(16, 20, 26));
+        previewBox.addView(remotePreview, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(96)));
+        left.addView(previewBox, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout rowRemote1 = new LinearLayout(this);
+        rowRemote1.setOrientation(LinearLayout.HORIZONTAL);
+        remoteSidBtn = button("", v -> cycleRemoteSid());
+        remoteLayoutBtn = button("", v -> cycleRemoteLayout());
+        rowRemote1.addView(remoteSidBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        rowRemote1.addView(remoteLayoutBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        left.addView(rowRemote1);
+
+        LinearLayout rowRemote2 = new LinearLayout(this);
+        rowRemote2.setOrientation(LinearLayout.HORIZONTAL);
+        remoteMainBtn = button("", v -> toggleRemoteMain());
+        remoteKeysBtn = button("", v -> toggleRemoteKeys());
+        rowRemote2.addView(remoteMainBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        rowRemote2.addView(remoteKeysBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        left.addView(rowRemote2);
+
+        // 输入分工与冲突（P4）+ 竖持接口预留（P5）
+        left.addView(sectionHeader("输入分工"));
+        LinearLayout rowInput1 = new LinearLayout(this);
+        rowInput1.setOrientation(LinearLayout.HORIZONTAL);
+        inputLocalBtn = button("", v -> toggleLocalTouch());
+        inputRemoteBtn = button("", v -> toggleRemoteTouch());
+        rowInput1.addView(inputLocalBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        rowInput1.addView(inputRemoteBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        left.addView(rowInput1);
+
+        LinearLayout rowInput2 = new LinearLayout(this);
+        rowInput2.setOrientation(LinearLayout.HORIZONTAL);
+        inputDedupeBtn = button("", v -> cycleDedupe());
+        portraitSlotBtn = button("", v -> togglePortraitSlot());
+        rowInput2.addView(inputDedupeBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        rowInput2.addView(portraitSlotBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        left.addView(rowInput2);
+
+        // 3DS 画质：内部渲染倍率，改完重载 ROM 才生效（NDS 侧暂不受此开关影响）
+        left.addView(sectionHeader("视频"));
+        LinearLayout rowQ = new LinearLayout(this);
+        rowQ.setOrientation(LinearLayout.HORIZONTAL);
+        rowQ.setGravity(Gravity.CENTER);
+        rowQ.setPadding(0, 10, 0, 0);
+        qualityBtn = button("", v -> cycle3dsQuality());
+        aaBtn = button("", v -> cycle3dsAA());
+        rotBtn = button("", v -> cycle3dsRotate());
+        flipBtn = button("", v -> toggle3dsFlip());
+        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        rowQ.addView(qualityBtn, qLp);
+        rowQ.addView(aaBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        rowQ.addView(rotBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        rowQ.addView(flipBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        left.addView(rowQ);
+
+        // 状态行挂在主页，设置页不再重复放一份
+
+        // 副屏与推流：二维码、网址、端口、在线设备都搬到这里（主界面不再挂二维码）
+        left.addView(sectionHeader("副屏与推流"));
+
+        qrView = new ImageView(this);
+        qrView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(320, 320);
+        qrLp.gravity = Gravity.CENTER_HORIZONTAL;
+        qrView.setLayoutParams(qrLp);
+        left.addView(qrView);
+
+        urlText = new TextView(this);
+        urlText.setTextColor(Color.WHITE);
+        urlText.setTextSize(15f);
+        urlText.setGravity(Gravity.CENTER);
+        urlText.setPadding(0, 12, 0, 0);
+        urlText.setTextIsSelectable(true);
+        left.addView(urlText);
+
+        qrTip = new TextView(this);
+        qrTip.setText("电视/平板：浏览器打开上面的地址即可（手输或扫码等价）");
+        qrTip.setTextColor(Color.parseColor("#99FFFFFF"));
+        qrTip.setTextSize(12f);
+        qrTip.setGravity(Gravity.CENTER);
+        qrTip.setPadding(0, 8, 0, 0);
+        left.addView(qrTip);
+
+        deviceText = new TextView(this);
+        deviceText.setTextColor(Color.parseColor("#7CFF9B"));
+        deviceText.setTextSize(13f);
+        deviceText.setGravity(Gravity.CENTER);
+        deviceText.setPadding(0, 10, 0, 0);
+        left.addView(deviceText);
+
+        // 设置页顶部「返回主页」
+        backBtn = button("← 返回主页", v -> showHome());
+        LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        backLp.gravity = Gravity.CENTER_HORIZONTAL;
+        backLp.topMargin = 10;
+        left.addView(backBtn, backLp);
+
+        // 服务端要先建起来：后面的推流参数回填、密钥状态都挂在它身上
+        //（原代码在这里用了还没 new 的 server，一启动就空指针）
+        try {
+            server = new MjpegServer(getAssets());
+
+            // 摇杆手感参数：启动读盘，面板改动后落盘
+            StickTuning.load(this);
+            android.content.SharedPreferences perf = getSharedPreferences("dp_perf", MODE_PRIVATE);
+            server.setPerf(perf.getInt("fps", 30), perf.getInt("q", 70));
+            server.setOnSettingsChanged(() -> {
+                StickTuning.save(this);
+                getSharedPreferences("dp_perf", MODE_PRIVATE).edit()
+                        .putInt("fps", server.fps())
+                        .putInt("q", server.jpegQuality())
+                        .apply();
+            });
+        } catch (Throwable e) {
+            // 这一步失败就把原因写盘并显示在屏幕上，不要再变成「点了图标就没了」
+            CrashLog.note("init-server", e);
+            bootError = e;
+        }
+
+        // ---- 三层页面（主页 / 游戏库 / 设置）----
+        pageSettings = settingsPage;
+        homePage = buildHomePage();
+        pageLibrary = buildLibraryPage();
+        root.addView(settingsPage, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        root.addView(homePage, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        root.addView(pageLibrary, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        settingsPage.setVisibility(android.view.View.GONE);
+        pageLibrary.setVisibility(android.view.View.GONE);
+        loadLastPreview();
+
+        setContentView(root);
+
+        // WebRTC 改成按需初始化：要建 EGL 上下文和 PeerConnectionFactory，
+        // 放在启动路径上既慢又容易在个别机型上崩，等副屏真请求 RTC 时再建。
+        // WebRtcBridge.init(...) 现在由 WebRtcBridge.answer() 内部触发。
+
+        // 存档目录：外部私有目录下 saves/，不占存储权限
+        java.io.File saveDir = new java.io.File(getExternalFilesDir(null), "saves");
+        if (!saveDir.exists()) saveDir.mkdirs();
+        EmulatorCore.setSaveDir(saveDir.getAbsolutePath());
+        Emulator3DS.setSaveDir(saveDir.getAbsolutePath());
+        installSharedFont(saveDir);
+
+        try {
+            if (server != null) {
+                server.setSaveRoot(saveDir);
+                server.start();
+                refreshKeyInfo();
+            }
+        } catch (Throwable e) {
+            CrashLog.note("init-server-start", e);
+            if (bootError == null) bootError = e;
+        }
+
+        // 3DS 内部渲染倍率读回上次设定，同时给按钮刷文案
+        Emulator3DS.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("q3ds", 2));
+        Emulator3DS.setAA(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("aa3ds", 0));
+        Emulator3DS.setScreenRotate(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("rot3ds", 3));
+        Emulator3DS.setScreenFlip(getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("flip3ds", false));
+        updateQualityBtn();
+
+        // ROM 自动载入往后挪 1.5 秒：先让界面画出来、服务端口开好。
+        // 这样万一载入内核时进程挂了，现象是「界面出来一下再退」，能直接区分
+        // 是「启动就死」还是「载入内核才死」；两种情况排查方向完全不同。
+        //
+        // 安全启动：上次载入没走完（进程被内核崩掉）就跳过自动载入，
+        // 否则每次开 App 都在 1.5 秒后重演崩溃，用户连导出日志的按钮都点不到。
+        BootTrace.stage(this, "boot:onCreate 完成，romLoaded=" + romLoaded);
+        autoLoadEnabled = getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("autoLoad", false);
+        autoLoadBtn.setText(autoLoadEnabled ? "自动载入：开" : "自动载入：关");
+        if (BootTrace.crashedWhileLoading(this)) {
+            String what = BootTrace.inflightWhat(this).trim();
+            BootTrace.stage(this, "boot:跳过自动载入（上次载入「" + what + "」未完成）");
+            // 上次把进程搞死了，就别再自动重演一次
+            autoLoadEnabled = false;
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putBoolean("autoLoad", false).apply();
+            autoLoadBtn.setText("自动载入：关");
+            Toast.makeText(this, "上次载入「" + what + "」时进程被系统杀掉，已关掉自动载入。\n点「导出崩溃记录」把日志发出来",
+                    Toast.LENGTH_LONG).show();
+            status.setText("已跳过自动载入（上次停在：" + what + "）\n"
+                    + "最后几步：\n" + BootTrace.tail(this, 6)
+                    + "\n点「导出崩溃记录」可取完整日志；点「选 ROM 文件」可手动再试一次。");
+        } else if (autoLoadEnabled) {
+            handler.postDelayed(() -> {
+                try {
+                    loadInitialRom();
+                } catch (Throwable e) {
+                    CrashLog.note("load-initial-rom", e);
+                    status.setText("载入初始 ROM 出错：" + e);
+                }
+            }, 1500);
+        } else {
+            BootTrace.stage(this, "boot:自动载入已关闭，停在主界面");
+        }
+
+        if (bootError != null) {
+            status.setText("启动阶段出错：" + bootError.getClass().getSimpleName()
+                    + "：" + String.valueOf(bootError.getMessage())
+                    + "\n崩溃记录已写到 Android/data/io.dualpane.app/files/ 下，文件名 crash-*.txt");
+        }
+        handler.post(updateLoop);
+    }
+
+    /**
+     * 副机模式：这块屏不当主机，改成连另一台手机（全屏 WebView 打开主机页面）。
+     * 主机地址记在 dp_client 里，下次直接回填；填错也能改，不用重装。
+     */
+    private void connectAsClient() {
+        final android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setText(ClientActivity.host(this));
+        input.setHint("主机地址，如 192.168.1.8 或 192.168.1.8:8080");
+
+        new AlertDialog.Builder(this)
+                .setTitle("副机模式：连接哪台主机")
+                .setView(input)
+                .setPositiveButton("连接", (d, w) -> {
+                    String host = input.getText().toString().trim();
+                    if (host.isEmpty()) {
+                        Toast.makeText(this, "地址不能为空", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    ClientActivity.setHost(this, host);
+                    Intent it = new Intent(this, ClientActivity.class);
+                    it.putExtra(ClientActivity.EXTRA_URL, ClientActivity.buildUrl(host));
+                    // 进副机模式后本机就当显示器用，先松掉音频与内核占的内存
+                    audio.stop();
+                    releaseEmulator();
+                    refreshRomText();
+                    startActivity(it);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private Button button(String text, android.view.View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(14f);
+        b.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(8, 0, 8, 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private int dp(float v) {
+        return Math.round(android.util.TypedValue.applyDimension(
+                android.util.TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+    }
+
+    /** 设置页的分组小标题：一条淡分割线 + 一行说明，别再用大标题把页面切得七零八落。 */
+    private TextView sectionHeader(String text) {
+        TextView tv = new TextView(this);
+        tv.setText("— " + text + " —");
+        tv.setTextColor(Color.parseColor("#66FFFFFF"));
+        tv.setTextSize(12f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(0, dp(18), 0, dp(2));
+        return tv;
+    }
+
+    // ---- 主页 ----
+
+    /**
+     * 主页：双屏预览 + 四个入口（开始游戏 / 游戏库 / 设置 / 日志）。
+     *
+     * 预览用两条占位条表示主屏（400x240）和副屏（320x240）的相对关系：
+     * 未载入时是灰框 + "未载入"，载入后显示 ROM 名与内核。
+     * 布局真正可调要等 LayoutSpec（P1），这里先把"两块屏是两块屏"这件事画出来。
+     */
+    private android.view.View buildHomePage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Color.BLACK);
+        page.setPadding(dp(20), dp(14), dp(20), dp(14));
+
+        TextView title = new TextView(this);
+        title.setText("DualPane");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(26f);
+        title.setGravity(Gravity.CENTER);
+        page.addView(title);
+
+        homeRom = new TextView(this);
+        homeRom.setTextColor(Color.parseColor("#FFD24C"));
+        homeRom.setTextSize(14f);
+        homeRom.setGravity(Gravity.CENTER);
+        homeRom.setPadding(0, dp(6), 0, 0);
+        homeRom.setText("未载入 · 选了 ROM 就能开始");
+        page.addView(homeRom);
+
+        // 预览区：主屏在上、副屏在下（和真机摆放一致），各按自己的宽高比画
+        LinearLayout preview = new LinearLayout(this);
+        preview.setOrientation(LinearLayout.VERTICAL);
+        preview.setGravity(Gravity.CENTER);
+        preview.setPadding(0, dp(14), 0, 0);
+        homePreviewBox = preview;
+        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        page.addView(preview, previewLp);
+
+        ImageView[] ti = new ImageView[1];
+        TextView[] tl = new TextView[1];
+        homeTopBox = previewSlot(preview, "主屏 400×240", 400, 240, ti, tl);
+        homeTopImg = ti[0];
+        homeTopLabel = tl[0];
+
+        ImageView[] bi = new ImageView[1];
+        TextView[] bl = new TextView[1];
+        homeBottomBox = previewSlot(preview, "副屏 320×240", 320, 240, bi, bl);
+        homeBottomImg = bi[0];
+        homeBottomLabel = bl[0];
+        applyHomeLayout();
+
+        // 4 个入口
+        LinearLayout rowA = new LinearLayout(this);
+        rowA.setOrientation(LinearLayout.HORIZONTAL);
+        rowA.setGravity(Gravity.CENTER);
+        rowA.setPadding(0, dp(8), 0, 0);
+        Button start = button("▶ 开始游戏", v -> startGame());
+        start.setTextSize(16f);
+        rowA.addView(start, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        rowA.addView(button("游戏库", v -> showLibrary()));
+        page.addView(rowA);
+
+        LinearLayout rowB = new LinearLayout(this);
+        rowB.setOrientation(LinearLayout.HORIZONTAL);
+        rowB.setGravity(Gravity.CENTER);
+        rowB.setPadding(0, dp(8), 0, 0);
+        rowB.addView(button("设置", v -> showSettings()), new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        rowB.addView(button("日志", v -> exportCrashLog()), new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        page.addView(rowB);
+
+        status = new TextView(this);
+        status.setTextColor(Color.parseColor("#7CFF9B"));
+        status.setTextSize(13f);
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(0, dp(10), 0, 0);
+        page.addView(status);
+
+        return page;
+    }
+
+    /**
+     * 一块屏的预览槽：灰框里嵌一张 ImageView（贴上次退出时的最后一帧），
+     * 左下角一行小字标尺寸/内核。没有帧时就是纯灰框。
+     */
+    private android.view.View previewSlot(LinearLayout parent, String label, int w, int h,
+                                          ImageView[] outImg, TextView[] outLabel) {
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor("#141414"));
+        bg.setStroke(dp(1), Color.parseColor("#40FFFFFF"));
+        bg.setCornerRadius(dp(6));
+        box.setBackground(bg);
+
+        ImageView img = new ImageView(this);
+        img.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        box.addView(img, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(Color.parseColor("#CCFFFFFF"));
+        tv.setTextSize(11f);
+        tv.setGravity(Gravity.BOTTOM | Gravity.START);
+        tv.setPadding(dp(6), 0, dp(6), dp(4));
+        android.widget.FrameLayout.LayoutParams tlp =
+                new android.widget.FrameLayout.LayoutParams(
+                        android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                        android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM | Gravity.START);
+        box.addView(tv, tlp);
+
+        // 按宽高比给高度：先给个估值，布局完再按实际可用宽/高重算（横向/纵向两套算法）
+        box.setTag(new int[]{w, h});
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(110));
+        lp.setMargins(0, dp(6), 0, dp(6));
+        parent.addView(box, lp);
+        box.post(() -> sizePreviewSlot(box));
+
+        if (outImg != null && outImg.length > 0) outImg[0] = img;
+        if (outLabel != null && outLabel.length > 0) outLabel[0] = tv;
+        return box;
+    }
+
+    /** 一块预览槽的尺寸：父容器竖排时按可用宽度算高度，横排时按半宽算 */
+    private void sizePreviewSlot(android.view.View box) {
+        Object tag = box.getTag();
+        if (!(tag instanceof int[])) return;
+        if (!(box.getParent() instanceof LinearLayout)) return;
+        LinearLayout parent = (LinearLayout) box.getParent();
+        int w = ((int[]) tag)[0];
+        int h = ((int[]) tag)[1];
+        if (parent.getWidth() <= 0 || parent.getHeight() <= 0) return;
+
+        LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) box.getLayoutParams();
+        if (parent.getOrientation() == LinearLayout.HORIZONTAL) {
+            int slotW = Math.max(dp(90), (parent.getWidth() - dp(20)) / 2);
+            p.width = slotW;
+            p.height = Math.min(Math.round(slotW * (float) h / w),
+                    Math.max(dp(60), parent.getHeight() - dp(12)));
+        } else {
+            p.width = LinearLayout.LayoutParams.MATCH_PARENT;
+            int slotH = Math.round(parent.getWidth() * (float) h / w);
+            p.height = Math.min(slotH,
+                    Math.max(dp(60), (parent.getHeight() - dp(12)) / 2));
+        }
+        box.setLayoutParams(p);
+    }
+
+    /** 主页预览按 DisplayProfile 摆：A / B / C 单上 / C 单下，并同步设置页按钮文案 */
+    private void applyHomeLayout() {
+        if (spec == null) return;
+        int clients = 0;
+        MjpegServer srv = MjpegServer.current();
+        if (srv != null) clients = srv.clientCount();
+        int mode = spec.effectiveMode(clients);
+        boolean vertical = LayoutSpec.isStacked(mode);
+
+        if (homePreviewBox != null) {
+            homePreviewBox.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            if (homeTopBox != null) {
+                homeTopBox.setVisibility(mode == LayoutSpec.MODE_BOTTOM_ONLY
+                        ? android.view.View.GONE : android.view.View.VISIBLE);
+            }
+            if (homeBottomBox != null) {
+                homeBottomBox.setVisibility(mode == LayoutSpec.MODE_TOP_ONLY
+                        ? android.view.View.GONE : android.view.View.VISIBLE);
+            }
+            homePreviewBox.requestLayout();
+            final android.view.View top = homeTopBox;
+            final android.view.View bottom = homeBottomBox;
+            homePreviewBox.post(() -> {
+                if (top != null && top.getVisibility() == android.view.View.VISIBLE) sizePreviewSlot(top);
+                if (bottom != null && bottom.getVisibility() == android.view.View.VISIBLE)
+                    sizePreviewSlot(bottom);
+            });
+        }
+
+        if (layoutBtn != null) layoutBtn.setText("布局：" + spec.modeLabel());
+        if (mainSideBtn != null) mainSideBtn.setText(spec.mainBottom
+                ? "B 主屏：下（下大上小）" : "B 主屏：上（上大下小）");
+        if (fitHeightBtn != null) fitHeightBtn.setText("副屏自动切："
+                + (spec.autoOnRemote ? "开" : "关"));
+        if (layoutAutoBtn != null)
+            layoutAutoBtn.setText(spec.autoOnRemote ? "副屏自动切：开" : "副屏自动切：关");
+    }
+
+    /** 布局顺序：A 并排 → B 一大一小 → C 单上 → C 单下 → A */
+    private void cycleLayoutMode() {
+        spec.mode = LayoutSpec.modeNext(spec.mode);
+        spec.save(this);
+        applyHomeLayout();
+        String tip;
+        switch (spec.mode) {
+            case DisplayProfile.MODE_A:
+                tip = "A 双屏并排：两屏等高，上 5:3 / 下 4:3，横屏握持默认";
+                break;
+            case DisplayProfile.MODE_B:
+                tip = "B 一大一小：主大副小，小屏固定右上；用下方按钮切 B1/B2";
+                break;
+            case DisplayProfile.MODE_C_TOP:
+                tip = "C 单上屏：只画上屏，下屏留给副屏";
+                break;
+            case DisplayProfile.MODE_C_BOTTOM:
+                tip = "C 单下屏：只画下屏（带触摸），上屏留给副屏";
+                break;
+            default:
+                tip = "布局已切换";
+                break;
+        }
+        Toast.makeText(this, tip, Toast.LENGTH_SHORT).show();
+    }
+
+    /** B 模式主副大小切换，与游戏内面板共用同一份 DisplayProfile。 */
+    private void toggleMainSide() {
+        spec.mainBottom = !spec.mainBottom;
+        spec.mode = DisplayProfile.MODE_B;
+        spec.save(this);
+        applyHomeLayout();
+        Toast.makeText(this, spec.mainBottom ? "B2：下屏大、上屏小" : "B1：上屏大、下屏小",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void toggleFitHeight() {
+        spec.autoOnRemote = !spec.autoOnRemote;
+        spec.save(this);
+        applyHomeLayout();
+        Toast.makeText(this, spec.autoOnRemote ? "副屏一连上就自动切「单下屏」"
+                : "不随副屏自动切，布局只按这里选的来", Toast.LENGTH_SHORT).show();
+    }
+
+    private void toggleLayoutAuto() {
+        spec.autoOnRemote = !spec.autoOnRemote;
+        spec.save(this);
+        applyHomeLayout();
+        Toast.makeText(this, spec.autoOnRemote
+                ? "副屏一连上就自动切成「仅下屏」"
+                : "不会随副屏自动切，布局只按这里选的来", Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * 读「上次退出游戏画面时的最后一帧」（EmulatorActivity.onPause 落的 top/bottom.png）。
+     * 没有文件就保持灰框，不报错——第一次装完还没玩过就是这种情况。
+     */
+    private void loadLastPreview() {
+        java.io.File dir = new java.io.File(getFilesDir(), "preview");
+        Bitmap top = decodePreview(new java.io.File(dir, "top.png"));
+        Bitmap bottom = decodePreview(new java.io.File(dir, "bottom.png"));
+        if (top != null && homeTopImg != null) homeTopImg.setImageBitmap(top);
+        if (bottom != null && homeBottomImg != null) homeBottomImg.setImageBitmap(bottom);
+        if (top != null && homeTopLabel != null) {
+            homeTopLabel.setText("主屏 · " + (romLoaded ? kernelLabel : "上次画面"));
+        }
+    }
+
+    private Bitmap decodePreview(java.io.File f) {
+        try {
+            if (!f.exists() || f.length() == 0) return null;
+            return android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // ---- 游戏库 ----
+
+    /**
+     * 游戏库页：列出选定目录里的 ROM，一行一个，点一下就载入。
+     * 长按出详情——重点是如实写明「直接运行、不进 NAND」，
+     * 以及更新包 / DLC 现在还没接入（P1.5 才做），不能让人以为装过就是完整版。
+     */
+    private android.view.View buildLibraryPage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Color.BLACK);
+        page.setPadding(dp(20), dp(14), dp(20), dp(10));
+
+        TextView title = new TextView(this);
+        title.setText("游戏库");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(22f);
+        title.setGravity(Gravity.CENTER);
+        page.addView(title);
+
+        libraryDir = new TextView(this);
+        libraryDir.setTextColor(Color.parseColor("#99FFFFFF"));
+        libraryDir.setTextSize(12f);
+        libraryDir.setGravity(Gravity.CENTER);
+        libraryDir.setPadding(0, dp(6), 0, 0);
+        page.addView(libraryDir);
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER);
+        bar.setPadding(0, dp(4), 0, dp(6));
+        bar.addView(button("换目录", v -> pickRomTree()));
+        bar.addView(button("刷新", v -> refreshLibrary()));
+        bar.addView(button("← 返回", v -> showHome()));
+        page.addView(bar);
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        libraryList = new LinearLayout(this);
+        libraryList.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(libraryList, new android.widget.ScrollView.LayoutParams(
+                android.widget.ScrollView.LayoutParams.MATCH_PARENT,
+                android.widget.ScrollView.LayoutParams.WRAP_CONTENT));
+        page.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        return page;
+    }
+
+    private void showLibrary() {
+        if (homePage != null) homePage.setVisibility(android.view.View.GONE);
+        if (pageSettings != null) pageSettings.setVisibility(android.view.View.GONE);
+        if (pageLibrary != null) {
+            pageLibrary.setVisibility(android.view.View.VISIBLE);
+            refreshLibrary();
+        }
+    }
+
+    /** 主页「开始游戏」：已选过 ROM 就直接进游戏画面，没选过就先进游戏库挑。 */
+    private void startGame() {
+        if (RomStore.rom(this) != null) {
+            openEmulator();
+        } else {
+            Toast.makeText(this, "还没选 ROM，先挑一个", Toast.LENGTH_SHORT).show();
+            showLibrary();
+        }
+    }
+
+    private void refreshLibrary() {
+        if (libraryList == null) return;
+        libraryList.removeAllViews();
+        Uri tree = RomStore.tree(this);
+        List<RomStore.Entry> entries = RomStore.listRoms(this, tree);
+        libraryDir.setText(tree == null
+                ? "还没选目录 · 点「换目录」选一个放 ROM 的文件夹"
+                : "目录里找到 " + entries.size() + " 个可运行的 ROM");
+
+        if (entries.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText(tree == null ? "未选择目录" : "这个目录下没有 .nds / .3ds / .cci / .cxi / .cia");
+            empty.setTextColor(Color.parseColor("#77FFFFFF"));
+            empty.setTextSize(13f);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, dp(24), 0, 0);
+            libraryList.addView(empty);
+            return;
+        }
+
+        String last = RomStore.romName(this);
+        for (RomStore.Entry e : entries) {
+            libraryList.addView(libraryRow(e, last));
+        }
+    }
+
+    private android.view.View libraryRow(RomStore.Entry e, String lastName) {
+        boolean is3ds = RomStore.is3dsName(e.name);
+        boolean isLast = e.name != null && e.name.equals(lastName);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor(isLast ? "#1E2A1E" : "#161616"));
+        bg.setStroke(dp(1), Color.parseColor(isLast ? "#4C7C4C" : "#2A2A2A"));
+        bg.setCornerRadius(dp(8));
+        row.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, dp(4));
+        row.setLayoutParams(lp);
+
+        TextView name = new TextView(this);
+        name.setText((isLast ? "▶ " : "") + e.name);
+        name.setTextColor(Color.WHITE);
+        name.setTextSize(15f);
+        row.addView(name);
+
+        TextView info = new TextView(this);
+        info.setText((is3ds ? "3DS" : "NDS") + " · " + formatSize(e.size)
+                + " · 直接运行（不进 NAND）");
+        info.setTextColor(Color.parseColor("#8AFFFFFF"));
+        info.setTextSize(12f);
+        info.setPadding(0, dp(3), 0, 0);
+        row.addView(info);
+
+        row.setOnClickListener(v -> {
+            RomStore.saveRom(this, e.uri, e.name);
+            loadRomUri(e.uri, e.name);
+            showHome();
+        });
+        row.setOnLongClickListener(v -> {
+            showRomDetail(e, is3ds);
+            return true;
+        });
+        return row;
+    }
+
+    private void showRomDetail(RomStore.Entry e, boolean is3ds) {
+        String text = "文件：" + e.name + "\n"
+                + "大小：" + formatSize(e.size) + "\n"
+                + "内核：" + (is3ds ? "Azahar（3DS）" : "melonDS（NDS）") + "\n"
+                + "运行方式：直接运行——把文件里的程序分区就地映射进内存，"
+                + "不安装、不写入 NAND，换文件不会破坏原来的存档目录。\n"
+                + "存档位置：" + (is3ds
+                ? "saves/sdmc/Nintendo 3DS/<ID>/title/00040000/<程序低位>/（按 program_id 分目录）"
+                : "saves/<ROM 名>.sav")
+                + "\n更新包 / DLC：暂未接入（独立 title，需要「安装到 NAND + 分层查找」，排 P1.5）。"
+                + "所以现在加载的是基础版内容。";
+        new AlertDialog.Builder(this)
+                .setTitle("ROM 详情")
+                .setMessage(text)
+                .setPositiveButton("关", null)
+                .setNeutralButton("立即载入", (d, w) -> {
+                    RomStore.saveRom(this, e.uri, e.name);
+                    loadRomUri(e.uri, e.name);
+                    showHome();
+                })
+                .show();
+    }
+
+    private static String formatSize(long bytes) {
+        if (bytes <= 0) return "大小未知";
+        if (bytes < 1024L * 1024L) return (bytes / 1024) + " KB";
+        if (bytes < 1024L * 1024L * 1024L) return String.format(java.util.Locale.US,
+                "%.1f MB", bytes / 1024.0 / 1024.0);
+        return String.format(java.util.Locale.US, "%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0);
+    }
+
+    private void showSettings() {
+        if (homePage != null) homePage.setVisibility(android.view.View.GONE);
+        if (pageLibrary != null) pageLibrary.setVisibility(android.view.View.GONE);
+        if (pageSettings != null) {
+            pageSettings.setVisibility(android.view.View.VISIBLE);
+            refreshStreamInfo();
+        }
+    }
+
+    private void showHome() {
+        if (pageSettings != null) pageSettings.setVisibility(android.view.View.GONE);
+        if (pageLibrary != null) pageLibrary.setVisibility(android.view.View.GONE);
+        if (homePage != null) homePage.setVisibility(android.view.View.VISIBLE);
+    }
+
+    /** 本机可被局域网访问的 IPv4：优先 Wi-Fi（wlan0），拿不到再看其它网卡 */
+
+    /**
+     * 推流信息：网址 + 二维码 + 在线设备。
+     * 网址必须用真实网卡地址——电视手输时敲不进 0.0.0.0。
+     */
+    private void refreshStreamInfo() {
+        if (urlText == null) return;
+        String ip = localIp();
+        String url = ip.isEmpty() ? "（未连 WiFi，先连上局域网）"
+                : "http://" + ip + ":" + MjpegServer.PORT + "/";
+        urlText.setText(url);
+
+        if (deviceText != null) {
+            int n = server == null ? 0 : server.clientCount();
+            deviceText.setText(n == 0 ? "在线设备：无（电视/手机打开上面的地址即可）"
+                    : "在线设备：" + n + " 台");
+        }
+
+        // 二维码生成统一交给现有的 500ms 轮询（makeQr），这里不重复画
+        if (qrView != null && !ip.isEmpty() && !url.equals(qrFor)) {
+            qrFor = url;
+            Bitmap qr = makeQr(url);
+            if (qr != null) qrView.setImageBitmap(qr);
+        }
+    }
+
+    // ---- ROM 选择 ----
+
+    private void pickRomFile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_ROM_FILE);
+    }
+
+    private void pickRomTree() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        startActivityForResult(intent, REQ_ROM_TREE);
+    }
+
+    // ---- 3DS 密钥 / 种子库 ----
+
+    private void pickKeysFile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        Toast.makeText(this, "选 aes_keys.txt（由你自己主机的 boot9.bin 生成）", Toast.LENGTH_SHORT).show();
+        startActivityForResult(intent, REQ_KEY_FILE);
+    }
+
+    private void pickSeedFile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        Toast.makeText(this, "选 seeddb.bin（只有带 seed 标志的标题才用得上）", Toast.LENGTH_SHORT).show();
+        startActivityForResult(intent, REQ_SEED_FILE);
+    }
+
+    /** 导入走后台线程：校验 + 原子替换只碰文件，不动正在跑的内核。 */
+    private void importKeyFile(Uri uri, boolean keys) {
+        new Thread(() -> {
+            KeyStore.Result r = keys ? KeyStore.importKeys(this, uri) : KeyStore.importSeedDb(this, uri);
+            runOnUiThread(() -> {
+                refreshKeyInfo();
+                String text = (r.ok ? r.text : "失败：" + r.text);
+                if (r.ok && romLoaded) text += "；点「重载 ROM」后生效";
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+            });
+        }, keys ? "import-keys" : "import-seeds").start();
+    }
+
+    private String keyBrief = "3DS 密钥：未导入";
+
+    /**
+     * 内置共用字库：把 assets/font/shared_font.bin 铺到 <saves>/sysdata/shared_font.bin。
+     *
+     * 3DS 的汉字不是字模贴图，是游戏问系统要「共用字库」（APT:GetSharedFont）来画。
+     * 实机上装了 ACG 字库才有中文，我们这边同理：核心先从 NAND 的 0x0004009B00014002
+     * 取 cbf_zh-Hans-CN.bcfnt.lz，取不到就退化到 sysdata/shared_font.bin。
+     * 这里走的就是退化路径，内容 = 0x80 字节 APT 头 + 解压后的 CFNU 字体。
+     * 用 .fontver 记版本，字库换了会自动重铺。
+     */
+    private void installSharedFont(java.io.File saveDir) {
+        final String VER = "acg-cn-1";
+        try {
+            java.io.File dir = new java.io.File(saveDir, "sysdata");
+            java.io.File dst = new java.io.File(dir, "shared_font.bin");
+            java.io.File stamp = new java.io.File(dir, ".fontver");
+            if (stamp.exists() && VER.equals(readTextFile(stamp).trim())
+                    && dst.exists() && dst.length() > 1024) {
+                BootTrace.stage(this, "font: 内置字库已在（" + dst.length() + " 字节）");
+                return;
+            }
+            if (!dir.exists() && !dir.mkdirs()) {
+                BootTrace.stage(this, "font: sysdata 目录建不出来，字库放弃");
+                return;
+            }
+            java.io.InputStream in = getAssets().open("font/shared_font.bin");
+            java.io.File tmp = new java.io.File(dir, "shared_font.bin.tmp");
+            long total = 0;
+            try (java.io.OutputStream out = new java.io.FileOutputStream(tmp)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    total += n;
+                }
+            }
+            in.close();
+            if (!tmp.renameTo(dst)) {
+                // 个别机型 rename 会失败，退回复制
+                java.nio.file.Files.copy(tmp.toPath(), dst.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                tmp.delete();
+            }
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(stamp)) {
+                out.write(VER.getBytes("UTF-8"));
+            }
+            BootTrace.stage(this, "font: 内置字库已铺 " + total + " 字节 → " + dst.getAbsolutePath());
+        } catch (Throwable e) {
+            CrashLog.note("install-font", e);
+            BootTrace.stage(this, "font: 铺字库失败 " + e);
+        }
+    }
+
+    /** 密钥状态变了就同步给界面与 /api/state（只同步槽位有无，不碰密钥内容）。 */
+    private void refreshKeyInfo() {
+        keyBrief = KeyStore.brief(this);
+        if (server != null) server.setKeyInfo(KeyStore.json(this));
+    }
+
+    // ---- 崩溃记录导出 ----
+
+    /** 取最新一份崩溃记录；没有文件但启动阶段有异常时，就用内存里的那份。 */
+    /** 原样读一个小文本文件，读不到就给空串（导出日志用，不能因为读失败反而崩）。 */
+    private String readTextFile(File f) {
+        if (f == null || !f.exists() || f.length() <= 0) return "";
+        try {
+            byte[] bytes = new byte[(int) Math.min(f.length(), 512 * 1024)];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                int n = in.read(bytes);
+                return n <= 0 ? "" : new String(bytes, 0, n, StandardCharsets.UTF_8);
+            }
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 读文件尾部（内核日志可能很大，只取最后 maxBytes 字节），读不到给空串。 */
+    private String readTailFile(File f, int maxBytes) {
+        if (f == null || !f.exists() || f.length() <= 0) return "";
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+            long len = raf.length();
+            long start = Math.max(0, len - maxBytes);
+            raf.seek(start);
+            byte[] bytes = new byte[(int) (len - start)];
+            raf.readFully(bytes);
+            return new String(bytes, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String collectCrashText() {        File newest = null;
+        File[] dirs = new File[]{getExternalFilesDir(null), getFilesDir()};
+        for (File dir : dirs) {
+            if (dir == null) continue;
+            File[] files = dir.listFiles((d, name) -> name.startsWith("crash-") && name.endsWith(".txt"));
+            if (files == null) continue;
+            for (File f : files) {
+                if (newest == null || f.getName().compareTo(newest.getName()) > 0) newest = f;
+            }
+        }
+        if (newest != null) {
+            try {
+                return new String(Files.readAllBytes(newest.toPath()), StandardCharsets.UTF_8);
+            } catch (Exception ignored) {
+            }
+        }
+        if (bootError != null) {
+            StringWriter sw = new StringWriter();
+            sw.write("启动阶段异常（未落盘）\n\n");
+            bootError.printStackTrace(new PrintWriter(sw));
+            return sw.toString();
+        }
+        return null;
+    }
+
+    /**
+     * 设备诊断：SoC、系统里的 QNN/TFLite delegate、NNAPI 声明、GMS。
+     * 后台线程采集（要跑 getprop 和列目录），结果落盘 diag-device.txt，界面可导出。
+     */
+    private volatile String diagText;
+
+    private void showDiag() {
+        if (diagText != null) {
+            showDiagDialog(diagText);
+            return;
+        }
+        Toast.makeText(this, "正在采集设备信息…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            final String t;
+            try {
+                t = DeviceProbe.collectAndSave(this);
+            } catch (Throwable e) {
+                runOnUiThread(() -> Toast.makeText(this, "采集失败：" + e, Toast.LENGTH_LONG).show());
+                return;
+            }
+            diagText = t;
+            runOnUiThread(() -> showDiagDialog(t));
+        }, "device-probe").start();
+    }
+
+    private void showDiagDialog(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(11f);
+        tv.setTextColor(Color.WHITE);
+        tv.setPadding(24, 24, 24, 24);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(tv);
+        new AlertDialog.Builder(this)
+                .setTitle("设备诊断（可导出）")
+                .setView(sv)
+                .setPositiveButton("导出到下载", (d, w) -> exportText("dualpane-device.txt", text))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** 统一走 ACTION_CREATE_DOCUMENT：Android 11 之后 Android/data 用文件管理器进不去。 */
+    private void exportText(String fileName, String text) {
+        pendingExportText = text;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, fileName);
+        startActivityForResult(intent, REQ_CRASH_EXPORT);
+    }
+
+    private void exportCrashLog() {
+        String text = collectCrashText();
+        String trace = BootTrace.tail(this, 60);
+        // 内核侧的两个文件：阶段日志 + 段错误快照（原生代码崩了才拿得到，比什么都值钱）
+        String nativeStage = readTextFile(new File(getExternalFilesDir(null), "native-stage.txt"));
+        String nativeCrash = readTextFile(new File(getExternalFilesDir(null), "native-crash.txt"));
+        // 阶段日志跨运行追加、会越写越大。导出只取尾部（最近几分钟），
+        // 完整文件仍留在设备上，需要时可以用 adb 拉全量。
+        String stage3ds = readTailFile(new File(getExternalFilesDir(null), "dp3ds-stage.txt"),
+                1200 * 1024);
+        // 3DS 内核（上游 Common::Log）的日志：Warning 以上。未知服务/未实现函数/同步出错都在这里，
+        // 黑屏和卡死时这是唯一能看出「内核自己报了什么」的来源。只取尾部，避免文件很大时导出卡住。
+        // 日志目录跟存档目录不一定同一层（LogDir 是相对 user path 的 log/），两个候选都试，取更长的。
+        String citraLog = readTailFile(new File(getExternalFilesDir(null),
+                "saves/log/dualpane3ds_log.txt"), 400 * 1024);
+        String citraLog2 = readTailFile(new File(getExternalFilesDir(null),
+                "log/dualpane3ds_log.txt"), 400 * 1024);
+        if (citraLog2.length() > citraLog.length()) citraLog = citraLog2;
+        if (text == null && trace.isEmpty() && nativeStage.isEmpty() && nativeCrash.isEmpty()
+                && stage3ds.isEmpty()) {
+            Toast.makeText(this, "没有崩溃记录。若启动即闪退，说明崩在进程极早期（内核库加载前），只能靠 adb logcat",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        pendingExportText = (text == null ? "（没有 Java 崩溃记录，可能死在原生代码）\n" : text)
+                + "\n\n---- 启动/载入阶段追踪 ----\n" + trace
+                + "\n\n---- 内核阶段日志（native-stage.txt） ----\n"
+                + (nativeStage.isEmpty() ? "（空）\n" : nativeStage)
+                + "\n\n---- 内核崩溃快照（native-crash.txt） ----\n"
+                + (nativeCrash.isEmpty() ? "（空：这次不是信号崩溃，或者崩溃前没加载到库）\n" : nativeCrash)
+                + "\n\n---- 3DS 载入阶段（dp3ds-stage.txt，只含尾部最近约 1.2MB） ----\n"
+                + (stage3ds.isEmpty() ? "（空：这次没走 3DS 内核）\n" : stage3ds)
+                + "\n\n---- 3DS 内核日志尾部（dualpane3ds_log.txt，Warning 以上） ----\n"
+                + (citraLog.isEmpty() ? "（空）\n" : citraLog);
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "dualpane-crash.txt");
+        startActivityForResult(intent, REQ_CRASH_EXPORT);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+
+        if (requestCode == REQ_CRASH_EXPORT) {
+            if (pendingExportText == null) return;
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+                out.write(pendingExportText.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                Toast.makeText(this, "保存失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                return;
+            }
+            pendingExportText = null;
+            Toast.makeText(this, "已保存到刚才选择的位置", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {
+        }
+        if (requestCode == REQ_ROM_FILE) {
+            RomStore.saveRom(this, uri, displayName(uri));
+            loadRomUri(uri, displayName(uri));
+        } else if (requestCode == REQ_ROM_TREE) {
+            RomStore.saveTree(this, uri);
+            Toast.makeText(this, "目录已记住", Toast.LENGTH_SHORT).show();
+            showLibrary();
+        } else if (requestCode == REQ_KEY_FILE) {
+            importKeyFile(uri, true);
+        } else if (requestCode == REQ_SEED_FILE) {
+            importKeyFile(uri, false);
+        }
+    }
+
+    private void showRomList() {
+        Uri tree = RomStore.tree(this);
+        List<RomStore.Entry> entries = RomStore.listRoms(this, tree);
+        if (entries.isEmpty()) {
+            Toast.makeText(this, tree == null ? "还没选目录" : "该目录下没有 .nds/.dsi/.3ds/.cci/.cxi/.cia 文件", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] names = new String[entries.size()];
+        for (int i = 0; i < entries.size(); i++) names[i] = entries.get(i).name;
+        new AlertDialog.Builder(this)
+                .setTitle("选择 ROM")
+                .setItems(names, (dialog, which) -> {
+                    RomStore.Entry e = entries.get(which);
+                    loadRomUri(e.uri, e.name);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void loadInitialRom() {
+        Uri saved = RomStore.rom(this);
+        if (saved != null) {
+            loadRomUri(saved, RomStore.romName(this));
+            return;
+        }
+        File fallback = new File(getExternalFilesDir(null), "rom.nds");
+        if (fallback.exists() && loadRomFile(fallback)) return;
+        refreshRomText();
+    }
+
+    /** 自动载入开关：默认关，避免某个 ROM 一载入就崩、导致每次开 App 都在 1.5 秒后重演。 */
+    private void toggleAutoLoad() {
+        autoLoadEnabled = !autoLoadEnabled;
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putBoolean("autoLoad", autoLoadEnabled).apply();
+        autoLoadBtn.setText(autoLoadEnabled ? "自动载入：开" : "自动载入：关");
+        Toast.makeText(this, autoLoadEnabled ? "下次启动会自动载入上次的 ROM" : "下次启动停在主界面，需要手动载入",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** 3DS 画质：3DS 内部按 N 倍分辨率渲染再缩到屏幕，1=原生硬边，2/3=细节更多、更耗电。 */
+    private void cycle3dsQuality() {
+        int q = Emulator3DS.quality() + 1;
+        if (q > 3) q = 1;
+        Emulator3DS.setQuality(q);
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("q3ds", q).apply();
+        updateQualityBtn();
+        Toast.makeText(this, q == 1 ? "3DS 画质：原生 1x（最省电）"
+                        : (q == 2 ? "3DS 画质：2x 超采样（推荐）" : "3DS 画质：3x 超采样（最吃性能）"),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void updateQualityBtn() {
+        if (qualityBtn == null) return;
+        int q = Emulator3DS.quality();
+        qualityBtn.setText(q == 1 ? "3DS 画质：1x 原生" : "3DS 画质：" + q + "x（重载生效）");
+        if (aaBtn != null) {
+            int a = Emulator3DS.aa();
+            aaBtn.setText(a == 0 ? "抗锯齿：关" : (a == 1 ? "抗锯齿：2x" : "抗锯齿：4x"));
+        }
+        if (rotBtn != null) {
+            int r = Emulator3DS.screenRotate();
+            rotBtn.setText(r == 3 ? "旋转：自动" : (r == 1 ? "旋转：顺时针" : (r == 2 ? "旋转：逆时针" : "旋转：不转")));
+        }
+        if (flipBtn != null) {
+            flipBtn.setText(Emulator3DS.screenFlip() ? "镜像：开" : "镜像：关");
+        }
+    }
+
+    /**
+     * 左右镜像。旋转只能把画面转正，转不正「字是反着读的」——那是行列式 -1，
+     * 必须单独把 u 轴反过来。两个开关独立，8 种组合里总有一个是对的。
+     */
+    private void toggle3dsFlip() {
+        Emulator3DS.setScreenFlip(!Emulator3DS.screenFlip());
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                .putBoolean("flip3ds", Emulator3DS.screenFlip()).apply();
+        updateQualityBtn();
+        Toast.makeText(this, Emulator3DS.screenFlip()
+                ? "镜像：开（左右反一下，字正了就是这一步）"
+                : "镜像：关", Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * 屏幕旋转方向：纵向 framebuffer（240x400）的游戏，画面上屏是「躺倒」的，
+     * 得转 90° 才能正过来。哪一边对取决于游戏的 framebuffer 旋转约定，
+     * 所以做成可实时切换——点了立刻生效，不用重载 ROM。
+     */
+    private void cycle3dsRotate() {
+        int r = Emulator3DS.screenRotate() + 1;
+        if (r > 3) r = 0;
+        Emulator3DS.setScreenRotate(r);
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("rot3ds", r).apply();
+        updateQualityBtn();
+        Toast.makeText(this, r == 0 ? "屏幕旋转：不转（原始方向）"
+                        : (r == 1 ? "屏幕旋转：顺时针 90°" : (r == 2 ? "屏幕旋转：逆时针 90°"
+                                                                 : "屏幕旋转：自动（纵向源走逆时针）")),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** 3DS 抗锯齿：只削多边形边缘的锯齿，2D 文字和 UI 不受影响。 */
+    private void cycle3dsAA() {
+        int a = Emulator3DS.aa() + 1;
+        if (a > 2) a = 0;
+        Emulator3DS.setAA(a);
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("aa3ds", a).apply();
+        updateQualityBtn();
+        Toast.makeText(this, a == 0 ? "3DS 抗锯齿：关" : (a == 1 ? "3DS 抗锯齿：MSAA 2x（推荐）"
+                        : "3DS 抗锯齿：MSAA 4x（最吃带宽）"), Toast.LENGTH_SHORT).show();
+    }
+
+    private void reloadCurrent() {
+        Uri saved = RomStore.rom(this);
+        if (saved != null) {
+            loadRomUri(saved, RomStore.romName(this));
+        } else {
+            File fallback = new File(getExternalFilesDir(null), "rom.nds");
+            if (!fallback.exists()) {
+                Toast.makeText(this, "没有可重载的 ROM", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            loadRomFile(fallback);
+        }
+    }
+
+    private void loadRomUri(Uri uri, String name) {
+        releaseEmulator();
+        String label = name == null || name.isEmpty() ? "rom" : name;
+        // 载入期间留 in-flight 标记：万一内核段错误把进程杀掉，下次启动能识别出来
+        BootTrace.markLoadStart(this, label);
+        try {
+            if (RomStore.is3dsName(label)) {
+                prepare3ds(uri, label);
+                return;
+            }
+            EmulatorCore core = new EmulatorCore();
+            boolean ok = false;
+            try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r")) {
+                if (pfd != null) {
+                    long size = pfd.getStatSize();
+                    if (size <= 0) {
+                        try (android.content.res.AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+                            size = afd == null ? 0 : afd.getLength();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    BootTrace.stage(this, "load:nds fd ok size=" + size);
+                    BootTrace.stage(this, "load:nds native-init 进入");
+                    ok = core.loadRomFd(pfd.getFd(), size, name == null ? "rom.nds" : name);
+                    BootTrace.stage(this, "load:nds native-init 返回 " + ok);
+                }
+            } catch (Throwable e) {
+                CrashLog.note("load-nds-fd", e);
+                ok = false;
+            }
+            if (ok) {
+                attach(core, name);
+                BootTrace.stage(this, "load:nds attach 完成");
+            } else {
+                core.release();
+                String why = core.lastError();
+                Toast.makeText(this, why.isEmpty()
+                                ? "载入失败，确认选的是 NDS ROM 且可读" : "NDS 载入失败：" + why,
+                        Toast.LENGTH_LONG).show();
+            }
+            refreshRomText();
+        } finally {
+            BootTrace.clearInflight(this);
+        }
+    }
+
+    private boolean loadRomFile(File file) {
+        releaseEmulator();
+        BootTrace.markLoadStart(this, file.getName());
+        try {
+            BootTrace.stage(this, "load:file " + file.getName() + " size=" + file.length());
+            if (RomStore.is3dsName(file.getName())) {
+                final Emulator3DS core3 = new Emulator3DS();
+                final boolean ok3 = core3.loadRom(file.getAbsolutePath());
+                BootTrace.stage(this, "load:3ds native-init 返回 " + ok3);
+                if (ok3) attach(core3, file.getName());
+                else {
+                    Toast.makeText(this, "3DS 载入失败：" + core3.lastError(), Toast.LENGTH_LONG).show();
+                    core3.release();
+                }
+                refreshRomText();
+                return ok3;
+            }
+            EmulatorCore core = new EmulatorCore();
+            boolean ok = core.loadRom(file.getAbsolutePath());
+            BootTrace.stage(this, "load:nds native-init 返回 " + ok);
+            if (ok) {
+                attach(core, file.getName());
+            } else {
+                core.release();
+                String why = EmulatorCore.libraryError();
+                if (!why.isEmpty()) {
+                    Toast.makeText(this, "NDS 内核库加载失败：" + why, Toast.LENGTH_LONG).show();
+                }
+            }
+            refreshRomText();
+            return ok;
+        } finally {
+            BootTrace.clearInflight(this);
+        }
+    }
+
+    private void attach(CoreSource core, String name) {
+        emulator = core;
+        kernelLabel = core instanceof Emulator3DS
+                ? "Azahar（软渲染 · 3DS · 音频待接）"
+                : "melonDS（软渲染 · 存档自动回写）";
+        audio.start(core);
+        EmulatorCoreHolder.set(core);
+        server.attachEmulator(core);
+        romLoaded = true;
+        romLabel = name == null || name.isEmpty() ? "rom" : name;
+        server.setKernelInfo(kernelLabel, romLabel);
+        // 第一次载入成功自动进游戏画面；之后再载入不叠 Activity，只提示一句，
+        // 免得「连续重载」测试时在栈上堆一串一样的界面。
+        if (!viewOpened) {
+            viewOpened = true;
+            handler.post(() -> {
+                try {
+                    startActivity(new Intent(MainActivity.this, EmulatorActivity.class));
+                } catch (Throwable e) {
+                    CrashLog.note("open-view", e);
+                }
+            });
+        }
+    }
+
+    /** 进程内只自动进一次游戏画面，之后由按钮控制。 */
+    private static boolean viewOpened = false;
+
+    private void openEmulator() {
+        if (!romLoaded || emulator == null) {
+            Toast.makeText(this, "还没载入 ROM（或内核已释放），先点「选 ROM 文件」或「重载 ROM」",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        viewOpened = true;
+        try {
+            startActivity(new Intent(this, EmulatorActivity.class));
+        } catch (Throwable e) {
+            CrashLog.note("open-view", e);
+            Toast.makeText(this, "打开游戏画面失败：" + e, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * 3DS ROM 必须落到私有目录的普通文件——Azahar 的 Load() 只认真实路径，
+     * SAF 的 fd 走不通；第一次载入要整份拷一份，之后同名同大小直接复用。
+     * 这里把「空间够不够 / 拷完对不对 / 内核为什么拒绝」三件事都摊开讲清楚。
+     */
+    private void prepare3ds(Uri uri, String name) {
+        final String label = name == null || name.isEmpty() ? "rom" : name;
+        final String safe = label.replaceAll("[\\\\/:*?\"<>|]", "_");
+
+        long want = -1;
+        try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r")) {
+            if (pfd != null) want = pfd.getStatSize();
+        } catch (Exception ignored) {
+        }
+        final long wantSize = want;
+
+        if (wantSize > 0) {
+            long free = freeBytes(getExternalFilesDir(null));
+            if (free < wantSize + 64L * 1024 * 1024) {
+                Toast.makeText(this, String.format("空间不足：3DS 镜像需要先整份拷进应用目录，约需 %s，当前可用 %s",
+                        mb(wantSize + 64L * 1024 * 1024), mb(free)), Toast.LENGTH_LONG).show();
+                return;
+            }
+        }
+        Toast.makeText(this, String.format("准备 3DS ROM（%s，首次需整份拷贝）", mb(Math.max(wantSize, 0))),
+                Toast.LENGTH_LONG).show();
+
+        new Thread(() -> {
+            File dir = new File(getExternalFilesDir(null), "roms");
+            if (!dir.exists() && !dir.mkdirs()) {
+                runOnUiThread(() -> Toast.makeText(this, "建不了 roms 目录，检查存储权限", Toast.LENGTH_LONG).show());
+                return;
+            }
+            File target = new File(dir, safe);
+            copyError = "";
+            boolean copied = copyUriToFile(uri, target, percent -> runOnUiThread(() ->
+                    status.setText("内核：拷贝 3DS ROM " + percent + "%")));
+            if (!copied) {
+                String why = copyError.isEmpty() ? "拷贝中断" : copyError;
+                runOnUiThread(() -> {
+                    Toast.makeText(this, "拷贝失败：" + why, Toast.LENGTH_LONG).show();
+                    refreshRomText();
+                });
+                return;
+            }
+            Emulator3DS core = new Emulator3DS();
+            boolean ok = core.loadRom(target.getAbsolutePath());
+            final String loadError = ok ? "" : core.lastError();
+            if (!ok) core.release();
+            runOnUiThread(() -> {
+                if (ok) {
+                    attach(core, label);
+                } else {
+                    Toast.makeText(this, "3DS 载入失败：" + loadError, Toast.LENGTH_LONG).show();
+                }
+                refreshRomText();
+            });
+        }, "rom-copy").start();
+    }
+
+    private interface CopyProgress {
+        void onProgress(int percent);
+    }
+
+    private String copyError = "";
+
+    /** 把 SAF Uri 的内容整个拷到 target；同大小已存在则直接复用。失败时 copyError 里带原因。 */
+    private boolean copyUriToFile(Uri uri, File target, CopyProgress cb) {
+        long want = -1;
+        try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r")) {
+            if (pfd != null) want = pfd.getStatSize();
+        } catch (Exception ignored) {
+        }
+        if (target.exists() && want > 0 && target.length() == want) {
+            cb.onProgress(100);
+            return true;
+        }
+        try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+             java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+            if (in == null) {
+                copyError = "打不开源文件（SAF 授权可能已失效，重新选一次 ROM）";
+                return false;
+            }
+            byte[] buf = new byte[4 << 20];
+            long written = 0;
+            int n;
+            int lastPct = -1;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                written += n;
+                if (want > 0) {
+                    int pct = (int) (written * 100 / want);
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        cb.onProgress(pct);
+                    }
+                }
+            }
+            out.flush();
+            try {
+                out.getFD().sync();
+            } catch (Exception ignored) {
+            }
+            if (target.length() <= 0) {
+                copyError = "写出来是 0 字节，存储可能已满或不可写";
+                return false;
+            }
+            if (want > 0 && target.length() != want) {
+                copyError = String.format("大小不一致（源 %s / 目标 %s），拷贝被截断", mb(want), mb(target.length()));
+                return false;
+            }
+            cb.onProgress(100);
+            return true;
+        } catch (java.io.IOException e) {
+            copyError = e.getMessage() == null ? e.toString() : e.getMessage();
+            // 半截文件留着会被下次「同大小复用」误判，直接删掉
+            if (target.exists() && (want <= 0 || target.length() != want)) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
+            return false;
+        }
+    }
+
+    private static long freeBytes(File dir) {
+        try {
+            android.os.StatFs stat = new android.os.StatFs(dir.getAbsolutePath());
+            return stat.getAvailableBytes();
+        } catch (Exception e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    private static String mb(long bytes) {
+        if (bytes <= 0) return "0 MB";
+        return String.format(java.util.Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0);
+    }
+
+    private void releaseEmulator() {
+        romLoaded = false;
+        audio.stop();
+        StickTuning.reset();
+        if (emulator != null) {
+            server.attachEmulator(null);
+            emulator.release();
+            emulator = null;
+        }
+        EmulatorCoreHolder.set(null);
+    }
+
+    private String displayName(Uri uri) {
+        String name = uri.getLastPathSegment();
+        return name == null ? "rom.nds" : name;
+    }
+
+    private void refreshRomText() {
+        romText.setText(romLoaded ? "当前 ROM：" + romLabel + "（" + RomStore.romName(this) + "）"
+                : "当前 ROM：未载入");
+        if (homeRom != null) {
+            homeRom.setText(romLoaded ? romLabel : "未载入 · 选了 ROM 就能开始");
+        }
+        if (homeTopLabel != null && romLoaded) {
+            homeTopLabel.setText("主屏 · " + kernelLabel);
+        }
+    }
+
+    // ---- 状态刷新 ----
+
+    private final Runnable updateLoop = new Runnable() {
+        @Override
+        public void run() {
+            if (server == null) {
+                // 启动阶段就失败时不要再刷出新的空指针，屏幕上留错误文字就够了
+                handler.postDelayed(this, 500);
+                return;
+            }
+            String ip = localIp();
+            long touch = server.lastTouchTime();
+            String touchText = touch == 0 ? "副屏触摸：尚未收到"
+                    : String.format("副屏触摸：x=%.3f y=%.3f（%.1f 秒前）",
+                    server.lastTouchX(), server.lastTouchY(), (System.currentTimeMillis() - touch) / 1000f);
+
+            String url = "http://" + ip + ":" + MjpegServer.PORT + "/";
+            if (!url.equals(qrFor)) {
+                qrFor = url;
+                Bitmap qr = makeQr(url);
+                if (qr != null) qrView.setImageBitmap(qr);
+            }
+
+            status.setText((romLoaded ? "内核：" + kernelLabel + "\n" : "内核：测试图案（未载入 ROM）\n")
+                    + "副屏打开浏览器访问：\nhttp://" + ip + ":" + MjpegServer.PORT + "\n\n"
+                    + "已编码帧：" + server.frameCount() + "\n"
+                    + "在线副屏：" + server.clientCount() + "\n"
+                    + touchText + "\n"
+                    + keyBrief + "\n"
+                    + "音频：主机输出 48kHz 立体声（副屏静音）");
+
+            // 设置页开着时顺带刷新在线设备数（不重画二维码，靠 qrFor 去重）
+            if (pageSettings != null
+                    && pageSettings.getVisibility() == android.view.View.VISIBLE) {
+                refreshStreamInfo();
+            }
+
+            handler.postDelayed(this, 500);
+        }
+    };
+
+    /** 主机页二维码：副屏用相机/微信扫一下就进，不用手输 IP。 */
+    private Bitmap makeQr(String text) {
+        try {
+            com.google.zxing.qrcode.QRCodeWriter writer = new com.google.zxing.qrcode.QRCodeWriter();
+            com.google.zxing.common.BitMatrix matrix = writer.encode(text,
+                    com.google.zxing.BarcodeFormat.QR_CODE, 360, 360);
+            int w = matrix.getWidth();
+            int h = matrix.getHeight();
+            int[] pixels = new int[w * h];
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    pixels[y * w + x] = matrix.get(x, y) ? Color.BLACK : Color.WHITE;
+                }
+            }
+            return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.RGB_565);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private String localIp() {
+        try {
+            for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
+                    if (addr instanceof Inet4Address && addr.isSiteLocalAddress()) {
+                        return addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "设备IP";
+    }
+
+    // ---- 0.1.73 副屏独立布局：主机端管理 ----
+
+    private void cycleRemoteSid() {
+        RemoteProfile p = RemoteProfile.get();
+        p.setFromHost(() -> {
+            if (RemoteProfile.SID_TOP.equals(p.sid)) p.sid = RemoteProfile.SID_BOTTOM;
+            else if (RemoteProfile.SID_BOTTOM.equals(p.sid)) p.sid = RemoteProfile.SID_BOTH;
+            else p.sid = RemoteProfile.SID_TOP;
+        });
+        refreshRemotePanel();
+    }
+
+    private void cycleRemoteLayout() {
+        RemoteProfile p = RemoteProfile.get();
+        p.setFromHost(() -> {
+            p.layout = p.layout == DisplayProfile.MODE_C_BOTTOM
+                    ? DisplayProfile.MODE_A : p.layout + 1;
+        });
+        refreshRemotePanel();
+    }
+
+    private void toggleRemoteMain() {
+        RemoteProfile p = RemoteProfile.get();
+        p.setFromHost(() -> {
+            p.mainBottom = !p.mainBottom;
+            p.layout = DisplayProfile.MODE_B;
+        });
+        refreshRemotePanel();
+    }
+
+    private void toggleRemoteKeys() {
+        RemoteProfile p = RemoteProfile.get();
+        p.setFromHost(() -> p.keysVisible = !p.keysVisible);
+        refreshRemotePanel();
+    }
+
+    private void refreshRemotePanel() {
+        RemoteProfile p = RemoteProfile.get();
+        if (remoteSidBtn != null) remoteSidBtn.setText("副屏投送："
+                + (RemoteProfile.SID_TOP.equals(p.sid) ? "上屏"
+                : (RemoteProfile.SID_BOTTOM.equals(p.sid) ? "下屏" : "双屏同投")));
+        if (remoteLayoutBtn != null) remoteLayoutBtn.setText("副屏模式："
+                + DisplayProfile.name(p.layout));
+        if (remoteMainBtn != null) remoteMainBtn.setText(p.mainBottom
+                ? "副屏主屏：下" : "副屏主屏：上");
+        if (remoteKeysBtn != null) remoteKeysBtn.setText(p.keysVisible
+                ? "副屏按键：显示" : "副屏按键：隐藏");
+        if (remotePreview != null) remotePreview.invalidate();
+    }
+
+    // ---- 0.1.74/0.1.75 输入分工 + 竖持接口预留 ----
+
+    private void toggleLocalTouch() {
+        InputPolicy p = InputPolicy.get();
+        p.localTouch = !p.localTouch;
+        p.save();
+        refreshInputPanel();
+    }
+
+    private void toggleRemoteTouch() {
+        InputPolicy p = InputPolicy.get();
+        p.remoteTouch = !p.remoteTouch;
+        p.save();
+        refreshInputPanel();
+    }
+
+    private void cycleDedupe() {
+        InputPolicy p = InputPolicy.get();
+        p.dedupeMs = p.dedupeMs == 0 ? 60 : (p.dedupeMs == 60 ? 120 : 0);
+        p.save();
+        refreshInputPanel();
+    }
+
+    private void togglePortraitSlot() {
+        InputPolicy p = InputPolicy.get();
+        p.portraitSlotReserved = !p.portraitSlotReserved;
+        p.save();
+        if (spec != null) {
+            DisplayProfile dp = spec.profile();
+            dp.portraitSlot = p.portraitSlotReserved;
+            dp.save(this);
+        }
+        refreshInputPanel();
+    }
+
+    private void refreshInputPanel() {
+        InputPolicy p = InputPolicy.get();
+        if (inputLocalBtn != null) inputLocalBtn.setText("本机触摸：" + (p.localTouch ? "开" : "关"));
+        if (inputRemoteBtn != null) inputRemoteBtn.setText("副机接管下屏：" + (p.remoteTouch ? "开" : "关"));
+        if (inputDedupeBtn != null) inputDedupeBtn.setText("重复点击去重：" + p.dedupeMs + "ms");
+        if (portraitSlotBtn != null) portraitSlotBtn.setText("竖持接口：" + (p.portraitSlotReserved ? "预留" : "关"));
+    }
+
+    /** 主机端副屏缩略预览：按 RemoteProfile 的矩形画设备框与两块屏。 */
+    private static class RemotePreviewView extends View {
+        private final Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint topPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint botPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        RemotePreviewView(android.content.Context c) {
+            super(c);
+            frame.setStyle(Paint.Style.STROKE);
+            frame.setColor(Color.rgb(90, 110, 130));
+            frame.setStrokeWidth(2);
+            topPaint.setColor(Color.rgb(70, 140, 220));
+            botPaint.setColor(Color.rgb(220, 150, 70));
+            text.setColor(Color.WHITE);
+            text.setTextSize(18);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            c.drawColor(Color.rgb(16, 20, 26));
+            RectF device = new RectF(4, 4, w - 4, h - 4);
+            c.drawRect(device, frame);
+            RemoteProfile p = RemoteProfile.get();
+            float sx = device.width() / p.devW;
+            float sy = device.height() / p.devH;
+            drawBox(c, device.left, device.top, sx, sy, p.boxForView(DisplayProfile.TOP), topPaint, "上");
+            drawBox(c, device.left, device.top, sx, sy, p.boxForView(DisplayProfile.BOTTOM), botPaint, "下");
+        }
+
+        private void drawBox(Canvas c, float ox, float oy, float sx, float sy,
+                             RemoteProfile.Rect b, Paint paint, String label) {
+            if (b == null || !b.show()) return;
+            RectF r = new RectF(ox + b.x * sx, oy + b.y * sy,
+                    ox + (b.x + b.w) * sx, oy + (b.y + b.h) * sy);
+            c.drawRect(r, paint);
+            c.drawText(label, r.left + 6, Math.min(r.bottom - 4, r.top + 20), text);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshRemotePanel();
+        refreshInputPanel();
+        // 从游戏画面退回来时，预览应该立刻换成刚玩过的画面
+        loadLastPreview();
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacks(updateLoop);
+        if (server != null) server.stop();
+        WebRtcBridge.closeAll();
+        audio.stop();
+        releaseEmulator();
+        super.onDestroy();
+    }
+}

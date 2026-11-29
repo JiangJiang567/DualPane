@@ -1,0 +1,20 @@
+pluginManagement {
+    repositories {
+        // 国内优先：Gradle 插件与 AGP 走阿里云镜像，避免直连 gradlePluginPortal 卡住
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        // 国内优先，libwebrtc 只在阿里云镜像的 public 仓库里
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "DualPane"
+include(":app")

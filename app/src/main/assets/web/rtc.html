@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>DualPane 副屏（WebRTC）</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; height: 100%; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  #bar { position: fixed; right: 8px; top: 8px; z-index: 10; display: flex; gap: 6px; }
+  #bar button { padding: 6px 10px; border-radius: 8px; border: 1px solid #444;
+    background: rgba(20,20,20,.8); color: #7CFF9B; font: 13px monospace; }
+  #bar button.on { border-color: #7CFF9B; }
+  #hud { position: fixed; left: 10px; bottom: 8px; color: #7CFF9B; font: 12px/1.5 monospace; opacity: .75; pointer-events: none; }
+  #dot { position: fixed; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+    border: 2px solid #FFD24C; pointer-events: none; display: none; }
+  #pad { position: fixed; inset: 0; display: none; pointer-events: none; z-index: 8; }
+  #pad .col { position: absolute; bottom: 24px; display: grid; gap: 8px; pointer-events: auto; }
+  #pad button { width: 56px; height: 56px; border-radius: 50%; border: 1px solid #556;
+    background: rgba(28,28,32,.78); color: #CFE; font: 14px monospace; touch-action: none; }
+  #pad button.pressed { background: rgba(124,255,155,.35); border-color: #7CFF9B; }
+  #pad .pill { width: 72px; height: 34px; border-radius: 18px; font-size: 12px; }
+  #pad #dpad { left: 14px; grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(3, 52px); }
+  #pad #dpad button { width: 52px; height: 52px; }
+  #pad #abxy { right: 14px; grid-template-columns: repeat(3, 54px); grid-template-rows: repeat(3, 54px); }
+  #pad #shoulders { position: absolute; top: 56px; left: 0; right: 0; padding: 0 12px;
+    display: flex; justify-content: space-between; pointer-events: auto; }
+  #pad #shoulders div { display: flex; gap: 10px; }
+  #pad #mid { position: absolute; left: 50%; transform: translateX(-50%); bottom: 96px;
+    display: flex; gap: 12px; pointer-events: auto; }
+  #stick { position: absolute; left: 168px; bottom: 22px; width: 112px; height: 112px;
+    border-radius: 50%; border: 1px solid #445; background: rgba(20,20,26,.7);
+    pointer-events: auto; touch-action: none; }
+  #knob { position: absolute; left: 50%; top: 50%; width: 50px; height: 50px; margin: -25px 0 0 -25px;
+    border-radius: 50%; border: 1px solid #7CFF9B; background: rgba(124,255,155,.28); }
+  #tune { position: fixed; right: 8px; top: 52px; z-index: 11; display: none;
+    padding: 10px 12px; border-radius: 10px; border: 1px solid #445;
+    background: rgba(12,14,16,.92); color: #7CFF9B; font: 12px monospace; width: 210px; }
+  #tune label { display: block; margin: 6px 0 2px; }
+  #tune input[type=range] { width: 100%; }
+  #tune .val { color: #FFD24C; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="bar">
+  <button id="btnTop">上屏</button>
+  <button id="btnBottom">下屏</button>
+  <button id="padBtn">按钮</button>
+  <button id="tuneBtn">手感</button>
+  <button id="fs">全屏</button>
+  <button id="mjpeg">MJPEG</button>
+</div>
+<div id="tune">
+  <label>死区 <span class="val" id="dzVal">0.10</span></label>
+  <input type="range" id="dz" min="0" max="0.4" step="0.01" value="0.10">
+  <label>平滑 <span class="val" id="smVal">0.35</span></label>
+  <input type="range" id="sm" min="0" max="0.95" step="0.05" value="0.35">
+</div>
+<div id="pad">
+  <div id="shoulders">
+    <div>
+      <button class="pill" data-bit="9">L</button>
+      <button class="pill" data-bit="14" data-only="3ds">ZL</button>
+    </div>
+    <div>
+      <button class="pill" data-bit="15" data-only="3ds">ZR</button>
+      <button class="pill" data-bit="8">R</button>
+    </div>
+  </div>
+  <div id="stick" data-only="3ds"><div id="knob"></div></div>
+  <div class="col" id="dpad">
+    <button data-bit="6" style="grid-area:1/2">▲</button>
+    <button data-bit="5" style="grid-area:2/1">◀</button>
+    <button data-bit="7" style="grid-area:3/2">▼</button>
+    <button data-bit="4" style="grid-area:2/3">▶</button>
+  </div>
+  <div class="col" id="abxy">
+    <button data-bit="10" style="grid-area:1/2">X</button>
+    <button data-bit="11" style="grid-area:2/1">Y</button>
+    <button data-bit="1" style="grid-area:3/2">B</button>
+    <button data-bit="0" style="grid-area:2/3">A</button>
+  </div>
+  <div id="mid">
+    <button class="pill" data-bit="2">Select</button>
+    <button class="pill" data-bit="3">Start</button>
+  </div>
+</div>
+<div id="dot"></div>
+<div id="hud">协商中…</div>
+<script>
+  // 每台副屏一个稳定 id，主机据此做按键并集，避免互相覆盖
+  const CID = (() => {
+    let v = localStorage.getItem('dp.cid');
+    if (!v) { v = Math.random().toString(36).slice(2, 10); localStorage.setItem('dp.cid', v); }
+    return v;
+  })();
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const hud = document.getElementById('hud');
+  const dot = document.getElementById('dot');
+  const btnTop = document.getElementById('btnTop');
+  const btnBottom = document.getElementById('btnBottom');
+
+  // 屏幕源由主机报（/api/screens），不再写死 nds.top / nds.bottom
+  let TOP_SID = 'nds.top', BOT_SID = 'nds.bottom', TOUCH_SID = 'nds.bottom';
+  let is3ds = false;
+
+  async function loadScreens() {
+    try {
+      const res = await fetch('/api/screens');
+      const data = await res.json();
+      const list = (data && data.screens) || [];
+      if (!list.length) return;
+      TOP_SID = list[0].sid;
+      BOT_SID = (list[1] || list[0]).sid;
+      const touch = list.find(s => s.touch);
+      TOUCH_SID = touch ? touch.sid : '';
+      is3ds = /^3ds\./.test(TOP_SID);
+      btnTop.textContent = list[0].name || '上屏';
+      btnBottom.textContent = (list[1] ? list[1].name : list[0].name) || '下屏';
+      document.querySelectorAll('[data-only="3ds"]').forEach(el => {
+        el.style.display = is3ds ? '' : 'none';
+      });
+    } catch (_) {}
+  }
+
+  const params = new URLSearchParams(location.search);
+  let sid = params.get('sid') || '';
+  let pc = null;
+  let dc = null;
+  let frames = 0;
+  let lastFpsAt = Date.now();
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cv.width = Math.floor(cv.clientWidth * dpr);
+    cv.height = Math.floor(cv.clientHeight * dpr);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function labelOf(s) {
+    if (s === TOP_SID) return '上屏';
+    if (s === BOT_SID) return '下屏';
+    return '屏幕';
+  }
+
+  async function start() {
+    btnTop.classList.toggle('on', sid === TOP_SID);
+    btnBottom.classList.toggle('on', sid === BOT_SID);
+    if (pc) { try { pc.close(); } catch (_) {} pc = null; dc = null; }
+    hud.textContent = '协商中…';
+
+    pc = new RTCPeerConnection({ iceServers: [] });
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    dc = pc.createDataChannel('input');
+    dc.onopen = () => { hud.textContent = '已连接 · 输入通道就绪'; };
+
+    pc.ontrack = (ev) => {
+      const track = ev.track;
+      const reader = new MediaStreamTrackVideoRenderer(track);
+      reader.start();
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+        hud.textContent = '连接断开，2 秒后重试…';
+        setTimeout(start, 2000);
+      }
+    };
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+
+    const res = await fetch('/api/rtc/offer?sid=' + encodeURIComponent(sid), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: offer.sdp
+    });
+    if (!res.ok) { hud.textContent = '主机拒绝协商（status ' + res.status + '）'; return; }
+    const answerSdp = await res.text();
+    await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+  }
+
+  // 用 requestVideoFrameCallback 精确统计帧率，同时把帧画到 canvas
+  function MediaStreamTrackVideoRenderer(track) {
+    const v = document.createElement('video');
+    v.muted = true;
+    v.playsInline = true;
+    v.autoplay = true;
+    v.srcObject = new MediaStream([track]);
+    return {
+      start() {
+        v.play().catch(() => {});
+        const draw = () => {
+          if (v.videoWidth) {
+            const scale = Math.min(cv.width / v.videoWidth, cv.height / v.videoHeight);
+            const w = v.videoWidth * scale, h = v.videoHeight * scale;
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, cv.width, cv.height);
+            ctx.drawImage(v, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
+            frames++;
+          }
+          if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(draw);
+          else requestAnimationFrame(draw);
+        };
+        draw();
+      }
+    };
+  }
+
+  setInterval(() => {
+    const now = Date.now();
+    const fps = Math.round(frames * 1000 / (now - lastFpsAt));
+    frames = 0;
+    lastFpsAt = now;
+    if (pc && pc.connectionState === 'connected') {
+      hud.textContent = `WebRTC · ${labelOf(sid)} · ${fps} fps`;
+    }
+  }, 1000);
+
+  btnTop.addEventListener('click', e => { e.stopPropagation(); sid = TOP_SID; start(); });
+  btnBottom.addEventListener('click', e => { e.stopPropagation(); sid = BOT_SID; start(); });
+
+  document.getElementById('fs').addEventListener('click', async (e) => {
+    e.stopPropagation();
+    try {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+      else await document.exitFullscreen();
+    } catch (_) {}
+    setTimeout(resize, 200);
+  });
+
+  document.getElementById('mjpeg').addEventListener('click', e => {
+    e.stopPropagation();
+    location.href = '/?sid=' + encodeURIComponent(sid);
+  });
+
+  function sendInput(obj) {
+    if (!dc || dc.readyState !== 'open') return;
+    dc.send(JSON.stringify(obj));
+  }
+
+  let last = 0;
+  function post(action, ev) {
+    if (!TOUCH_SID || sid !== TOUCH_SID) return;
+    const rect = cv.getBoundingClientRect();
+    const x = (ev.clientX - rect.left) / rect.width;
+    const y = (ev.clientY - rect.top) / rect.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return;
+    if (action !== 'up') {
+      dot.style.display = 'block';
+      dot.style.left = ev.clientX + 'px';
+      dot.style.top = ev.clientY + 'px';
+    } else {
+      dot.style.display = 'none';
+    }
+    sendInput({ t: 'touch', x: +x.toFixed(4), y: +y.toFixed(4), a: action });
+  }
+  cv.addEventListener('pointerdown', ev => { ev.preventDefault(); cv.setPointerCapture(ev.pointerId); post('down', ev); });
+  cv.addEventListener('pointermove', ev => {
+    if (!ev.buttons) return;
+    const now = Date.now();
+    if (now - last < 50) return;
+    last = now;
+    post('move', ev);
+  });
+  cv.addEventListener('pointerup', ev => post('up', ev));
+  cv.addEventListener('pointercancel', ev => post('up', ev));
+
+  const pad = document.getElementById('pad');
+  const padBtn = document.getElementById('padBtn');
+  let keyMask = 0;
+  padBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    const show = pad.style.display !== 'block';
+    pad.style.display = show ? 'block' : 'none';
+    padBtn.classList.toggle('on', show);
+  });
+  pad.querySelectorAll('button[data-bit]').forEach(btn => {
+    const bit = 1 << parseInt(btn.dataset.bit, 10);
+    const down = ev => { ev.preventDefault(); ev.stopPropagation(); btn.classList.add('pressed'); keyMask |= bit; sendInput({ t: 'key', m: keyMask }); };
+    const up = ev => { ev.preventDefault(); ev.stopPropagation(); btn.classList.remove('pressed'); keyMask &= ~bit; sendInput({ t: 'key', m: keyMask }); };
+    btn.addEventListener('pointerdown', down);
+    btn.addEventListener('pointerup', up);
+    btn.addEventListener('pointercancel', up);
+    btn.addEventListener('pointerleave', up);
+  });
+
+  // ---- 摇杆：走 DataChannel 的 {t:'stick'}，40ms 一帧 ----
+  // 死区与平滑在主机端算（/api/settings 可调），这里只发原始偏移
+  const stick = document.getElementById('stick');
+  const knob = document.getElementById('knob');
+  let stickX = 0, stickY = 0, stickTimer = 0;
+
+  function stickMove(ev) {
+    const rect = stick.getBoundingClientRect();
+    const r = rect.width / 2;
+    let dx = (ev.clientX - rect.left - r) / r;
+    let dy = (ev.clientY - rect.top - r) / r;
+    const len = Math.hypot(dx, dy);
+    if (len > 1) { dx /= len; dy /= len; }
+    knob.style.transform = `translate(${dx * r * 0.55}px, ${dy * r * 0.55}px)`;
+    stickX = dx;
+    stickY = -dy;   // 3DS 摇杆 y 轴向上为正
+    sendInput({ t: 'stick', x: +stickX.toFixed(3), y: +stickY.toFixed(3) });
+  }
+
+  function stickEnd() {
+    stickX = 0; stickY = 0;
+    knob.style.transform = 'translate(0,0)';
+    sendInput({ t: 'stick', x: 0, y: 0 });
+    if (stickTimer) { clearInterval(stickTimer); stickTimer = 0; }
+  }
+
+  stick.addEventListener('pointerdown', ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    stick.setPointerCapture(ev.pointerId);
+    stickMove(ev);
+    if (!stickTimer) {
+      stickTimer = setInterval(() => {
+        sendInput({ t: 'stick', x: +stickX.toFixed(3), y: +stickY.toFixed(3) });
+      }, 40);
+    }
+  });
+  stick.addEventListener('pointermove', ev => { if (ev.buttons) stickMove(ev); });
+  stick.addEventListener('pointerup', ev => { ev.stopPropagation(); stickEnd(); });
+  stick.addEventListener('pointercancel', ev => { stickEnd(); });
+
+  // ---- 手感面板：与 MJPEG 页共用同一份主机参数 ----
+  const tune = document.getElementById('tune');
+  const dz = document.getElementById('dz');
+  const sm = document.getElementById('sm');
+  const dzVal = document.getElementById('dzVal');
+  const smVal = document.getElementById('smVal');
+  let tuneTimer = 0;
+
+  function pushTune() {
+    dzVal.textContent = (+dz.value).toFixed(2);
+    smVal.textContent = (+sm.value).toFixed(2);
+    clearTimeout(tuneTimer);
+    tuneTimer = setTimeout(() => {
+      fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `dz=${dz.value}&sm=${sm.value}`
+      }).catch(() => {});
+    }, 250);
+  }
+  dz.addEventListener('input', pushTune);
+  sm.addEventListener('input', pushTune);
+
+  document.getElementById('tuneBtn').addEventListener('click', e => {
+    e.stopPropagation();
+    tune.style.display = tune.style.display === 'block' ? 'none' : 'block';
+  });
+
+  async function loadTune() {
+    try {
+      const res = await fetch('/api/settings');
+      const s = await res.json();
+      if (typeof s.dz === 'number') { dz.value = s.dz; dzVal.textContent = (+dz.value).toFixed(2); }
+      if (typeof s.sm === 'number') { sm.value = s.sm; smVal.textContent = (+sm.value).toFixed(2); }
+    } catch (_) {}
+  }
+
+  (async () => {
+    await loadScreens();
+    await loadTune();
+    if (!sid) sid = BOT_SID;
+    await start();
+  })();
+</script>
+</body>
+</html>

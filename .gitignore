@@ -1,0 +1,26 @@
+# 构建产物
+.gradle/
+build/
+app/build/
+.native-build/
+build-backups/
+
+# 发布包（本地保存，不入库）
+dist/*.apk
+
+# 本地配置 / IDE
+local.properties
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# 项目数据与备份（备份/日志/临时文件）
+.workbuddy/
+.tmp_*/
+.tmp_apkcheck/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,95 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.dualpane.app'
+    compileSdk 34
+    // 本机已安装 NDK r26d（E:\DevKit\android-sdk\ndk\26.3.11579264）
+    ndkVersion '26.3.11579264'
+
+    defaultConfig {
+        applicationId "io.dualpane.app"
+        minSdk 24
+        targetSdk 34
+        versionCode 74
+        versionName "0.1.74"
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    packagingOptions {
+        // libwebrtc 自带多 ABI so，只留 arm64
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'org.webrtc:google-webrtc:1.0.32006'
+    // 主机页二维码，省掉副屏手输 IP
+    implementation 'com.google.zxing:core:3.5.3'
+    // M1 画质实验室：LiteRT NPU 探测（GMS 桩；实际 delegate 由 Play services 运行时下发）。
+    // 代码全用反射调用，此依赖只为让 APK 内含 LiteRt 桩类，避免 Class.forName 找不到。
+    implementation 'com.google.android.gms:play-services-litert:17.0.0'
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,47 @@
+（没有 Java 崩溃记录，可能死在原生代码）
+
+
+---- 启动/载入阶段追踪 ----
+12:20:34.905  onCreate:开始
+12:20:35.357  boot:onCreate 完成，romLoaded=false
+12:20:35.365  boot:自动载入已关闭，停在主界面
+12:20:46.597  LOAD-START  primary:Download/BaiduNetdisk/最终幻想3.nds
+12:20:47.078  load:nds fd ok size=101486220
+12:20:47.081  load:nds native-init 进入
+12:20:47.536  load:nds native-init 返回 true
+12:20:47.729  load:nds attach 完成
+12:20:47.736  LOAD-END    ok
+12:25:10.600  LOAD-START  primary:Download/BaiduNetdisk/rhytn.cia
+12:25:10.983  LOAD-END    ok
+
+
+---- 内核阶段日志（native-stage.txt） ----
+存档目录已设置 /storage/emulated/0/Android/data/io.dualpane.app/files/saves
+nativeInitFd 进入 name=primary:Download/BaiduNetdisk/最终幻想3.nds
+读取 ROM 开始 size=101486220
+读取 ROM 完成 实际=101486220
+parse-rom 开始
+parse-rom 完成
+NDS 对象创建完成
+软渲染器就绪
+卡带已挂载
+Reset #1 完成
+存档注入完成
+Reset #2 完成
+DirectBoot 完成
+nativeInitFd 成功
+内核已释放
+
+
+---- 内核崩溃快照（native-crash.txt） ----
+（空：这次不是信号崩溃，或者崩溃前没加载到库）
+
+
+---- 3DS 载入阶段（dp3ds-stage.txt） ----
+[11-28 12:25:12] 渲染器：OpenGL(GLES)，EGL pbuffer
+[11-28 12:25:12] 画质：内部倍率 x2，无 AA
+[11-28 12:25:12] 文件 468771904 字节，头部 20 20 00 00 00 00 00 00 path=/storage/emulated/0/Android/data/io.dualpane.app/files/roms/primary_Download_BaiduNetdisk_rhytn.cia
+[11-28 12:25:12] access(R_OK)=允许 errno=0
+[11-28 12:25:12] IOFile(!前缀) 打开=成功 大小=468771904
+[11-28 12:25:12] GetLoader 非空（CIA 分支已编译）
+[11-28 12:25:12] Load 返回状态 3

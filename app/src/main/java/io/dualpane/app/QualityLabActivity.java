@@ -1,0 +1,582 @@
+package io.dualpane.app;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.net.Uri;
+import android.opengl.GLES30;
+import android.opengl.GLSurfaceView;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+/**
+ * M1 画质实验室（隐藏入口，从 MainActivity 设置页进入）。
+ *
+ * 两个独立测试并列，都不改主渲染路径：
+ *  1) SGSR1 GPU 微基准：GLES3 上跑高通官方 SGSR1 shader，NEAREST/BILINEAR/SGSR1
+ *     同帧对比，P50/P95 + A/B 输出图。3DS 用 4x（400×240→1600×960 近似），NDS 用 4x。
+ *  2) LiteRT NPU 可达性：反射探测 Play services 能否下发 Environment（见 NpuProbe）。
+ */
+public class QualityLabActivity extends Activity {
+    private static final int REQ_EXPORT_JSON = 3101;
+    private static final int REQ_EXPORT_PNG = 3102;
+
+    private GLSurfaceView glView;
+    private LabRenderer renderer;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    private TextView resultText;
+    private TextView npuText;
+    private LinearLayout abRow;
+    private Button btnSample, btnRun, btnNpu, btnExport;
+    private Button[] sampleBtns;
+
+    private static final String[] SAMPLES = {"测试图 A：色条+网格", "测试图 B：文字+斜线"};
+    // 保留字段仅为兼容历史 JSON；0.1.70 起页面不再加载游戏截图，避免误认为进了游戏。
+    private static final String[] SAMPLE_ASSETS = {
+            "srlab/sample_nds_top.png", "srlab/sample_nds_bottom.png"
+    };
+    private int sampleIndex = 0;
+
+    private final List<SgsrBenchmark.Result> lastResults = new ArrayList<>();
+    private String lastNpuLog = "";
+    private Bitmap lastSgsrPreview;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setTitle("画质实验室 M1");
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.rgb(24, 24, 28));
+
+        // 页头：明确告诉用户这是测试页，不是游戏画面；带返回按钮。
+        LinearLayout header = row();
+        header.setBackgroundColor(Color.rgb(32, 38, 46));
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(8), 0, dp(12), 0);
+        Button back = smallBtn("← 返回", v -> finish());
+        back.setTextColor(Color.WHITE);
+        header.addView(back, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView title = new TextView(this);
+        title.setText("画质实验室 M1");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(17);
+        title.setPadding(dp(10), 0, 0, 0);
+        header.addView(title, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        TextView sub = new TextView(this);
+        sub.setText("测试面板 · 不改游戏渲染");
+        sub.setTextColor(Color.rgb(140, 190, 230));
+        sub.setTextSize(11);
+        header.addView(sub, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
+
+        // GL 预览缩到首屏可见高度（200px 上限），用中性测试图，且 UV 已翻转正立。
+        glView = new GLSurfaceView(this);
+        glView.setEGLContextClientVersion(3);
+        renderer = new LabRenderer();
+        glView.setRenderer(renderer);
+        glView.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
+        root.addView(glView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(190)));
+
+        // 样本切换 + 跑分按钮固定在预览下方，首屏一定看得到。
+        sampleBtns = new Button[SAMPLES.length];
+        LinearLayout sampleRow = row();
+        sampleRow.setPadding(dp(12), dp(4), dp(12), dp(4));
+        for (int i = 0; i < SAMPLES.length; i++) {
+            final int idx = i;
+            sampleBtns[i] = smallBtn(SAMPLES[i], v -> selectSample(idx));
+            sampleRow.addView(sampleBtns[i], lpWeight());
+        }
+        root.addView(sampleRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        btnRun = bigBtn("▶ 开始跑分（预热 30 帧 + 计时 200 帧）", v -> runBench());
+        btnRun.setTextColor(Color.WHITE);
+        btnRun.setBackgroundColor(Color.rgb(46, 104, 168));
+        root.addView(btnRun, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(16), dp(8), dp(16), dp(24));
+
+        panel.addView(section("① 跑分结果（NEAREST / BILINEAR / SGSR1，P50/P95 越低越好）"));
+        resultText = monoText("尚未跑分。\n点上方按钮开始；结果会显示 P50/P95 与放大倍率。");
+        panel.addView(resultText);
+
+        abRow = new LinearLayout(this);
+        abRow.setOrientation(LinearLayout.HORIZONTAL);
+        HorizontalScrollView abScroll = new HorizontalScrollView(this);
+        abScroll.addView(abRow);
+        panel.addView(abScroll);
+
+        panel.addView(section("② LiteRT NPU 可达性探测（Play services / Hexagon）"));
+        btnNpu = bigBtn("探测 NPU delegate 是否可达", v -> runNpuProbe());
+        panel.addView(btnNpu);
+        npuText = monoText("尚未探测。\n探测只读设备状态，不改任何设置。");
+        panel.addView(npuText);
+
+        panel.addView(section("③ 导出（回传给开发者）"));
+        btnExport = bigBtn("导出结果 JSON + A/B 图片到「下载」", v -> exportAll());
+        btnExport.setEnabled(false);
+        panel.addView(btnExport);
+
+        TextView tip = new TextView(this);
+        tip.setTextColor(Color.rgb(150, 150, 160));
+        tip.setTextSize(12);
+        tip.setPadding(0, dp(20), 0, 0);
+        tip.setText("说明：这是并列的测试面板，不会改动游戏主渲染。\n" +
+                "SGSR1 shader 来自高通官方 snapdragon-gsr（BSD-3），未改算法。\n" +
+                "微基准只测 shader 本身，整机帧率影响属 M2。");
+        panel.addView(tip);
+
+        scroll.addView(panel, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new LinearLayout.LayoutParams(0, 0, 1f));
+        setContentView(root);
+
+        updateSampleButtons();
+        loadSampleIntoRenderer();
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private TextView section(String t) {
+        TextView tv = new TextView(this);
+        tv.setText(t);
+        tv.setTextColor(Color.rgb(120, 200, 255));
+        tv.setTextSize(15);
+        tv.setPadding(0, 18, 0, 8);
+        return tv;
+    }
+
+    private TextView monoText(String t) {
+        TextView tv = new TextView(this);
+        tv.setText(t);
+        tv.setTextColor(Color.rgb(220, 220, 225));
+        tv.setTextSize(12);
+        tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+        tv.setPadding(8, 10, 8, 10);
+        tv.setBackgroundColor(Color.rgb(34, 34, 40));
+        return tv;
+    }
+
+    private LinearLayout row() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        return l;
+    }
+
+    private LinearLayout.LayoutParams lpWeight() {
+        return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+    }
+
+    private Button smallBtn(String text, android.view.View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(11);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private Button bigBtn(String text, android.view.View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private void updateSampleButtons() {
+        for (int i = 0; i < sampleBtns.length; i++) {
+            sampleBtns[i].setBackgroundColor(i == sampleIndex
+                    ? Color.rgb(60, 110, 170) : Color.rgb(50, 50, 58));
+            sampleBtns[i].setTextColor(i == sampleIndex ? Color.WHITE : Color.rgb(180, 180, 190));
+        }
+    }
+
+    private void selectSample(int idx) {
+        sampleIndex = idx;
+        updateSampleButtons();
+        loadSampleIntoRenderer();
+        Toast.makeText(this, "已选：" + SAMPLES[idx], Toast.LENGTH_SHORT).show();
+    }
+
+    /** 中性测试图（256×192），不加载游戏截图，避免误判为进入游戏画面。 */
+    private static Bitmap testPattern(int idx) {
+        final int w = 256, h = 192;
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        if (idx == 0) {
+            c.drawColor(Color.rgb(30, 32, 38));
+            int[] bars = {0xFFFF5555, 0xFFFFAA00, 0xFFFFEE33, 0xFF66DD55,
+                    0xFF44CCFF, 0xFF5566FF, 0xFFBB66FF, 0xFFFF66BB};
+            for (int i = 0; i < bars.length; i++) {
+                p.setColor(bars[i]);
+                p.setStyle(android.graphics.Paint.Style.FILL);
+                c.drawRect(i * 32, 0, (i + 1) * 32, 48, p);
+            }
+            p.setColor(Color.rgb(90, 96, 110));
+            p.setStyle(android.graphics.Paint.Style.STROKE);
+            p.setStrokeWidth(1);
+            for (int x = 0; x <= w; x += 16) c.drawLine(x, 48, x, h, p);
+            for (int y = 48; y <= h; y += 16) c.drawLine(0, y, w, y, p);
+            p.setColor(Color.WHITE);
+            p.setStyle(android.graphics.Paint.Style.FILL);
+            p.setTextSize(20);
+            c.drawText("TEST 256x192", 12, 84, p);
+            p.setTextSize(14);
+            c.drawText("COLOR / GRID", 12, 108, p);
+            p.setColor(Color.rgb(255, 220, 80));
+            c.drawLine(12, 170, 244, 122, p);
+            c.drawCircle(196, 150, 18, p);
+        } else {
+            c.drawColor(Color.rgb(18, 24, 34));
+            p.setStyle(android.graphics.Paint.Style.STROKE);
+            for (int r = 12; r <= 68; r += 12) {
+                p.setColor(r % 24 == 0 ? Color.rgb(90, 180, 255) : Color.rgb(70, 90, 120));
+                p.setStrokeWidth(r % 24 == 0 ? 2 : 1);
+                c.drawCircle(128, 86, r, p);
+            }
+            p.setColor(Color.rgb(120, 150, 190));
+            p.setStrokeWidth(1);
+            for (int i = 0; i < 12; i++) {
+                double a = i * Math.PI / 6;
+                c.drawLine(128, 86, (float) (128 + 74 * Math.cos(a)),
+                        (float) (86 + 74 * Math.sin(a)), p);
+            }
+            p.setStyle(android.graphics.Paint.Style.FILL);
+            p.setColor(Color.WHITE);
+            p.setTextSize(18);
+            c.drawText("SGSR1 / 4x", 10, 158, p);
+            p.setTextSize(12);
+            c.drawText("TEXT EDGE 12px", 10, 178, p);
+        }
+        return bmp;
+    }
+
+    private void loadSampleIntoRenderer() {
+        renderer.setPreview(testPattern(sampleIndex));
+    }
+
+    private void runBench() {
+        btnRun.setEnabled(false);
+        resultText.setText("跑分中…（预热 + 计时 + 读回，约几秒到几十秒，请勿切走）");
+        // 在 GL 线程跑（renderer 持有 EGL context），结果由 handler 回主线程
+        renderer.runBenchmark(testPattern(sampleIndex), new LabRenderer.BenchCallback() {
+            @Override public void onDone(final List<SgsrBenchmark.Result> results) {
+                ui.post(() -> {
+                    lastResults.clear();
+                    lastResults.addAll(results);
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("样本：").append(SAMPLES[sampleIndex]).append('\n');
+                    for (SgsrBenchmark.Result r : results) sb.append(r).append('\n');
+                    resultText.setText(sb.toString());
+                    showAB(results);
+                    btnExport.setEnabled(true);
+                    btnRun.setEnabled(true);
+                });
+            }
+        });
+    }
+
+    private void showAB(List<SgsrBenchmark.Result> results) {
+        abRow.removeAllViews();
+        for (SgsrBenchmark.Result r : results) {
+            if (r.preview == null) continue;
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setAdjustViewBounds(true);
+            Bitmap thumb = Bitmap.createScaledBitmap(r.preview, 240,
+                    r.preview.getHeight() * 240 / r.preview.getWidth(), true);
+            iv.setImageBitmap(thumb);
+            TextView label = new TextView(this);
+            label.setText(r.backend + " " + String.format("%.2fms", r.p50Us / 1000f));
+            label.setTextColor(Color.WHITE);
+            label.setGravity(Gravity.CENTER);
+            label.setTextSize(11);
+            col.addView(iv, new LinearLayout.LayoutParams(240, ViewGroup.LayoutParams.WRAP_CONTENT));
+            col.addView(label, new LinearLayout.LayoutParams(240, ViewGroup.LayoutParams.WRAP_CONTENT));
+            abRow.addView(col);
+        }
+    }
+
+    private void runNpuProbe() {
+        btnNpu.setEnabled(false);
+        npuText.setText("探测中…（最多 20 秒）");
+        new Thread(() -> {
+            final String log = NpuProbe.probe(this).toString();
+            ui.post(() -> {
+                lastNpuLog = log;
+                npuText.setText(log);
+                btnNpu.setEnabled(true);
+                btnExport.setEnabled(true);
+            });
+        }, "npu-probe").start();
+    }
+
+    /** 导出：先存 JSON，再存 A/B 对比拼图 PNG，都到系统「下载」（SAF）。 */
+    private void exportAll() {
+        pendingJson = buildResultJson();
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        intent.putExtra(Intent.EXTRA_TITLE, "m1-benchmark-" + stamp + ".json");
+        startActivityForResult(intent, REQ_EXPORT_JSON);
+    }
+
+    private String pendingJson;
+    private Bitmap cachedSheet;
+    private final String stamp = String.valueOf(System.currentTimeMillis());
+
+    private String buildResultJson() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\n");
+        sb.append("  \"app\": \"DualPane M1画质实验室\",\n");
+        String ver;
+        try {
+            ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable t) {
+            ver = "unknown";
+        }
+        sb.append("  \"version\": \"").append(esc(ver)).append("\",\n");
+        sb.append("  \"device\": \"").append(android.os.Build.MODEL).append(" / ").append(android.os.Build.VERSION.RELEASE).append("\",\n");
+        sb.append("  \"soc\": \"").append(android.os.Build.HARDWARE).append("\",\n");
+        sb.append("  \"sample\": \"").append(SAMPLES[sampleIndex]).append("\",\n");
+        sb.append("  \"benchmarks\": [\n");
+        for (int i = 0; i < lastResults.size(); i++) {
+            SgsrBenchmark.Result r = lastResults.get(i);
+            sb.append("    {\"backend\":\"").append(r.backend).append("\"");
+            if (r.error != null) {
+                sb.append(",\"error\":\"").append(esc(r.error)).append("\"}");
+            } else {
+                sb.append(String.format(",\"p50_ms\":%.4f,\"p95_ms\":%.4f,\"min_ms\":%.4f,\"max_ms\":%.4f,\"frames\":%d,\"out\":%dx%d}",
+                        r.p50Us / 1000f, r.p95Us / 1000f, r.minUs / 1000f, r.maxUs / 1000f,
+                        r.frames, r.outW, r.outH));
+            }
+            sb.append(i + 1 < lastResults.size() ? ",\n" : "\n");
+        }
+        sb.append("  ],\n");
+        sb.append("  \"npu_probe\": \"").append(esc(lastNpuLog.isEmpty() ? "未探测" : lastNpuLog)).append("\"\n");
+        sb.append("}\n");
+        return sb.toString();
+    }
+
+    private static String esc(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "");
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (req == REQ_EXPORT_JSON) {
+            try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+                os.write(pendingJson.getBytes(StandardCharsets.UTF_8));
+            } catch (Throwable t) {
+                Toast.makeText(this, "JSON 导出失败：" + t, Toast.LENGTH_LONG).show();
+                return;
+            }
+            // JSON 存好后，再让用户选位置存 A/B 对比拼图
+            cachedSheet = buildABSheet();
+            Bitmap sheet = cachedSheet;
+            if (sheet != null) {
+                Intent png = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                png.addCategory(Intent.CATEGORY_OPENABLE);
+                png.setType("image/png");
+                png.putExtra(Intent.EXTRA_TITLE, "m1-ab-" + stamp + ".png");
+                startActivityForResult(png, REQ_EXPORT_PNG);
+            } else {
+                Toast.makeText(this, "结果 JSON 已保存，请回传", Toast.LENGTH_LONG).show();
+            }
+        } else if (req == REQ_EXPORT_PNG) {
+            try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+                Bitmap toSave = cachedSheet != null ? cachedSheet : buildABSheet();
+                if (toSave != null) toSave.compress(Bitmap.CompressFormat.PNG, 100, os);
+                cachedSheet = null;
+                Toast.makeText(this, "JSON + 对比图已保存到「下载」，请回传", Toast.LENGTH_LONG).show();
+            } catch (Throwable t) {
+                Toast.makeText(this, "PNG 导出失败：" + t, Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    /** 把各后端输出图纵向拼成一张对比大图，并标注后端名与 P50。 */
+    private Bitmap buildABSheet() {
+        List<Bitmap> imgs = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (SgsrBenchmark.Result r : lastResults) {
+            if (r.preview == null) continue;
+            imgs.add(r.preview);
+            labels.add(r.backend + "  P50=" + String.format("%.3f", r.p50Us / 1000f) + "ms");
+        }
+        if (imgs.isEmpty()) return null;
+        // 统一宽度 480
+        int w = 480, labelH = 34;
+        int totalH = 0;
+        for (Bitmap b : imgs) totalH += labelH + b.getHeight() * w / b.getWidth();
+        Bitmap sheet = Bitmap.createBitmap(w, totalH, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(sheet);
+        c.drawColor(Color.rgb(20, 20, 24));
+        android.graphics.Paint paint = new android.graphics.Paint();
+        paint.setColor(Color.WHITE);
+        paint.setTextSize(22);
+        int y = 0;
+        for (int i = 0; i < imgs.size(); i++) {
+            c.drawText(labels.get(i), 8, y + 26, paint);
+            y += labelH;
+            Bitmap scaled = Bitmap.createScaledBitmap(imgs.get(i), w, imgs.get(i).getHeight() * w / imgs.get(i).getWidth(), true);
+            c.drawBitmap(scaled, 0, y, null);
+            y += scaled.getHeight();
+            scaled.recycle();
+        }
+        return sheet;
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (glView != null) glView.onPause();
+        super.onDestroy();
+    }
+
+    /** GLSurfaceView renderer：持有 EGL context，跑 benchmark；平时显示样本原图。 */
+    private final class LabRenderer implements GLSurfaceView.Renderer {
+        interface BenchCallback { void onDone(List<SgsrBenchmark.Result> results); }
+
+        private Bitmap preview;
+        private int tex = -1, prog = -1, vao = -1, vbo = -1;
+        private BenchCallback pendingCb;
+        private Bitmap pendingSample;
+
+        void setPreview(Bitmap b) { this.preview = b; glView.requestRender(); }
+
+        void runBenchmark(Bitmap sample, BenchCallback cb) {
+            this.pendingSample = sample;
+            this.pendingCb = cb;
+            glView.requestRender();
+        }
+
+        @Override public void onSurfaceCreated(GL10 gl, EGLConfig cfg) {
+            GLES30.glClearColor(0, 0, 0, 1);
+            int[] t = new int[1]; GLES30.glGenTextures(1, t, 0); tex = t[0];
+            prog = buildPreviewProgram();
+        }
+
+        private int buildPreviewProgram() {
+            // Bitmap 行序自上而下，GL 纹理 v=0 在底部：翻转 Y 才能正立显示。
+            String vs = "#version 300 es\nlayout(location=0) in vec2 aPos;layout(location=0) out vec2 vUv;" +
+                    "void main(){vUv=vec2(aPos.x*0.5+0.5, 0.5-aPos.y*0.5);gl_Position=vec4(aPos,0,1);}";
+            String fs = "#version 300 es\nprecision mediump float;uniform sampler2D s;layout(location=0) in vec2 vUv;" +
+                    "layout(location=0) out vec4 o;void main(){o=texture(s,vUv);}";
+            int v = GLES30.glCreateShader(GLES30.GL_VERTEX_SHADER);
+            GLES30.glShaderSource(v, vs); GLES30.glCompileShader(v);
+            int f = GLES30.glCreateShader(GLES30.GL_FRAGMENT_SHADER);
+            GLES30.glShaderSource(f, fs); GLES30.glCompileShader(f);
+            int p = GLES30.glCreateProgram(); GLES30.glAttachShader(p, v); GLES30.glAttachShader(p, f);
+            GLES30.glLinkProgram(p); GLES30.glDeleteShader(v); GLES30.glDeleteShader(f);
+            return p;
+        }
+
+        @Override public void onSurfaceChanged(GL10 gl, int w, int h) { GLES30.glViewport(0, 0, w, h); }
+
+        @Override public void onDrawFrame(GL10 gl) {
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
+            if (pendingCb != null) {
+                BenchCallback cb = pendingCb;
+                pendingCb = null;
+                List<SgsrBenchmark.Result> results;
+                try {
+                    String sgsrSrc = readAssetText("srlab/sgsr1.frag");
+                    Bitmap sample = pendingSample != null ? pendingSample : testPattern(sampleIndex);
+                    results = SgsrBenchmark.run(sgsrSrc, sample, 4, 30, 200);
+                    for (SgsrBenchmark.Result r : results) if (r.preview != null) lastSgsrPreview = r.preview;
+                } catch (Throwable t) {
+                    results = new ArrayList<>();
+                    SgsrBenchmark.Result er = new SgsrBenchmark.Result();
+                    er.backend = "ALL"; er.error = String.valueOf(t);
+                    results.add(er);
+                }
+                cb.onDone(results);
+                return;
+            }
+            if (preview == null) return;
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1);
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA,
+                    preview.getWidth(), preview.getHeight(), 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE,
+                    bmpBuf(preview));
+            GLES30.glUseProgram(prog);
+            int loc = GLES30.glGetUniformLocation(prog, "s");
+            if (loc >= 0) GLES30.glUniform1i(loc, 0);
+            if (vao < 0) {
+                int[] va = new int[1]; GLES30.glGenVertexArrays(1, va, 0); vao = va[0];
+                int[] vb = new int[1]; GLES30.glGenBuffers(1, vb, 0); vbo = vb[0];
+                float[] quad = {-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1};
+                java.nio.FloatBuffer fb = java.nio.ByteBuffer.allocateDirect(quad.length*4)
+                        .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+                fb.put(quad).position(0);
+                GLES30.glBindVertexArray(vao);
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo);
+                GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, quad.length*4, fb, GLES30.GL_STATIC_DRAW);
+                GLES30.glEnableVertexAttribArray(0);
+                GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0);
+            }
+            GLES30.glBindVertexArray(vao);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6);
+        }
+
+        private java.nio.ByteBuffer bmpBuf(Bitmap b) {
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocateDirect(b.getWidth()*b.getHeight()*4)
+                    .order(java.nio.ByteOrder.nativeOrder());
+            b.copyPixelsToBuffer(buf); buf.position(0); return buf;
+        }
+    }
+
+    private String readAssetText(String name) throws Exception {
+        try (InputStream in = getAssets().open(name)) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] b = new byte[4096]; int n;
+            while ((n = in.read(b)) > 0) bos.write(b, 0, n);
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+}

@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>DualPane 副屏</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; overflow: hidden; height: 100%; }
+  /* 竖屏被锁定时也能横屏玩：把整个 body 转 90°。
+     body 上有 transform，里面的 position:fixed 会以 body 为包含块，
+     所以下面这些 fixed 元素会跟着一起转、按横屏尺寸布局。 */
+  @media (orientation: portrait) {
+    body {
+      position: fixed; top: 50%; left: 50%;
+      width: 100vh; height: 100vw;
+      transform: translate(-50%, -50%) rotate(90deg);
+      transform-origin: center center;
+    }
+  }
+  #wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  #wrap.dual { flex-direction: column; gap: 4px; }
+  #wrap.dual img { max-height: 49%; }
+  /* 横屏：两屏左右并排，高度铺满（手机横拿） */
+  #wrap.dual.land { flex-direction: row; gap: 6px; }
+  #wrap.dual.land img { max-height: 100%; max-width: 49%; }
+  /* 一块屏铺满：等比缩放居中，左右留黑边给虚拟按键 */
+  #screen, #bottomImg {
+    width: 100%; height: 100%; max-width: 100%; max-height: 100%;
+    object-fit: contain;
+    /* 像素画放大用最近邻：DS/3DS 都是低分辨率，双线性会把边缘糊成一团 */
+    image-rendering: pixelated;
+    -ms-interpolation-mode: nearest-neighbor;
+    touch-action: none;
+  }
+  /* 自由摆放：主机把每屏的 x/y/w/h 报过来，这里直接按百分比落位（0.1.63 上游模型） */
+  #wrap.free { display: block; }
+  #wrap.free img {
+    position: absolute; margin: 0; object-fit: fill;
+    max-width: none; max-height: none; width: auto; height: auto;
+  }
+  #hud {
+    position: fixed; left: 8px; bottom: 8px; color: #7CFF9B;
+    font: 12px/1.5 monospace; opacity: .75; pointer-events: none;
+  }
+  #bar {
+    position: fixed; right: 8px; top: 8px; z-index: 10; display: flex; gap: 6px;
+  }
+  #bar button {
+    padding: 6px 12px; border-radius: 8px; border: 1px solid #444;
+    background: rgba(20,20,20,.8); color: #7CFF9B; font: 13px monospace;
+  }
+  #bar button.on { border-color: #7CFF9B; }
+  /* 虚拟按键：默认展开，落在画面左右的黑边上，不挡游戏 */
+  #pad { position: absolute; inset: 0; z-index: 8; display: block; pointer-events: none; --k: 72px; }
+  #pad .row { position: absolute; display: flex; gap: 10px; pointer-events: auto; }
+  #pad .col { position: absolute; pointer-events: auto; display: grid; gap: calc(var(--k) * 0.16); }
+  #pad button {
+    width: var(--k); height: var(--k); border-radius: 50%;
+    border: 1px solid rgba(255,255,255,.35);
+    background: rgba(30,34,40,.62); color: #F2FFF7;
+    font: calc(var(--k) * 0.36) system-ui, sans-serif; touch-action: none;
+    box-shadow: 0 2px 10px rgba(0,0,0,.45);
+  }
+  #pad button.pressed { background: rgba(124,255,155,.42); border-color: #7CFF9B; color: #041; }
+  #pad .pill { width: calc(var(--k) * 1.35); height: calc(var(--k) * 0.62); border-radius: calc(var(--k) * 0.31); font-size: calc(var(--k) * 0.26); }
+  /* 十字键：贴左黑边竖直居中；ABXY：贴右黑边 */
+  #pad #dpad { left: 1.5vmin; top: 50%; transform: translateY(-50%);
+    grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
+  #pad #abxy { right: 1.5vmin; top: 50%; transform: translateY(-50%);
+    grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
+  #pad #mid { left: 50%; transform: translateX(-50%); bottom: 1.2vmin; display: flex; gap: 12px; }
+  #pad #shoulders { top: 1vmin; left: 0; right: 0; justify-content: space-between; padding: 0 1.2vmin; }
+  /* 摇杆：底座 + 摇杆头，坐标归一化后按 25Hz 上报 */
+  #stick {
+    position: absolute; left: 168px; bottom: 18px; width: 116px; height: 116px;
+    border-radius: 50%; border: 1px solid #445; background: rgba(20,20,26,.7);
+    pointer-events: auto; touch-action: none;
+  }
+  #knob {
+    position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px;
+    border-radius: 50%; border: 1px solid #7CFF9B; background: rgba(124,255,155,.28);
+  }
+  #tune {
+    position: fixed; right: 8px; top: 52px; z-index: 11; display: none;
+    padding: 10px 12px; border-radius: 10px; border: 1px solid #445;
+    background: rgba(12,14,16,.92); color: #7CFF9B; font: 12px monospace; width: 210px;
+  }
+  #tune label { display: block; margin: 6px 0 2px; }
+  #tune input[type=range] { width: 100%; }
+  #tune .val { color: #FFD24C; }
+  #tune .mini {
+    padding: 5px 10px; border-radius: 8px; border: 1px solid #445;
+    background: rgba(28,32,36,.9); color: #7CFF9B; font: 12px monospace;
+  }
+  #dot {
+    position: fixed; width: 14px; height: 14px; margin: -7px 0 0 -7px;
+    border-radius: 50%; border: 2px solid #FFD24C; pointer-events: none; display: none;
+  }
+  /* 画面调整面板（三级）：主机端调完，这里每秒轮询一次自动跟着变 */
+  #adj {
+    position: fixed; left: 8px; top: 8px; z-index: 12; display: none;
+    width: 230px; padding: 10px; border-radius: 10px; border: 1px solid #445;
+    background: rgba(12,14,16,.94); color: #7CFF9B; font: 12px monospace;
+  }
+  #adj .hd { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  #adj .hd b { color: #7CFF9B; font-size: 13px; }
+  #adj .r { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0; }
+  #adj button {
+    padding: 5px 9px; border-radius: 8px; border: 1px solid #445;
+    background: rgba(28,32,36,.9); color: #CFE; font: 12px monospace;
+  }
+  #adj button.on { border-color: #7CFF9B; color: #7CFF9B; }
+  #adj .tip { color: #89A; line-height: 1.5; margin-top: 4px; font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="wrap"><img id="screen" src="" alt="stream"><img id="bottomImg" src="" alt="" style="display:none"></div>
+<div id="bar">
+  <button id="btnTop">单上屏</button>
+  <button id="btnBottom">单下屏</button>
+  <button id="btnBoth">竖屏</button>
+  <button id="btnLand">横屏</button>
+  <button id="padBtn">按钮</button>
+  <button id="adjBtn">调整</button>
+  <button id="btnRtc">WebRTC</button>
+  <button id="btnWs">低延迟</button>
+  <button id="tuneBtn">参数</button>
+  <button id="fs">全屏</button>
+</div>
+<div id="tune">
+  <label>死区 <span class="val" id="dzVal">0.10</span></label>
+  <input type="range" id="dz" min="0" max="0.4" step="0.01" value="0.10">
+  <label>平滑 <span class="val" id="smVal">0.35</span></label>
+  <input type="range" id="sm" min="0" max="0.95" step="0.05" value="0.35">
+  <label>帧率 <span class="val" id="fpsVal">30</span></label>
+  <input type="range" id="fps" min="10" max="60" step="5" value="30">
+  <label>画质 <span class="val" id="qVal">70</span></label>
+  <input type="range" id="q" min="30" max="95" step="5" value="70">
+  <label>存档</label>
+  <div style="display:flex;gap:8px;align-items:center">
+    <button class="mini" id="expSave">导出</button>
+    <label class="mini">导入<input type="file" id="impSave" accept=".zip" hidden></label>
+  </div>
+  <div class="val" id="saveMsg"></div>
+  <div id="stat" style="margin-top:8px;line-height:1.6;color:#9CF">状态加载中…</div>
+</div>
+<div id="pad">
+  <div class="row" id="shoulders">
+    <div class="row" style="position:static">
+      <button class="pill" data-bit="9">L</button>
+      <button class="pill" data-bit="14" data-only="3ds">ZL</button>
+    </div>
+    <div class="row" style="position:static">
+      <button class="pill" data-bit="15" data-only="3ds">ZR</button>
+      <button class="pill" data-bit="8">R</button>
+    </div>
+  </div>
+  <div id="stick" data-only="3ds"><div id="knob"></div></div>
+  <div class="col" id="dpad">
+    <button data-bit="6" style="grid-area:1/2">▲</button>
+    <button data-bit="5" style="grid-area:2/1">◀</button>
+    <button data-bit="7" style="grid-area:3/2">▼</button>
+    <button data-bit="4" style="grid-area:2/3">▶</button>
+  </div>
+  <div class="col" id="abxy">
+    <button data-bit="10" style="grid-area:1/2">X</button>
+    <button data-bit="11" style="grid-area:2/1">Y</button>
+    <button data-bit="1" style="grid-area:3/2">B</button>
+    <button data-bit="0" style="grid-area:2/3">A</button>
+  </div>
+  <div class="row" id="mid">
+    <button class="pill" data-bit="2">Select</button>
+    <button class="pill" data-bit="3">Start</button>
+  </div>
+</div>
+<div id="dot"></div>
+<div id="adj">
+  <div class="hd"><b id="adjTitle">布局调整</b><button id="adjClose">关闭</button></div>
+  <div id="adjBody"></div>
+</div>
+<div id="hud">DualPane · 连接中…</div>
+<script>
+  // 每台副屏一个稳定 id，主机据此做按键并集，避免互相覆盖
+  const CID = (() => {
+    let v = localStorage.getItem('dp.cid');
+    if (!v) { v = Math.random().toString(36).slice(2, 10); localStorage.setItem('dp.cid', v); }
+    return v;
+  })();
+  const img = document.getElementById('screen');
+  const dot = document.getElementById('dot');
+  const hud = document.getElementById('hud');
+  const btnTop = document.getElementById('btnTop');
+  const btnBottom = document.getElementById('btnBottom');
+  const btnBoth = document.getElementById('btnBoth');
+  const btnLand = document.getElementById('btnLand');
+  const bottomImg = document.getElementById('bottomImg');
+  const wrap = document.getElementById('wrap');
+
+  // 屏幕源由主机报（/api/screens），不再写死 nds.top / nds.bottom
+  let TOP_SID = 'nds.top', BOT_SID = 'nds.bottom', TOUCH_SID = 'nds.bottom';
+  let is3ds = false;
+
+  async function loadScreens() {
+    try {
+      const res = await fetch('/api/screens');
+      const data = await res.json();
+      const list = (data && data.screens) || [];
+      if (!list.length) return;
+      TOP_SID = list[0].sid;
+      BOT_SID = (list[1] || list[0]).sid;
+      const touch = list.find(s => s.touch);
+      TOUCH_SID = touch ? touch.sid : '';
+      is3ds = /^3ds\./.test(TOP_SID);
+      document.querySelectorAll('[data-only="3ds"]').forEach(el => {
+        el.style.display = is3ds ? '' : 'none';
+      });
+    } catch (_) {}
+  }
+
+  const params = new URLSearchParams(location.search);
+  let mode = params.get('sid') === 'both' ? 'both'
+           : (params.get('mode') || localStorage.getItem('dp.mode') || 'top');
+  let taps = 0;
+
+  function streamUrl(sid) {
+    return '/stream?sid=' + encodeURIComponent(sid) + '&t=' + Date.now();
+  }
+
+  function setModeLocal(next) {
+    if (next === 'bottom' && !TOUCH_SID) next = 'top';
+    mode = next;
+    localStorage.setItem('dp.mode', mode);
+    btnTop.classList.toggle('on', mode === 'top');
+    btnBottom.classList.toggle('on', mode === 'bottom');
+    btnBoth.classList.toggle('on', mode === 'both');
+    btnLand.classList.toggle('on', mode === 'land');
+
+    if (mode === 'both' || mode === 'land') {
+      wrap.classList.add('dual');
+      wrap.classList.toggle('land', mode === 'land');
+      img.src = streamUrl(TOP_SID);
+      bottomImg.style.display = 'block';
+      bottomImg.src = streamUrl(BOT_SID);
+      hud.textContent = 'DualPane · ' + (mode === 'land' ? '横屏（左右并排）' : '双屏同投')
+          + (is3ds ? '（下屏可触摸）' : '');
+    } else {
+      wrap.classList.remove('dual', 'land');
+      bottomImg.style.display = 'none';
+      bottomImg.src = '';
+      img.src = streamUrl(mode === 'bottom' ? BOT_SID : TOP_SID);
+      hud.textContent = 'DualPane · ' + (mode === 'bottom' ? '单下屏（可触摸）' : '单上屏');
+    }
+    applyAdj();
+  }
+
+  // 副屏本地按钮：写 RemoteProfile，主机端预览同步跟随。
+  function setMode(next) {
+    setModeLocal(next);
+    const sid = next === 'bottom' ? 'bottom' : (next === 'both' || next === 'land' ? 'both' : 'top');
+    const extra = next === 'land' ? '&layout=0' : (next === 'both' ? '&layout=0' : '');
+    postRemote('sid=' + sid + extra + '&src=remote');
+  }
+
+  btnTop.addEventListener('click', e => { e.stopPropagation(); setMode('top'); });
+  btnBottom.addEventListener('click', e => { e.stopPropagation(); setMode('bottom'); });
+  btnBoth.addEventListener('click', e => { e.stopPropagation(); setMode('both'); });
+  btnLand.addEventListener('click', e => { e.stopPropagation(); setMode('land'); });
+
+  document.getElementById('btnRtc').addEventListener('click', e => {
+    e.stopPropagation();
+    location.href = '/rtc-page?sid=' + encodeURIComponent(mode === 'top' ? TOP_SID : BOT_SID);
+  });
+
+  document.getElementById('btnWs').addEventListener('click', e => {
+    e.stopPropagation();
+    location.href = '/ws-page?sid=' + encodeURIComponent(mode === 'top' ? TOP_SID : BOT_SID);
+  });
+
+  document.getElementById('fs').addEventListener('click', async (e) => {
+    e.stopPropagation();
+    try {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+      else await document.exitFullscreen();
+    } catch (_) {}
+    e.currentTarget.style.display = 'none';
+    setTimeout(() => { if (!document.fullscreenElement) e.currentTarget.style.display = 'block'; }, 300);
+  });
+
+  // ---- 虚拟按键：0-11 与 PadState 一致，14/15 = ZL/ZR（仅 3DS）----
+  const pad = document.getElementById('pad');
+  const padBtn = document.getElementById('padBtn');
+  let keyMask = 0;
+  let keysSent = 0;
+
+  // 按键尺寸跟着「短边」走：横屏时短边就是画面高度，竖屏被旋转后同理。
+  // 这样 1080p 平板、手机、电视上都不会出现按键过大盖住画面或小到点不到。
+  function fitPad() {
+    const shortSide = Math.min(window.innerWidth, window.innerHeight);
+    pad.style.setProperty('--k', Math.round(shortSide * 0.085) + 'px');
+  }
+  window.addEventListener('resize', fitPad);
+  window.addEventListener('orientationchange', () => setTimeout(fitPad, 150));
+  fitPad();
+
+  // 尝试锁横屏（只有在全屏后浏览器才允许；失败就靠上面的 body 旋转兜底）
+  async function lockLandscape() {
+    try {
+      await document.documentElement.requestFullscreen();
+      if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape');
+    } catch (_) {}
+  }
+  window.addEventListener('pointerdown', () => { if (!document.fullscreenElement) lockLandscape(); }, { once: true });
+
+  padBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const show = pad.style.display !== 'block';
+    pad.style.display = show ? 'block' : 'none';
+    if (show) {
+      try { if (!document.fullscreenElement) await document.documentElement.requestFullscreen(); } catch (_) {}
+    }
+  });
+  // 默认展开：画面两侧的黑边正好空着，按键摆那儿不挡游戏
+  pad.style.display = 'block';
+  padBtn.classList.add('on');
+
+  function pushKeys(force) {
+    const now = Date.now();
+    if (!force && now - keysSent < 40) return;
+    keysSent = now;
+    fetch('/api/key', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'mask=' + keyMask + '&cid=' + CID
+    }).catch(() => {});
+  }
+
+  pad.querySelectorAll('button[data-bit]').forEach(btn => {
+    const bit = 1 << parseInt(btn.dataset.bit, 10);
+    const down = ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      btn.classList.add('pressed');
+      keyMask |= bit;
+      pushKeys(true);
+    };
+    const up = ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      btn.classList.remove('pressed');
+      keyMask &= ~bit;
+      pushKeys(true);
+    };
+    btn.addEventListener('pointerdown', down);
+    btn.addEventListener('pointerup', up);
+    btn.addEventListener('pointercancel', up);
+    btn.addEventListener('pointerleave', up);
+  });
+
+  // ---- 摇杆：底座内拖动，归一化 -1..1，y 轴向上为正 ----
+  // 死区与平滑放在主机端（/api/settings 可调），网页只发原始偏移
+  const stick = document.getElementById('stick');
+  const knob = document.getElementById('knob');
+  let stickX = 0, stickY = 0, stickAt = 0, stickTimer = 0;
+
+  function sendStick(force) {
+    const now = Date.now();
+    if (!force && now - stickAt < 40) return;
+    stickAt = now;
+    fetch('/api/stick', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `cx=${stickX.toFixed(3)}&cy=${stickY.toFixed(3)}&cid=${CID}`
+    }).catch(() => {});
+  }
+
+  function stickMove(ev) {
+    const rect = stick.getBoundingClientRect();
+    const r = rect.width / 2;
+    let dx = (ev.clientX - rect.left - r) / r;
+    let dy = (ev.clientY - rect.top - r) / r;
+    const len = Math.hypot(dx, dy);
+    if (len > 1) { dx /= len; dy /= len; }
+    knob.style.transform = `translate(${dx * r * 0.55}px, ${dy * r * 0.55}px)`;
+    stickX = dx;
+    stickY = -dy;   // 屏幕 y 向下为正，3DS 摇杆 y 向上为正
+    sendStick(false);
+  }
+
+  function stickEnd() {
+    stickX = 0; stickY = 0;
+    knob.style.transform = 'translate(0,0)';
+    sendStick(true);
+    if (stickTimer) { clearInterval(stickTimer); stickTimer = 0; }
+  }
+
+  stick.addEventListener('pointerdown', ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    stick.setPointerCapture(ev.pointerId);
+    stickMove(ev);
+    if (!stickTimer) stickTimer = setInterval(() => sendStick(false), 40);
+  });
+  stick.addEventListener('pointermove', ev => { if (ev.buttons) stickMove(ev); });
+  stick.addEventListener('pointerup', ev => { ev.stopPropagation(); stickEnd(); });
+  stick.addEventListener('pointercancel', ev => { stickEnd(); });
+
+  // ---- 参数面板：手感 + 推流参数 + 内核状态，改完即存（主机落盘）----
+  const tune = document.getElementById('tune');
+  const dz = document.getElementById('dz');
+  const sm = document.getElementById('sm');
+  const fpsEl = document.getElementById('fps');
+  const qEl = document.getElementById('q');
+  const dzVal = document.getElementById('dzVal');
+  const smVal = document.getElementById('smVal');
+  const fpsVal = document.getElementById('fpsVal');
+  const qVal = document.getElementById('qVal');
+  const stat = document.getElementById('stat');
+  let tuneTimer = 0;
+  let perfTimer = 0;
+
+  function pushTune() {
+    dzVal.textContent = (+dz.value).toFixed(2);
+    smVal.textContent = (+sm.value).toFixed(2);
+    clearTimeout(tuneTimer);
+    tuneTimer = setTimeout(() => {
+      fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `dz=${dz.value}&sm=${sm.value}`
+      }).catch(() => {});
+    }, 250);
+  }
+
+  function pushPerf() {
+    fpsVal.textContent = fpsEl.value;
+    qVal.textContent = qEl.value;
+    clearTimeout(perfTimer);
+    perfTimer = setTimeout(() => {
+      fetch('/api/perf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `fps=${fpsEl.value}&q=${qEl.value}`
+      }).catch(() => {});
+    }, 250);
+  }
+
+  dz.addEventListener('input', pushTune);
+  sm.addEventListener('input', pushTune);
+  fpsEl.addEventListener('input', pushPerf);
+  qEl.addEventListener('input', pushPerf);
+
+  document.getElementById('tuneBtn').addEventListener('click', e => {
+    e.stopPropagation();
+    tune.style.display = tune.style.display === 'block' ? 'none' : 'block';
+  });
+
+  async function loadTune() {
+    try {
+      const res = await fetch('/api/settings');
+      const s = await res.json();
+      if (typeof s.dz === 'number') { dz.value = s.dz; dzVal.textContent = (+dz.value).toFixed(2); }
+      if (typeof s.sm === 'number') { sm.value = s.sm; smVal.textContent = (+sm.value).toFixed(2); }
+    } catch (_) {}
+    loadPerf();
+  }
+
+  async function loadPerf() {
+    try {
+      const res = await fetch('/api/perf');
+      const p = await res.json();
+      if (typeof p.fps === 'number') { fpsEl.value = p.fps; fpsVal.textContent = p.fps; }
+      if (typeof p.q === 'number') { qEl.value = p.q; qVal.textContent = p.q; }
+    } catch (_) {}
+  }
+
+  // ---- 存档导出 / 导入：整棵 saves/ 打 zip，导入后要重新载入 ROM 才生效 ----
+  const saveMsg = document.getElementById('saveMsg');
+  document.getElementById('expSave').addEventListener('click', e => {
+    e.stopPropagation();
+    saveMsg.textContent = '打包中…';
+    // 直接交给浏览器下载，不要走 fetch（大文件没必要先进内存再转一遍）
+    location.href = '/api/save/export';
+    setTimeout(() => { saveMsg.textContent = '已开始下载'; }, 500);
+  });
+
+  document.getElementById('impSave').addEventListener('change', async e => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    saveMsg.textContent = '导入中…';
+    try {
+      const res = await fetch('/api/save/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: file
+      });
+      const r = await res.json();
+      saveMsg.textContent = r.ok ? `已导入 ${r.files} 个文件，重新载入 ROM 后生效` : ('导入失败：' + (r.err || '未知'));
+    } catch (err) {
+      saveMsg.textContent = '导入失败：网络或主机拒绝';
+    }
+    e.target.value = '';
+  });
+
+  // 状态面板：内核 / ROM / 帧数 / 副屏数 / 音频采样率，1 秒一次
+  setInterval(async () => {
+    if (tune.style.display !== 'block') return;
+    try {
+      const res = await fetch('/api/state');
+      const s = await res.json();
+      const kernel = s.kernel || '测试图案';
+      const rom = s.rom || '未载入';
+      const audio = s.audio ? (s.audio + ' Hz') : '静音';
+      stat.innerHTML = `内核：${kernel}<br>ROM：${rom}<br>帧：${s.frames}　副屏：${s.clients}<br>推流：${s.fps}fps · q${s.q}<br>音频：${audio}`;
+    } catch (_) {
+      stat.textContent = '状态不可用';
+    }
+  }, 1000);
+
+  function bindPanel(el, sid) {
+    let last = 0;
+    function post(action, ev) {
+      // 上屏没有触摸：只有「下屏」或「双屏」模式下画面的下半部分才回传
+      const target = sid || (mode === 'bottom' ? TOUCH_SID : null);
+      if (!target) return;
+      const rect = el.getBoundingClientRect();
+      const x = (ev.clientX - rect.left) / rect.width;
+      const y = (ev.clientY - rect.top) / rect.height;
+      if (x < 0 || x > 1 || y < 0 || y > 1) return;
+      if (action !== 'up') {
+        dot.style.display = 'block';
+        dot.style.left = ev.clientX + 'px';
+        dot.style.top = ev.clientY + 'px';
+      } else {
+        dot.style.display = 'none';
+      }
+      fetch('/api/touch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `sid=${encodeURIComponent(target)}&x=${x.toFixed(4)}&y=${y.toFixed(4)}&action=${action}&t=${Date.now()}`
+      }).catch(() => {});
+    }
+    el.addEventListener('pointerdown', ev => {
+      ev.preventDefault();
+      el.setPointerCapture(ev.pointerId);
+      taps++;
+      post('down', ev);
+      hud.textContent = `DualPane · 已回传 ${taps} 次`;
+    });
+    el.addEventListener('pointermove', ev => {
+      if (!ev.buttons) return;
+      const now = Date.now();
+      if (now - last < 50) return;
+      last = now;
+      post('move', ev);
+    });
+    el.addEventListener('pointerup', ev => post('up', ev));
+    el.addEventListener('pointercancel', ev => post('up', ev));
+    el.addEventListener('error', () => {
+      hud.textContent = '串流中断，正在重连…';
+      setTimeout(() => setMode(mode), 800);
+    });
+  }
+
+  // 断线重连：MJPEG 断开后浏览器不会自动重连
+  setInterval(() => {
+    if (img.complete && img.naturalWidth === 0) img.src = streamUrl(mode === 'bottom' ? BOT_SID : TOP_SID);
+    if (bottomImg.style.display !== 'none' && bottomImg.complete && bottomImg.naturalWidth === 0) bottomImg.src = streamUrl(BOT_SID);
+  }, 3000);
+
+  // ---- 画面调整（0.1.63，上游 custom_ 模型）：主机改完，这里轮询 GET 自动跟随 ----
+  const adjBox = document.getElementById('adj');
+  const adjBody = document.getElementById('adjBody');
+  const adjTitle = document.getElementById('adjTitle');
+  const ASPECT_NAMES = ['Default', '16:9', '4:3', '21:9', '16:10', 'Stretch'];
+  let adj = null;
+  let adjLevel = 1;
+  let adjSid = 'top';
+
+  // 按 x/y/w/h 绝对落位：canvas(cw×ch) → 视口像素；旋转时把未转的图按转置尺寸摆放
+  function placeBox(el, a, cw, ch, show) {
+    if (!el) return;
+    if (!show) { el.style.display = 'none'; return; }
+    const W = wrap.clientWidth || window.innerWidth;
+    const H = wrap.clientHeight || window.innerHeight;
+    const sx = W / cw, sy = H / ch;
+    const rot = ((a.rot || 0) % 360 + 360) % 360;
+    const bw = a.w * sx, bh = a.h * sy;
+    const cx = a.x * sx + bw / 2, cy = a.y * sy + bh / 2;
+    el.style.display = 'block';
+    el.style.left = cx + 'px';
+    el.style.top = cy + 'px';
+    if (rot === 90 || rot === 270) {
+      el.style.width = bh + 'px';
+      el.style.height = bw + 'px';
+    } else {
+      el.style.width = bw + 'px';
+      el.style.height = bh + 'px';
+    }
+    el.style.transformOrigin = 'center center';
+    el.style.transform = 'translate(-50%,-50%) rotate(' + rot + 'deg)'
+      + (a.flip ? ' scaleX(-1)' : '');
+  }
+
+  function applyAdj() {
+    if (!adj || !adj.cw) return;
+    wrap.classList.add('free');
+    const want = adj.sid === 'bottom' ? 'bottom' : (adj.sid === 'both' ? 'both' : 'top');
+    if (mode !== 'land' && want !== mode) { setModeLocal(want); return; }
+    const showTop = !adj.top || adj.top.show !== 0;
+    const showBot = !adj.bot || adj.bot.show !== 0;
+    if (mode === 'top' || mode === 'bottom') {
+      placeBox(img, mode === 'top' ? adj.top : adj.bot, adj.cw, adj.ch, true);
+      if (bottomImg) bottomImg.style.display = 'none';
+    } else {
+      placeBox(img, adj.top, adj.cw, adj.ch, showTop);
+      placeBox(bottomImg, adj.bot, adj.cw, adj.ch, showBot);
+    }
+    if (hud && adj.host_took) {
+      hud.textContent = 'DualPane · 主机已接管布局';
+    }
+  }
+
+  async function pollAdj() {
+    try {
+      const res = await fetch('/api/remote');
+      adj = await res.json();
+      applyAdj();
+      if (adjBox.style.display === 'block') renderAdj();
+    } catch (_) {}
+  }
+  setInterval(pollAdj, 900);
+  window.addEventListener('resize', applyAdj);
+
+  function postRemote(body) {
+    fetch('/api/remote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body
+    }).then(r => r.json()).then(j => { adj = j; applyAdj(); renderAdj(); }).catch(() => {});
+  }
+  // 兼容旧调用名
+  const postAdj = postRemote;
+
+  function abtn(text, on, fn) {
+    const b = document.createElement('button');
+    b.textContent = text;
+    if (on) b.classList.add('on');
+    b.addEventListener('click', e => { e.stopPropagation(); fn(); });
+    return b;
+  }
+
+  function renderAdj() {
+    adjBody.innerHTML = '';
+    if (!adj) { adjBody.textContent = '等待主机…'; return; }
+    const row = (...els) => {
+      const d = document.createElement('div');
+      d.className = 'r';
+      els.forEach(e => d.appendChild(e));
+      adjBody.appendChild(d);
+    };
+    const tip = (t) => {
+      const d = document.createElement('div');
+      d.className = 'tip';
+      d.textContent = t;
+      adjBody.appendChild(d);
+      return d;
+    };
+    if (adjLevel === 1) {
+      adjTitle.textContent = '副屏布局（本机）';
+      row(abtn('投上屏', adj.sid === 'top', () => setMode('top')),
+          abtn('投下屏', adj.sid === 'bottom', () => setMode('bottom')));
+      row(abtn('双屏同投', adj.sid === 'both', () => setMode('both')));
+      row(abtn('A 并排', adj.layout === 0, () => { setMode('both'); postRemote('layout=0&src=remote'); }),
+          abtn('B 一大一小', adj.layout === 1, () => { setMode('both'); postRemote('layout=1&src=remote'); }));
+      row(abtn('单上屏', adj.layout === 2, () => postRemote('sid=top&layout=2&src=remote')),
+          abtn('单下屏', adj.layout === 3, () => postRemote('sid=bottom&layout=3&src=remote')));
+      row(abtn('主屏：上/下', !!adj.main_bottom,
+              () => postRemote('main_bottom=' + (adj.main_bottom ? 0 : 1) + '&src=remote')),
+          abtn('镜像 ' + (adj.mirror ? '开' : '关'), !!adj.mirror,
+              () => postRemote('mirror=' + (adj.mirror ? 0 : 1) + '&src=remote')));
+      row(abtn('副屏按键 ' + (adj.keys ? '显示' : '隐藏'), !!adj.keys,
+              () => postRemote('keys=' + (adj.keys ? 0 : 1) + '&src=remote')));
+      tip('本机硬件 ' + adj.dev_w + '×' + adj.dev_h + ' · 版本 rev ' + adj.rev
+        + ' · 来源 ' + (adj.src === 'host' ? '主机' : '本机')
+        + (adj.host_took ? ' · 主机已接管布局' : ''));
+      return;
+    }
+    const a = adj[adjSid] || {x: 0, y: 0, w: 640, h: 480, rot: 0, flip: 0};
+    adjTitle.textContent = (adjSid === 'top' ? '上屏' : '下屏')
+      + ' · ' + a.w + '×' + a.h + ' @' + a.x + ',' + a.y;
+    const step = (label, key, delta, unit) => row(
+        abtn(label + ' −', false, () => postAdj('sid=' + adjSid + '&' + key + '=' + (a[key] + delta))),
+        abtn(label + ' ' + a[key] + (unit || ''), true, () => {}),
+        abtn(label + ' +', false, () => postAdj('sid=' + adjSid + '&' + key + '=' + (a[key] + delta))));
+    step('x', 'x', 10);
+    step('y', 'y', 10);
+    step('w', 'w', 20);
+    step('h', 'h', 20);
+    row(abtn('0°', a.rot === 0, () => postAdj('sid=' + adjSid + '&rot=0')),
+        abtn('90°', a.rot === 90, () => postAdj('sid=' + adjSid + '&rot=90')),
+        abtn('180°', a.rot === 180, () => postAdj('sid=' + adjSid + '&rot=180')),
+        abtn('270°', a.rot === 270, () => postAdj('sid=' + adjSid + '&rot=270')));
+    row(abtn('镜像 ' + (a.flip ? '开' : '关'), !!a.flip,
+        () => postAdj('sid=' + adjSid + '&flip=' + (a.flip ? 0 : 1))));
+    row(abtn('返回', false, () => { adjLevel = 1; renderAdj(); }));
+    tip('副屏也能直接改这些数（主机实时跟随）；主机上「布局模式」长按拖动会更直观。');
+  }
+
+  document.getElementById('adjBtn').addEventListener('click', e => {
+    e.stopPropagation();
+    const on = adjBox.style.display !== 'block';
+    adjBox.style.display = on ? 'block' : 'none';
+    if (on) { adjLevel = 1; renderAdj(); pollAdj(); }
+  });
+  document.getElementById('adjClose').addEventListener('click', e => {
+    e.stopPropagation();
+    adjBox.style.display = 'none';
+  });
+
+  (async () => {
+    await loadScreens();
+    await loadTune();
+    bindPanel(img, null);
+    bindPanel(bottomImg, TOUCH_SID);
+    // 先上报硬件实际可用尺寸（拍板：参数化第一步），再按主机侧保存的模式摆放。
+    try {
+      const res = await fetch('/api/remote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'dev_w=' + (window.innerWidth || 1280) + '&dev_h=' + (window.innerHeight || 720)
+            + '&report=1&src=remote'
+      });
+      adj = await res.json();
+    } catch (_) {}
+    if (adj && adj.sid) setModeLocal(adj.sid === 'both' ? 'both' : adj.sid);
+    else setModeLocal(mode);
+  })();
+</script>
+</body>
+</html>

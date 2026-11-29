@@ -1,0 +1,926 @@
+package io.dualpane.app;
+
+import android.content.res.AssetManager;
+import android.os.SystemClock;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * M0 的最小服务端：
+ *  - GET /            副屏页面（assets/web/index.html）
+ *  - GET /stream      multipart/x-mixed-replace 的 MJPEG 流
+ *  - POST /api/touch  触摸回传（归一化坐标 + 屏 id）
+ *  - GET  /api/state  会话状态（调试用）
+ * M1 会换成 WebRTC（video-屏id 轨道 + data 通道），这里只是用来先把链路跑通。
+ */
+public final class MjpegServer {
+
+    public static final int PORT = 8080;
+    /** 推流参数可在网页里改（/api/perf），默认 30fps / q70 */
+
+    private final AssetManager assets;
+    private final TestPattern pattern = new TestPattern();
+    /** 被编码线程和主线程同时读写：volatile 保证可见性，读的地方都先取局部快照 */
+    private volatile CoreSource core;
+    private final ByteArrayOutputStream jpegOut = new ByteArrayOutputStream(64 * 1024);
+
+    /** sid -> 最新一帧 JPEG；内核换（NDS/3DS）时上层不用改 */
+    private final Map<String, byte[]> latestBySid = new ConcurrentHashMap<>();
+    private final AtomicLong frameIndex = new AtomicLong();
+    private final AtomicInteger clients = new AtomicInteger();
+    private final AtomicLong lastTouchAt = new AtomicLong(0);
+    private volatile float lastTouchX = -1f;
+    private volatile float lastTouchY = -1f;
+
+    /** 每台副屏的按键状态（cid -> mask），取并集下发，多台同时按不会互相擦掉 */
+    private final Map<String, Integer> keyMasks = new ConcurrentHashMap<>();
+    private final Map<String, Long> keyTimes = new ConcurrentHashMap<>();
+
+    /** 本进程内唯一的推流服务；主机端界面靠它把按键并进去 */
+    private static volatile MjpegServer instance;
+    /** 主机手机自己的软键掩码 */
+    private static volatile int hostMask;
+    /** WebRTC 那条通道的按键掩码 */
+    private static volatile int rtcMask;
+
+    /**
+     * 主机端软键合并入口。
+     *
+     * 以前主机界面直接 core.setKeyMask()，副屏页面抬手时发 mask=0，一算并集就把
+     * 主机按住的键清掉了——表现为菜单光标乱跳、方向键「按了没反应」。现在两侧都走并集。
+     */
+    static void setHostMask(int mask) {
+        hostMask = mask;
+        pushUnion();
+    }
+
+    static void setRtcMask(int mask) {
+        rtcMask = mask;
+        pushUnion();
+    }
+
+    private static void pushUnion() {
+        MjpegServer s = instance;
+        int client = s != null ? s.unionKeyMask() : 0;
+        CoreSource c = EmulatorCoreHolder.core();
+        if (c != null && c.isReady()) c.setKeyMask(hostMask | rtcMask | client);
+    }
+
+    /** 推流参数：帧率与 JPEG 质量，改完立即生效 */
+    private volatile int fps = 30;
+    private volatile int jpegQuality = 70;
+    /** 状态面板用：当前内核与 ROM 名 */
+    private volatile String kernelLabel = "";
+    private volatile String romLabel = "";
+
+    public int fps() { return fps; }
+    public int jpegQuality() { return jpegQuality; }
+
+    public void setPerf(int fps, int quality) {
+        this.fps = fps < 5 ? 5 : (fps > 60 ? 60 : fps);
+        this.jpegQuality = quality < 30 ? 30 : (quality > 95 ? 95 : quality);
+    }
+
+    public void setKernelInfo(String kernel, String rom) {
+        this.kernelLabel = kernel == null ? "" : kernel;
+        this.romLabel = rom == null ? "" : rom;
+    }
+
+    /** 3DS 密钥/种子状态（由 KeyStore 拼好的 JSON 片段，服务端只负责转发） */
+    private volatile String keyJson = "{}";
+
+    public void setKeyInfo(String json) {
+        this.keyJson = json == null || json.isEmpty() ? "{}" : json;
+    }
+
+    /** 存档根目录（saves/），导入导出都落在这里 */
+    private java.io.File saveRoot;
+
+    public void setSaveRoot(java.io.File dir) {
+        this.saveRoot = dir;
+    }
+
+    private volatile boolean running = true;
+    private ServerSocket serverSocket;
+
+    public MjpegServer(AssetManager assets) {
+        this.assets = assets;
+    }
+
+    public void attachEmulator(CoreSource core) {
+        this.core = core;
+    }
+
+    public void start() {
+        instance = this;
+        Thread producer = new Thread(this::produceFrames, "frame-producer");
+        producer.setDaemon(true);
+        producer.start();
+        emuThread = new Thread(this::emuClock, "emu-clock");
+        emuThread.setDaemon(true);
+        emuThread.start();
+        Thread acceptor = new Thread(this::acceptLoop, "http-acceptor");
+        acceptor.setDaemon(true);
+        acceptor.start();
+        Thread watchdog = new Thread(this::watchdog, "emu-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+    }
+
+    private volatile long lastTickAt = SystemClock.elapsedRealtime();
+    private volatile long lastSlowLog = 0;
+
+    private Thread emuThread;
+
+    /**
+     * 看门狗：模拟时钟 3 秒没推进就记一份现场（带 emu-clock 线程的栈）。
+     *
+     * 之前的「画面定住、帧号不动」只能靠猜——是线程死了、卡在 JNI、还是被 GC 拖住，
+     * 现场一份栈都没有。现在卡住时会把栈写进 crash-*.txt，导出就能看到卡在哪一行。
+     */
+    private void watchdog() {
+        long lastLog = 0;
+        while (running) {
+            try {
+                Thread.sleep(1000);
+            } catch (InterruptedException e) {
+                return;
+            }
+            long idle = SystemClock.elapsedRealtime() - lastTickAt;
+            if (idle > 3000 && System.currentTimeMillis() - lastLog > 5000) {
+                lastLog = System.currentTimeMillis();
+                Runtime rt = Runtime.getRuntime();
+                String detail = "emu-clock 已 " + idle + "ms 没有推进一帧\n"
+                        + "内核帧号=" + frameIndex.get()
+                        + " 客户端=" + clients.get()
+                        + " 堆已用=" + ((rt.totalMemory() - rt.freeMemory()) / 1048576) + "MB"
+                        + " 堆上限=" + (rt.maxMemory() / 1048576) + "MB";
+                CrashLog.watch("emu-stall", detail, emuThread);
+            }
+        }
+    }
+
+    /**
+     * 模拟时钟：固定 60Hz 推进内核，与推流帧率彻底解耦。
+     *
+     * 以前「推一帧 = 跑一帧」，把模拟速度绑在 fps 上（默认 30），DS 实体是 59.83Hz，
+     * 于是游戏只跑半速——真机上的「很卡」和菜单光标一格一格跳，都是这个造成的。
+     * 现在内核按 60Hz 跑，推流想多少帧就多少帧，只是少编几张图。
+     */
+    private void emuClock() {
+        final long periodMs = 1000L / 60;
+        long next = System.currentTimeMillis();
+        while (running) {
+            CoreSource c = core;
+            if (c == null || !c.isReady()) {
+                try {
+                    Thread.sleep(20);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                next = System.currentTimeMillis();
+                lastTickAt = SystemClock.elapsedRealtime();
+                continue;
+            }
+            long t0 = SystemClock.elapsedRealtime();
+            try {
+                c.stepFrame();
+            } catch (Throwable e) {
+                CrashLog.note("emu-clock", e);
+            }
+            long t1 = SystemClock.elapsedRealtime();
+            lastTickAt = t1;
+            long cost = t1 - t0;
+            if (cost > 800) {
+                // 单帧超过 800ms：不是掉帧，是这一步卡住了。记一次现场，限频。
+                long now = System.currentTimeMillis();
+                if (now - lastSlowLog > 5000) {
+                    lastSlowLog = now;
+                    CrashLog.watch("emu-slow", "单次 stepFrame 耗时 " + cost + "ms（正常应 ≤ 17ms）", emuThread);
+                }
+            }
+            next += periodMs;
+            long sleep = next - System.currentTimeMillis();
+            if (sleep < 1) {
+                next = System.currentTimeMillis();
+                sleep = 1;
+            }
+            try {
+                Thread.sleep(sleep);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    public void stop() {
+        running = false;
+        try {
+            if (serverSocket != null) serverSocket.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    public boolean isRunning() { return running; }
+
+    public byte[] frameFor(String sid) {
+        byte[] f = latestBySid.get(sid);
+        if (f != null) return f;
+        // 落回主屏：没有内核时是测试图案，有内核时是第一块屏
+        byte[] primary = latestBySid.get(core != null && core.isReady() ? core.primarySid() : "nds.top");
+        return primary;
+    }
+
+    public long frameCount() { return frameIndex.get(); }
+    public int clientCount() { return clients.get(); }
+
+    /** 当前服务实例（没启动时为 null）。给 LayoutSpec 判「有没有副屏」用 */
+    public static MjpegServer current() { return instance; }
+    public long lastTouchTime() { return lastTouchAt.get(); }
+    public float lastTouchX() { return lastTouchX; }
+    public float lastTouchY() { return lastTouchY; }
+
+    private void produceFrames() {
+        long next = System.currentTimeMillis();
+        while (running) {
+            try {
+                encodeFrames();
+            } catch (Throwable e) {
+                // 编码线程是 daemon 线程，异常跑出去会被系统的默认 handler 当成
+                // 未捕获异常，直接把整个进程结束掉。这里吞掉并记一笔，掉一帧无所谓。
+                CrashLog.note("frame-producer", e);
+            }
+            next += 1000L / Math.max(fps, 1);
+            long sleep = next - System.currentTimeMillis();
+            if (sleep < 1) {
+                next = System.currentTimeMillis();
+                sleep = 1;
+            }
+            try {
+                Thread.sleep(sleep);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    /** 每次推一帧：内核态时同时产出上、下两屏。帧由 emuClock 推进，这里只编码。 */
+    private void encodeFrames() {
+        // 先取局部快照：重载 ROM 时主线程会把 core 置空，
+        // 直接连用字段的话，判空之后、调用之前就可能变成 null（0.1.16 在真机上就是这么崩的）。
+        CoreSource c = core;
+        if (c != null && c.isReady()) {
+            int frame = c.frameIndex();
+            if (frame < 0) return;
+            frameIndex.set(frame);
+            for (String sid : c.sids()) {
+                // 第一次出帧前内核可能还没产出位图（nativeFrameCopy 返回 0 时 stepFrame 直接返回），
+                // 这里不能直接 compress：Bitmap 为 null 时会抛 NPE，把整个推流线程打死（0.1.39 真机就是这么死的）。
+                android.graphics.Bitmap bmp = c.frame(sid);
+                if (bmp != null) {
+                    latestBySid.put(sid, compress(bmp));
+                }
+            }
+            WebRtcBridge.feed(c);
+            return;
+        }
+        frameIndex.incrementAndGet();
+        byte[] test = pattern.nextFrame(frameIndex.get(), jpegQuality);
+        latestBySid.put("nds.top", test);
+        latestBySid.put("nds.bottom", test);
+    }
+
+    private byte[] compress(android.graphics.Bitmap bmp) {
+        jpegOut.reset();
+        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, jpegQuality, jpegOut);
+        return jpegOut.toByteArray();
+    }
+
+    private void acceptLoop() {
+        try {
+            serverSocket = new ServerSocket(PORT);
+            while (running) {
+                Socket socket = serverSocket.accept();
+                Thread t = new Thread(() -> handle(socket), "conn");
+                t.setDaemon(true);
+                t.start();
+            }
+        } catch (IOException e) {
+            // 端口被占用或已关闭
+        }
+    }
+
+    private void handle(Socket socket) {
+        try {
+            socket.setTcpNoDelay(true);
+            InputStream in = socket.getInputStream();
+            String requestLine = readLine(in);
+            if (requestLine == null) { socket.close(); return; }
+
+            int contentLength = 0;
+            String upgrade = null;
+            String wsKey = null;
+            while (true) {
+                String header = readLine(in);
+                if (header == null || header.isEmpty()) break;
+                String lower = header.toLowerCase();
+                if (lower.startsWith("content-length:")) {
+                    contentLength = Integer.parseInt(header.substring(15).trim());
+                } else if (lower.startsWith("upgrade:")) {
+                    upgrade = header.substring(8);
+                } else if (lower.startsWith("sec-websocket-key:")) {
+                    wsKey = header.substring(18);
+                }
+            }
+
+            String path = requestLine.split(" ")[1];
+            OutputStream out = socket.getOutputStream();
+
+            if (path.startsWith("/ws") && WsStreamer.isWebSocket(upgrade) && wsKey != null) {
+                WsStreamer.handshake(out, wsKey);
+                WsStreamer.pump(out, this, resolveSid(path), in);
+            } else if (path.startsWith("/rtc-page")) {
+                respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
+            } else if (path.startsWith("/api/rtc/offer")) {
+                byte[] body = readBody(in, contentLength);
+                String sdp = WebRtcBridge.answer(resolveSid(path), new String(body, StandardCharsets.UTF_8));
+                if (sdp == null) {
+                    out.write(("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 9\r\nConnection: close\r\n\r\nrtc error")
+                            .getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                } else {
+                    respond(out, "text/plain; charset=utf-8", sdp.getBytes(StandardCharsets.UTF_8));
+                }
+            } else if (path.startsWith("/ws-page")) {
+                respond(out, "text/html; charset=utf-8", readAsset("web/ws.html"));
+            } else if (path.startsWith("/stream")) {
+                streamMjpeg(out, resolveSid(path));
+            } else if (path.startsWith("/api/touch")) {
+                byte[] body = readBody(in, contentLength);
+                handleTouch(out, body);
+            } else if (path.startsWith("/api/stick")) {
+                byte[] body = readBody(in, contentLength);
+                handleStick(out, body);
+            } else if (path.startsWith("/api/settings")) {
+                byte[] body = readBody(in, contentLength);
+                handleSettings(out, body, requestLine.startsWith("POST"));
+            } else if (path.startsWith("/api/perf")) {
+                byte[] body = readBody(in, contentLength);
+                handlePerf(out, body, requestLine.startsWith("POST"));
+            } else if (path.startsWith("/api/save/export")) {
+                handleSaveExport(out);
+            } else if (path.startsWith("/api/save/import")) {
+                byte[] body = readBody(in, contentLength);
+                handleSaveImport(out, body);
+            } else if (path.startsWith("/api/key")) {
+                byte[] body = readBody(in, contentLength);
+                handleKey(out, body);
+            } else if (path.startsWith("/api/screens")) {
+                respond(out, "application/json", screensJson().getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/api/remote")) {
+                byte[] body = readBody(in, contentLength);
+                handleRemote(out, body, requestLine.startsWith("POST"));
+            } else if (path.startsWith("/api/adjust")) {
+                byte[] body = readBody(in, contentLength);
+                handleAdjust(out, body, requestLine.startsWith("POST"));
+            } else if (path.startsWith("/api/state")) {
+                int audioRate = 0;
+                String kernel = kernelLabel;
+                if (core != null && core.isReady()) {
+                    audioRate = core.audioSampleRate();
+                    if (kernel.isEmpty()) kernel = core.getClass().getSimpleName();
+                }
+                respond(out, "application/json", ("{\"frames\":" + frameIndex.get()
+                        + ",\"clients\":" + clients.get()
+                        + ",\"lastTouchMs\":" + lastTouchAt.get()
+                        + ",\"keyClients\":" + keyMasks.size()
+                        + ",\"fps\":" + fps
+                        + ",\"q\":" + jpegQuality
+                        + ",\"kernel\":\"" + jsonEscape(kernel) + "\""
+                        + ",\"rom\":\"" + jsonEscape(romLabel) + "\""
+                        + ",\"audio\":" + audioRate
+                        + ",\"dz\":" + StickTuning.deadzone()
+                        + ",\"sm\":" + StickTuning.smoothing()
+                        + ",\"keys\":" + keyJson
+                        + ",\"host_rev\":" + AdjustBus.version()
+                        + ",\"remote_rev\":" + RemoteProfile.get().rev
+                        + "}").getBytes(StandardCharsets.UTF_8));
+            } else {
+                respond(out, "text/html; charset=utf-8", readAsset("web/index.html"));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try { socket.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    private void streamMjpeg(OutputStream out, String sid) throws Exception {
+        out.write(("HTTP/1.1 200 OK\r\n"
+                + "Content-Type: multipart/x-mixed-replace; boundary=dpframe\r\n"
+                + "Cache-Control: no-cache, no-store\r\n"
+                + "Connection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        clients.incrementAndGet();
+        try {
+            byte[] last = null;
+            while (running) {
+                byte[] frame = frameFor(sid);
+                if (frame == null || frame == last) {
+                    Thread.sleep(2);
+                    continue;
+                }
+                last = frame;
+                out.write(("--dpframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + frame.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(frame);
+                out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+        } finally {
+            clients.decrementAndGet();
+        }
+    }
+
+    /** 摇杆：cx / cy 取 -1..1，主机直接透给内核（NDS 无摇杆，内核自己忽略）。 */
+    private void handleStick(OutputStream out, byte[] body) throws IOException {
+        String text = new String(body, StandardCharsets.UTF_8);
+        float cx = 0f, cy = 0f;
+        for (String pair : text.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String k = pair.substring(0, eq);
+            String v = pair.substring(eq + 1);
+            try {
+                if (k.equals("cx")) cx = Float.parseFloat(v);
+                else if (k.equals("cy")) cy = Float.parseFloat(v);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        cx = cx < -1f ? -1f : (cx > 1f ? 1f : cx);
+        cy = cy < -1f ? -1f : (cy > 1f ? 1f : cy);
+        float[] tuned = StickTuning.apply(cx, cy);
+        if (core != null && core.isReady()) core.setCirclePad(tuned[0], tuned[1]);
+        respond(out, "application/json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 存档导出：把 saves/ 整棵打成 zip 让浏览器直接下载。
+     * 3DS 是 sdmc/nand/sysdata，NDS 是 melonDS 那套，结构不同但都是文件树。
+     */
+    private void handleSaveExport(OutputStream out) throws IOException {
+        if (saveRoot == null || !saveRoot.exists()) {
+            respond(out, "application/json", "{\"ok\":false,\"err\":\"没有存档目录\"}"
+                    .getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(512 * 1024);
+        java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(bos);
+        int count = 0;
+        try {
+            count = addDirToZip(zos, saveRoot, "");
+        } finally {
+            zos.close();
+        }
+        if (count == 0) {
+            respond(out, "application/json", "{\"ok\":false,\"err\":\"存档目录是空的\"}"
+                    .getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        byte[] zip = bos.toByteArray();
+        String name = "dualpane-saves-" + System.currentTimeMillis() + ".zip";
+        out.write(("HTTP/1.1 200 OK\r\n"
+                + "Content-Type: application/zip\r\n"
+                + "Content-Disposition: attachment; filename=\"" + name + "\"\r\n"
+                + "Content-Length: " + zip.length + "\r\n"
+                + "Cache-Control: no-store\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        out.write(zip);
+        out.flush();
+    }
+
+    private int addDirToZip(java.util.zip.ZipOutputStream zos, java.io.File dir, String prefix)
+            throws IOException {
+        int n = 0;
+        java.io.File[] kids = dir.listFiles();
+        if (kids == null) return 0;
+        for (java.io.File f : kids) {
+            String entry = prefix.isEmpty() ? f.getName() : prefix + "/" + f.getName();
+            if (f.isDirectory()) {
+                n += addDirToZip(zos, f, entry);
+            } else if (f.length() > 0) {
+                zos.putNextEntry(new java.util.zip.ZipEntry(entry));
+                try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int r;
+                    while ((r = in.read(buf)) > 0) zos.write(buf, 0, r);
+                }
+                zos.closeEntry();
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** 存档导入：body 是 zip 原始字节；条目里的 .. 一律拒绝，别让一个压缩包写到别处去。 */
+    private void handleSaveImport(OutputStream out, byte[] body) throws IOException {
+        if (saveRoot == null) {
+            respond(out, "application/json", "{\"ok\":false,\"err\":\"没有存档目录\"}"
+                    .getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if (body.length == 0) {
+            respond(out, "application/json", "{\"ok\":false,\"err\":\"上传内容为空\"}"
+                    .getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        int files = 0;
+        String err = "";
+        try (java.util.zip.ZipInputStream zin =
+                     new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(body))) {
+            java.util.zip.ZipEntry entry;
+            byte[] buf = new byte[64 * 1024];
+            while ((entry = zin.getNextEntry()) != null) {
+                String name = entry.getName();
+                if (name.isEmpty() || name.startsWith("/") || name.contains("..") || name.contains("\\")) {
+                    continue;
+                }
+                java.io.File target = new java.io.File(saveRoot, name);
+                if (entry.isDirectory()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    target.mkdirs();
+                    continue;
+                }
+                java.io.File parent = target.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    parent.mkdirs();
+                }
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(target)) {
+                    int r;
+                    while ((r = zin.read(buf)) > 0) fos.write(buf, 0, r);
+                }
+                files++;
+            }
+        } catch (IOException e) {
+            err = e.getMessage() == null ? e.toString() : e.getMessage();
+        }
+        String json = "{\"ok\":" + (err.isEmpty() && files > 0) + ",\"files\":" + files
+                + ",\"err\":\"" + jsonEscape(err) + "\"}";
+        respond(out, "application/json", json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 推流参数：GET 读、POST 写（form: fps=5..60, q=30..95）。 */
+    private void handlePerf(OutputStream out, byte[] body, boolean write) throws IOException {
+        if (write) {
+            int f = fps;
+            int q = jpegQuality;
+            String text = new String(body, StandardCharsets.UTF_8);
+            for (String pair : text.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) continue;
+                String k = pair.substring(0, eq);
+                String v = pair.substring(eq + 1);
+                try {
+                    if (k.equals("fps")) f = Integer.parseInt(v);
+                    else if (k.equals("q")) q = Integer.parseInt(v);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            setPerf(f, q);
+            if (onSettingsChanged != null) onSettingsChanged.run();
+        }
+        respond(out, "application/json",
+                ("{\"fps\":" + fps + ",\"q\":" + jpegQuality + "}").getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 摇杆手感参数：GET 读、POST 写（form: dz=0..0.4, sm=0..0.95）。 */
+    private void handleSettings(OutputStream out, byte[] body, boolean write) throws IOException {
+        if (write) {
+            float dz = StickTuning.deadzone();
+            float sm = StickTuning.smoothing();
+            String text = new String(body, StandardCharsets.UTF_8);
+            for (String pair : text.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) continue;
+                String k = pair.substring(0, eq);
+                String v = pair.substring(eq + 1);
+                try {
+                    if (k.equals("dz")) dz = Float.parseFloat(v);
+                    else if (k.equals("sm")) sm = Float.parseFloat(v);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            StickTuning.set(dz, sm);
+            StickTuning.reset();
+            if (onSettingsChanged != null) onSettingsChanged.run();
+        }
+        String json = "{\"dz\":" + StickTuning.deadzone() + ",\"sm\":" + StickTuning.smoothing() + "}";
+        respond(out, "application/json", json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 参数变化后让 Activity 落盘（服务端不持 Context）。 */
+    public void setOnSettingsChanged(Runnable r) {
+        this.onSettingsChanged = r;
+    }
+
+    private Runnable onSettingsChanged;
+
+    /** JSON 字符串转义：内核名和 ROM 文件名都是用户可改的，别忘了引号和反斜杠 */
+    private static String jsonEscape(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private void handleKey(OutputStream out, byte[] body) throws IOException {
+        String text = new String(body, StandardCharsets.UTF_8);
+        int mask = -1;
+        String cid = "default";
+        for (String pair : text.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String k = pair.substring(0, eq);
+            String v = pair.substring(eq + 1);
+            if (k.equals("mask")) {
+                try { mask = Integer.parseInt(v); } catch (NumberFormatException ignored) {}
+            } else if (k.equals("cid")) {
+                cid = v;
+            }
+        }
+        if (mask >= 0) {
+            keyMasks.put(cid, mask);
+            keyTimes.put(cid, System.currentTimeMillis());
+            pushUnion();
+        }
+        respond(out, "application/json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 副屏独立布局：GET 读 RemoteProfile，POST 写 RemoteProfile。
+     * 主机本机布局仍走 /api/adjust（AdjustBus），两者互不覆盖。
+     */
+    private void handleRemote(OutputStream out, byte[] body, boolean isPost) throws IOException {
+        if (isPost) {
+            java.util.Map<String, String> f = new java.util.HashMap<>();
+            String text = new String(body, StandardCharsets.UTF_8);
+            for (String pair : text.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) continue;
+                try {
+                    f.put(pair.substring(0, eq),
+                            URLDecoder.decode(pair.substring(eq + 1), "UTF-8"));
+                } catch (Exception ignored) {
+                }
+            }
+            RemoteProfile p = RemoteProfile.get();
+            boolean reportOnly = "1".equals(f.get("report"));
+            String src = f.get("src");
+            boolean priority = "remote".equals(src)
+                    && (System.currentTimeMillis() - p.lastHostMs) < 500L;
+            String sid = f.get("sid");
+            if (sid != null && !RemoteProfile.SID_TOP.equals(sid)
+                    && !RemoteProfile.SID_BOTTOM.equals(sid)
+                    && !RemoteProfile.SID_BOTH.equals(sid)) sid = null;
+            p.applyRemote(sid, intOrNull(f.get("layout")), boolOrNull(f.get("main_bottom")),
+                    intOrNull(f.get("scale")), boolOrNull(f.get("mirror")),
+                    boolOrNull(f.get("keys")), intOrNull(f.get("dev_w")),
+                    intOrNull(f.get("dev_h")), reportOnly, priority);
+        }
+        respond(out, "application/json",
+                RemoteProfile.get().toJson().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static Integer intOrNull(String s) {
+        if (s == null || s.isEmpty()) return null;
+        try { return Integer.valueOf(s); } catch (NumberFormatException e) { return null; }
+    }
+
+    private static Boolean boolOrNull(String s) {
+        if (s == null || s.isEmpty()) return null;
+        return "1".equals(s) || "true".equalsIgnoreCase(s);
+    }
+
+    /**
+     * 主机本机画面调整（0.1.63，上游同构）：GET 读、POST 写。
+     * 0.1.73 起副屏网页不再用这个接口：它改读/写 /api/remote。
+     */
+    private void handleAdjust(OutputStream out, byte[] body, boolean isPost) throws IOException {
+        if (isPost) {
+            String text = new String(body, StandardCharsets.UTF_8);
+            String sid = "top";
+            for (String pair : text.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) continue;
+                String k = pair.substring(0, eq);
+                String v = pair.substring(eq + 1);
+                if (k.equals("sid")) sid = v;
+            }
+            int s = "bot".equals(sid) ? AdjustBus.BOTTOM : AdjustBus.TOP;
+            for (String pair : text.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) continue;
+                String k = pair.substring(0, eq);
+                String v = pair.substring(eq + 1);
+                try {
+                    switch (k) {
+                        case "mode": {
+                            int m = Integer.parseInt(v);
+                            if (m >= 0 && m <= 3) AdjustBus.mode = m;
+                            break;
+                        }
+                        case "gap":
+                            AdjustBus.setGap(Integer.parseInt(v));
+                            break;
+                        case "aspect":
+                            AdjustBus.setAspect(Integer.parseInt(v));
+                            break;
+                        case "upright":
+                            AdjustBus.setUpright("1".equals(v) || "true".equals(v));
+                            break;
+                        case "x":
+                            AdjustBus.setX(s, Integer.parseInt(v));
+                            break;
+                        case "y":
+                            AdjustBus.setY(s, Integer.parseInt(v));
+                            break;
+                        case "w":
+                            AdjustBus.setW(s, Integer.parseInt(v));
+                            break;
+                        case "h":
+                            AdjustBus.setH(s, Integer.parseInt(v));
+                            break;
+                        case "rot":
+                            AdjustBus.setRot(s, Integer.parseInt(v));
+                            break;
+                        case "flip":
+                            AdjustBus.setFlip(s, "1".equals(v) || "true".equals(v));
+                            break;
+                        default:
+                            break;
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            // 副屏改完参数，主机要重排：让 EmulatorActivity 的版本号比对发现变化
+            AdjustBus.bump();
+        }
+        float cw = AdjustBus.upright ? AdjustBus.LOGIC_H : AdjustBus.LOGIC_W;
+        float ch = AdjustBus.upright ? AdjustBus.LOGIC_W : AdjustBus.LOGIC_H;
+        StringBuilder sb = new StringBuilder("{\"mode\":").append(AdjustBus.mode)
+                .append(",\"cw\":").append(cw)
+                .append(",\"ch\":").append(ch)
+                .append(",\"gap\":").append(AdjustBus.gap)
+                .append(",\"aspect\":").append(AdjustBus.aspect)
+                .append(",\"aspectName\":\"").append(AdjustBus.aspectName(AdjustBus.aspect))
+                .append("\",\"upright\":").append(AdjustBus.upright ? 1 : 0)
+                .append(",\"top\":").append(screenAdjustJson(AdjustBus.TOP))
+                .append(",\"bot\":").append(screenAdjustJson(AdjustBus.BOTTOM))
+                .append('}');
+        respond(out, "application/json", sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String screenAdjustJson(int sid) {
+        return "{\"x\":" + AdjustBus.rx[sid]
+                + ",\"y\":" + AdjustBus.ry[sid]
+                + ",\"w\":" + AdjustBus.rw[sid]
+                + ",\"h\":" + AdjustBus.rh[sid]
+                + ",\"rot\":" + AdjustBus.rot[sid]
+                + ",\"flip\":" + (AdjustBus.flip[sid] ? 1 : 0) + "}";
+    }
+
+    private String screensJson() {
+        if (core == null || !core.isReady()) {
+            return "{\"screens\":[{\"sid\":\"test\",\"w\":400,\"h\":240,\"name\":\"测试图案\"}]}";
+        }
+        StringBuilder sb = new StringBuilder("{\"screens\":[");
+        String[] sids = core.sids();
+        for (int i = 0; i < sids.length; i++) {
+            String sid = sids[i];
+            if (i > 0) sb.append(',');
+            boolean touch = core.touchable(sid);
+            String label = touch ? "下屏" : "上屏";
+            sb.append("{\"sid\":\"").append(sid)
+              .append("\",\"w\":").append(core.widthOf(sid))
+              .append(",\"h\":").append(core.heightOf(sid))
+              .append(",\"name\":\"").append(label)
+              .append("\",\"touch\":").append(touch).append('}');
+        }
+        return sb.append("]}").toString();
+    }
+
+    /** 并集：只算 10 秒内有心跳的副屏，掉线的设备不会把键卡住 */
+    private int unionKeyMask() {
+        long now = System.currentTimeMillis();
+        int out = 0;
+        for (Map.Entry<String, Integer> e : keyMasks.entrySet()) {
+            Long t = keyTimes.get(e.getKey());
+            if (t != null && now - t < 10_000) out |= e.getValue();
+        }
+        return out;
+    }
+
+    private static String sidOf(String path) {
+        int q = path.indexOf("sid=");
+        if (q < 0) return null;   // 由调用方按当前内核的主屏兜底
+        String v = path.substring(q + 4);
+        int amp = v.indexOf('&');
+        return amp < 0 ? v : v.substring(0, amp);
+    }
+
+    /** 请求里没带 sid 时，落到当前内核的主屏。 */
+    private String resolveSid(String path) {
+        String sid = sidOf(path);
+        if (sid != null) return sid;
+        return core != null && core.isReady() ? core.primarySid() : "nds.top";
+    }
+
+    private void handleTouch(OutputStream out, byte[] body) throws IOException {
+        String text = new String(body, StandardCharsets.UTF_8);
+        float x = -1f, y = -1f;
+        String action = "move";
+        String sid = null;
+        for (String pair : text.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String k = pair.substring(0, eq);
+            String v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
+            if (k.equals("x")) x = Float.parseFloat(v);
+            else if (k.equals("y")) y = Float.parseFloat(v);
+            else if (k.equals("action")) action = v;
+            else if (k.equals("sid")) sid = v;
+        }
+        InputPolicy policy = InputPolicy.get();
+        // 副机接管默认关闭；开启后仍受 60ms 去重窗口约束（本机刚碰过就让本机）。
+        if (!policy.remoteTouch || policy.remoteShouldDrop()) {
+            respond(out, "application/json", "{\"ok\":true,\"skipped\":1}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        policy.noteRemoteTouch();
+        final boolean ready = core != null && core.isReady();
+        if (ready) {
+            final String touchSid = sid != null ? sid : core.touchSid();
+            if (core.touchable(touchSid)) {
+                if (x >= 0 && y >= 0) {
+                    lastTouchX = x;
+                    lastTouchY = y;
+                    lastTouchAt.set(System.currentTimeMillis());
+                    if ("up".equals(action)) core.releaseTouch();
+                    else core.touch(touchSid, x, y);
+                } else if ("up".equals(action)) {
+                    core.releaseTouch();
+                }
+            }
+        }
+        respond(out, "application/json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void respond(OutputStream out, String type, byte[] body) throws IOException {
+        out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + type
+                + "\r\nContent-Length: " + body.length
+                + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        out.write(body);
+        out.flush();
+    }
+
+    private byte[] readAsset(String name) throws IOException {
+        try (InputStream is = assets.open(name)) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
+        }
+    }
+
+    private static String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        int c;
+        while ((c = in.read()) != -1) {
+            if (c == '\n') break;
+            if (c != '\r') bos.write(c);
+        }
+        if (c == -1 && bos.size() == 0) return null;
+        return bos.toString("UTF-8");
+    }
+
+    private static byte[] readBody(InputStream in, int length) throws IOException {
+        byte[] body = new byte[Math.max(length, 0)];
+        int read = 0;
+        while (read < length) {
+            int n = in.read(body, read, length - read);
+            if (n <= 0) break;
+            read += n;
+        }
+        return body;
+    }
+}
+
