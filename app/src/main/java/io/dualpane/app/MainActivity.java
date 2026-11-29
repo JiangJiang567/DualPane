@@ -1002,36 +1002,51 @@ public class MainActivity extends Activity {
     }
 
     // ============================================================
-    // 0.1.84 小游戏 UI（A 方案）：菜单 / 玩法说明 / 成绩排行改成原生浮层
-    // 网页里的 #dp-menu / #dp-scores / #dp-help 已用注入的 CSS 隐藏，不再出现两套菜单。
+    // 小游戏 UI（原生浮层）：菜单 / 玩法说明 / 通关排行 / 通关结算
+    // 网页里的 #dp-menu / #dp-scores / #dp-help 正常不会打开（Start 由原生接管），
+    // 判定与成绩都走这里，避免两套 UI 打架。
     // ============================================================
     private android.widget.FrameLayout mgUi;
     private LinearLayout mgMenuCard;
     private LinearLayout mgInfoCard;
+    private LinearLayout mgScoreCard;
+    private LinearLayout mgScoreRows;
     private TextView mgInfoTitle;
     private TextView mgInfoBody;
-    private final TextView[] mgRows = new TextView[3];
-    private static final String[] MG_ITEMS = {"继续游戏", "玩法说明", "成绩排行"};
+    private TextView mgInfoHint;
+    private final TextView[] mgRows = new TextView[4];
+    private static final String[] MG_ITEMS = {"继续游戏", "玩法说明", "通关排行", "重新开局"};
     private int mgCursor;
     private boolean mgMenuOpen;
     private boolean mgCardOpen;
+    /** 0 = 无卡；1 = 说明；2 = 排行；3 = 通关结算 */
+    private int mgCardKind;
     /** 原生菜单开的时候顺手把游戏暂停，关的时候恢复，免得看排行被撞死 */
     private boolean mgPaused;
 
+    private static final String MG_PREF = "dp_minigame";
+
     private static final String MG_HELP =
-            "目标：每局随机生成一张图和一套呼吸节奏，没有终点。撞墙 / 撞障 / 紊乱失控即结束，"
-                    + "比谁坚持更久、身体更长。\n\n"
+            "目标：按序踩完全部穴位点亮终点，蛇头进入终点格即通关。\n"
+                    + "通关还必须「蛇身仍压着起点」—— 蛇尾离开起点时终点会熄灭，"
+                    + "吃食变长可以把起点重新接上。\n\n"
                     + "方向：十字键 / 左摇杆\n"
                     + "呼吸（A）：按住，在判定区内松开；命中降紊乱，失误涨紊乱\n"
                     + "爆气（B）：进入加速窗口，可撞碎障碍；每格削身长，紊乱 +5\n"
                     + "疾行（X）：按住以最快速度移动，松开恢复\n"
                     + "菜单（Start）：十字移动光标、A 确定、B 返回\n\n"
-                    + "紊乱：命中 −1、失误 +1、爆气 +5。越乱蛇速越飘，到 13 方向全反，到 20 走火入魔。\n"
-                    + "穴位：身体碰到发光穴位会激活，刷出大食物，吃到一次 +5 节。\n"
-                    + "道具：场上随机刷新「加速 / 减速 / 免疫」，吃到即时生效。\n\n"
+                    + "地图：每局随机抽一套人体母版（站姿 / 马步 / 白鹤亮翅…），"
+                    + "终点在体内离起点最远处，穴位 3~20 个沿路升序分布，"
+                    + "且都被可破坏障碍封住，要爆气破开才吃得到。\n"
+                    + "呼吸节奏每局 1~9 组随机。\n"
+                    + "排行：只记通关，用时越短排名越高。\n\n"
                     + "本作纯属虚构游戏设定，别照着练。累了就停。";
 
-    /** 上屏原生浮层：一张菜单卡 + 一张信息卡，居中压在画面上 */
+    private android.content.SharedPreferences mgPref() {
+        return getSharedPreferences(MG_PREF, MODE_PRIVATE);
+    }
+
+    /** 上屏原生浮层：菜单卡 + 信息卡 + 排行卡 */
     private void buildMgUi() {
         if (topInner == null) return;
         mgUi = new android.widget.FrameLayout(this);
@@ -1067,9 +1082,23 @@ public class MainActivity extends Activity {
         sv.addView(mgInfoBody, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
-        sv.setLayoutParams(new LinearLayout.LayoutParams(dp(310), dp(200)));
+        sv.setLayoutParams(new LinearLayout.LayoutParams(dp(310), dp(210)));
         mgInfoCard.addView(sv);
-        mgInfoCard.addView(mgHint("A / B 返回"));
+        mgInfoHint = mgHint("A / B 返回");
+        mgInfoCard.addView(mgInfoHint);
+
+        // 通关排行：表头 + 行（权重列，中文也能对齐）
+        mgScoreCard = mgCard();
+        mgScoreCard.addView(mgTitle("通关排行"));
+        mgScoreRows = new LinearLayout(this);
+        mgScoreRows.setOrientation(LinearLayout.VERTICAL);
+        android.widget.ScrollView sv2 = new android.widget.ScrollView(this);
+        sv2.addView(mgScoreRows, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
+        sv2.setLayoutParams(new LinearLayout.LayoutParams(dp(330), dp(215)));
+        mgScoreCard.addView(sv2);
+        mgScoreCard.addView(mgHint("按用时从短到长 · A / B 返回"));
 
         android.widget.FrameLayout.LayoutParams inLp = new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -1081,7 +1110,13 @@ public class MainActivity extends Activity {
                 android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
         inLp2.gravity = Gravity.CENTER;
         mgUi.addView(mgInfoCard, inLp2);
+        android.widget.FrameLayout.LayoutParams inLp3 = new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        inLp3.gravity = Gravity.CENTER;
+        mgUi.addView(mgScoreCard, inLp3);
         mgInfoCard.setVisibility(View.GONE);
+        mgScoreCard.setVisibility(View.GONE);
 
         topInner.addView(mgUi, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1146,10 +1181,12 @@ public class MainActivity extends Activity {
         if (mgMenuOpen || mgCardOpen) { closeMgAll(); return; }
         mgMenuOpen = true;
         mgCardOpen = false;
+        mgCardKind = 0;
         mgCursor = 0;
         renderMgMenu();
         mgMenuCard.setVisibility(View.VISIBLE);
         mgInfoCard.setVisibility(View.GONE);
+        mgScoreCard.setVisibility(View.GONE);
         mgUi.setVisibility(View.VISIBLE);
         mgUi.bringToFront();
         if (!mgPaused) {
@@ -1161,6 +1198,7 @@ public class MainActivity extends Activity {
     private void closeMgAll() {
         mgMenuOpen = false;
         mgCardOpen = false;
+        mgCardKind = 0;
         if (mgUi != null) mgUi.setVisibility(View.GONE);
         if (mgPaused) {
             js("window.DP&&DP.pause()");
@@ -1172,10 +1210,23 @@ public class MainActivity extends Activity {
     private boolean mgKey(String action, boolean down) {
         if (!down) return true;
         if (mgCardOpen) {
+            if (mgCardKind == 3) {
+                // 通关结算卡：A 再来一局，B/Start 关闭
+                if ("breath".equals(action)) {
+                    closeMgAll();
+                    js("window.DP&&DP.start()");
+                } else if ("burst".equals(action) || "pause".equals(action)) {
+                    closeMgAll();
+                }
+                return true;
+            }
             if ("breath".equals(action) || "burst".equals(action) || "pause".equals(action)) {
                 mgCardOpen = false;
+                mgCardKind = 0;
                 mgInfoCard.setVisibility(View.GONE);
+                mgScoreCard.setVisibility(View.GONE);
                 mgMenuCard.setVisibility(View.VISIBLE);
+                mgMenuOpen = true;
             }
             return true;
         }
@@ -1203,10 +1254,15 @@ public class MainActivity extends Activity {
     private void mgConfirm() {
         switch (mgCursor) {
             case 1:
-                showMgInfo("玩法说明", MG_HELP);
+                mgCardKind = 1;
+                showMgInfo("玩法说明", MG_HELP, "A / B 返回");
                 break;
             case 2:
                 showMgScores();
+                break;
+            case 3:
+                closeMgAll();
+                js("window.DP&&DP.start()");
                 break;
             default:
                 closeMgAll();
@@ -1214,48 +1270,192 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showMgInfo(String title, String body) {
+    /** 只显示一张卡（菜单 / 说明 / 排行 / 结算互斥） */
+    private void mgShowCard(View card) {
         mgMenuOpen = false;
         mgCardOpen = true;
+        mgMenuCard.setVisibility(View.GONE);
+        mgInfoCard.setVisibility(card == mgInfoCard ? View.VISIBLE : View.GONE);
+        mgScoreCard.setVisibility(card == mgScoreCard ? View.VISIBLE : View.GONE);
+        mgUi.setVisibility(View.VISIBLE);
+        mgUi.bringToFront();
+    }
+
+    private void showMgInfo(String title, String body, String hint) {
+        mgCardKind = 1;
         mgInfoTitle.setText(title);
         mgInfoBody.setText(body);
-        mgMenuCard.setVisibility(View.GONE);
-        mgInfoCard.setVisibility(View.VISIBLE);
+        mgInfoHint.setText(hint);
+        mgShowCard(mgInfoCard);
     }
 
-    /** 排行从网页的 localStorage 读（成绩一直是网页在记，原生只负责展示） */
+    private org.json.JSONArray mgLoadClears() {
+        try {
+            return new org.json.JSONArray(mgPref().getString("clears", "[]"));
+        } catch (Throwable t) {
+            return new org.json.JSONArray();
+        }
+    }
+
+    /** 存一条通关记录，返回名次（1 基）。按用时升序，最多留 20 条。 */
+    private int mgSaveClear(String name, int timeMs) {
+        java.util.List<org.json.JSONObject> list = new java.util.ArrayList<>();
+        org.json.JSONArray arr = mgLoadClears();
+        for (int i = 0; i < arr.length(); i++) {
+            org.json.JSONObject o = arr.optJSONObject(i);
+            if (o != null) list.add(o);
+        }
+        org.json.JSONObject rec = new org.json.JSONObject();
+        try {
+            rec.put("n", name);
+            rec.put("t", Math.max(0, timeMs));
+            rec.put("d", System.currentTimeMillis());
+        } catch (Throwable ignored) {
+        }
+        list.add(rec);
+        java.util.Collections.sort(list, (a, b) -> a.optInt("t", 0) - b.optInt("t", 0));
+
+        int rank = 0;
+        org.json.JSONArray out = new org.json.JSONArray();
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i) == rec) rank = i + 1;
+            if (i < 20) out.put(list.get(i));
+        }
+        mgPref().edit().putString("clears", out.toString()).apply();
+        return rank;
+    }
+
+    /** 用时显示：不足 1 分钟按「秒」，超过按「分秒」 */
+    private String mgTime(int ms) {
+        int total = Math.max(0, ms);
+        int s = total / 1000;
+        int cs = (total % 1000) / 100;
+        int m = s / 60;
+        return (m > 0 ? m + "分" : "") + (s % 60) + "." + cs + "秒";
+    }
+
+    private String mgDate(long t) {
+        try {
+            return new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
+                    .format(new java.util.Date(t));
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private TextView mgCell(String t, float w, boolean head, int align) {
+        TextView v = new TextView(this);
+        v.setText(t);
+        v.setTextSize(head ? 10.5f : 11.5f);
+        v.setTextColor(Color.parseColor(head ? "#F0C060" : "#CFE8DB"));
+        v.setSingleLine(true);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        v.setGravity(align);
+        v.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, w));
+        return v;
+    }
+
+    private LinearLayout mgScoreRow(String rank, String name, String time, String when, boolean head) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(mgCell(rank, 0.6f, head, Gravity.CENTER));
+        row.addView(mgCell(name, 1.8f, head, Gravity.START));
+        row.addView(mgCell(time, 1.4f, head, Gravity.CENTER));
+        row.addView(mgCell(when, 1.9f, head, Gravity.END));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(2);
+        row.setLayoutParams(lp);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(dp(6));
+        bg.setColor(Color.parseColor(head ? "#1A2C24" : "#141F19"));
+        row.setBackground(bg);
+        row.setPadding(dp(6), dp(2), dp(6), dp(2));
+        return row;
+    }
+
+    /** 排行：标题 + 排名 / 玩家名 / 用时 / 通关时间 */
     private void showMgScores() {
-        jsValue("localStorage.getItem('dualpane_minigame_scores_v1')",
-                value -> {
-                    StringBuilder sb = new StringBuilder();
-                    try {
-                        String raw = value == null ? "" : value;
-                        if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length() >= 2) {
-                            raw = raw.substring(1, raw.length() - 1);
-                        }
-                        raw = raw.replace("\\\"", "\"").replace("\\\\", "\\");
-                        org.json.JSONArray arr = new org.json.JSONArray(raw);
-                        for (int i = 0; i < Math.min(arr.length(), 10); i++) {
-                            org.json.JSONObject o = arr.getJSONObject(i);
-                            int ms = o.optInt("t", 0);
-                            int len = o.optInt("l", 0);
-                            int s = ms / 1000;
-                            String t = (s >= 60 ? (s / 60) + "分" : "") + (s % 60) + "秒";
-                            sb.append(i + 1).append(".  坚持 ").append(t)
-                              .append(" · 长度 ").append(len).append(" 节\n");
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                    if (sb.length() == 0) sb.append("还没有成绩。\n开局玩一局，死一次就会记进来。");
-                    showMgInfo("坚持时间排行", sb.toString());
-                });
+        mgCardKind = 2;
+        mgScoreRows.removeAllViews();
+        mgScoreRows.addView(mgScoreRow("排名", "玩家名", "用时", "通关时间", true));
+        org.json.JSONArray arr = mgLoadClears();
+        int n = Math.min(arr.length(), 20);
+        for (int i = 0; i < n; i++) {
+            org.json.JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String nm = o.optString("n", "");
+            if (nm.length() == 0) nm = "无名侠";
+            mgScoreRows.addView(mgScoreRow(String.valueOf(i + 1), nm,
+                    mgTime(o.optInt("t", 0)), mgDate(o.optLong("d", 0)), false));
+        }
+        if (n == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("还没有通关记录。通关一次就会记进来。");
+            empty.setTextSize(11.5f);
+            empty.setTextColor(Color.parseColor("#8FB5A2"));
+            empty.setPadding(dp(8), dp(12), dp(8), dp(12));
+            mgScoreRows.addView(empty);
+        }
+        mgShowCard(mgScoreCard);
     }
 
-    /** 网页回传成绩（HTML 已自行写 localStorage，这里只记一笔） */
+    /** 通关结算：先问玩家名（每次通关都问，默认填上次的），再记榜出卡 */
+    private void handleClear(final int timeMs, final String pose) {
+        if (isFinishing()) return;
+        final android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setText(mgPref().getString("player", ""));
+        input.setHint("玩家名（留空记作「无名侠」）");
+        new AlertDialog.Builder(this)
+                .setTitle("通关！用时 " + mgTime(timeMs))
+                .setView(input)
+                .setPositiveButton("记入排行", (d, w) -> {
+                    String n = input.getText() == null ? "" : input.getText().toString().trim();
+                    if (n.length() == 0) n = "无名侠";
+                    if (n.length() > 12) n = n.substring(0, 12);
+                    mgPref().edit().putString("player", n).apply();
+                    int rank = mgSaveClear(n, timeMs);
+                    showClearCard(n, rank, timeMs, pose);
+                })
+                .setNegativeButton("不记", (d, w) -> showClearCard("", 0, timeMs, pose))
+                .setCancelable(false)
+                .show();
+    }
+
+    private void showClearCard(String name, int rank, int timeMs, String pose) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("用时 ").append(mgTime(timeMs)).append('\n');
+        if (rank > 0) sb.append("名次 第 ").append(rank).append(" 名\n");
+        sb.append("玩家 ").append(name.length() == 0 ? "（未记录）" : name).append('\n');
+        if (pose != null && pose.length() > 0) sb.append("地图 ").append(pose).append('\n');
+        sb.append('\n').append("通关条件：诸穴按序踩满 · 蛇身仍压着起点 · 蛇头进入终点。");
+        showMgInfo("通关！", sb.toString(), "A 再来一局 · B 关闭");
+        mgCardKind = 3;
+    }
+
+    /** 网页回传结果：onResult = 死亡，onClear = 通关 */
     private final class GameBridge {
         @android.webkit.JavascriptInterface
         public void onResult(String json) {
             android.util.Log.i("DualPaneMini", "result " + json);
+        }
+
+        @android.webkit.JavascriptInterface
+        public void onClear(String json) {
+            android.util.Log.i("DualPaneMini", "clear " + json);
+            int ms = 0;
+            String pose = "";
+            try {
+                org.json.JSONObject o = new org.json.JSONObject(json);
+                ms = o.optInt("timeMs", 0);
+                pose = o.optString("pose", "");
+            } catch (Throwable ignored) {
+            }
+            final int t = ms;
+            final String p = pose;
+            runOnUiThread(() -> handleClear(t, p));
         }
     }
 

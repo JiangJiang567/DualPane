@@ -36,14 +36,6 @@
     var m = Math.floor(s / 60);
     return (m > 0 ? m + '分' : '') + (s % 60) + '秒';
   }
-  function recordScore(ms, len) {
-    var arr = loadScores();
-    arr.push({ t: Math.floor(ms), l: len, d: Date.now() });
-    arr.sort(function (a, b) { return b.t - a.t || b.l - a.l; });
-    arr = arr.slice(0, MAX_SCORES);
-    saveScores(arr);
-    return arr;
-  }
 
   /* ============================================================
    * 随机关卡构建
@@ -55,25 +47,40 @@
   function rnd(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
   function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
-  /** 本局呼吸节奏：1–3 组，组内宽度/重复/屏息随机，吸气与呼气速度随机 */
+  /**
+   * 本局呼吸节奏：**组数 1–9 随机**，呼气判定区从浅到深升序推进。
+   *
+   * 每组各自随机宽度/循环次数/是否屏息；先定所有组的宽度，再取它们的**公共合法区间**
+   * （exhaleCell 必须满足 3+吸气宽 ≤ cell ≤ 14−呼气宽），在其中铺开，
+   * 这样组序一定单调、不会被归一化夹成「忽深忽浅」。
+   */
   function buildRandomBreath() {
-    var n = rnd(1, 3);
+    var n = rnd(1, 9);
+    var widths = [];
+    var lo = 4, hi = 13;
+    var i;
+    for (i = 0; i < n; i++) {
+      var w = { iw: rnd(1, 2), ew: rnd(1, 2) };
+      widths.push(w);
+      lo = Math.max(lo, 3 + w.iw);
+      hi = Math.min(hi, 14 - w.ew);
+    }
+    if (hi < lo) hi = lo;
+
     var groups = [];
-    var prevCell = 0;
-    for (var i = 0; i < n; i++) {
-      var iw = rnd(1, 2);            // 吸气判定区宽度（2 更宽松）
-      var ew = rnd(1, 2);            // 呼气判定区宽度
-      var lo = 3 + iw;               // exhaleCell 合法下限
-      var hi = 14 - ew;              // 合法上限（MAX_SCALE-1-ew）
-      var cell = rnd(lo, hi);
-      // 多组时让呼气位置逐组递进，节奏有变化但不会互相压死
-      if (i > 0) cell = Math.max(cell, Math.min(hi, prevCell + rnd(1, 3)));
-      prevCell = cell;
+    var prev = lo;
+    for (i = 0; i < n; i++) {
+      var t = n === 1 ? Math.random() : i / (n - 1);
+      var jitter = n === 1 ? 0 : (Math.random() * 2 - 1) * Math.max(0.6, 2.5 / n);
+      var cell = Math.round(lo + t * (hi - lo) + jitter);
+      cell = Math.max(lo, Math.min(hi, cell));
+      cell = Math.max(cell, prev);   // 非递减：节奏只往深处推，不来回跳
+      prev = cell;
       groups.push({
         exhaleCell: cell,
         cycles: rnd(1, 2),
-        inhaleWidth: iw,
-        exhaleWidth: ew,
+        inhaleWidth: widths[i].iw,
+        exhaleWidth: widths[i].ew,
         hold: Math.random() < 0.2,   // 偶尔加一次屏息
         holdDuration: rnd(2, 3)
       });
@@ -94,14 +101,15 @@
   }
 
   /**
-   * 构建一局随机关卡 —— 0.1.86 起改成「人体母版大地图」。
+   * 构建一局随机关卡 —— 0.1.86 起用「人体母版大地图」，0.1.87 起改回可通关。
    *
    * 用 scripts/posegen 打包出来的 window.DPPose（母版 poses.ts + 光栅 raster.ts）：
    *  - 地形 = 母版剪影：剪影外全是岩壁，剪影内是肉身空地，整张 116×120 全身图；
-   *  - 穴位 = 每个躯体部位各放几个（大部位 2、小部位 1，约 33 个），彼此拉开距离；
+   *  - 终点 = 体内离起点最远的格（多在头顶或远端足端），**可正常通关**；
+   *  - 穴位 = 3~20 个随机，按「起点→终点」体内距离分档，序号升序（不绕路）；
    *  - 每个穴位**必被可破坏障碍封一圈**（8 邻域），想进去只能爆气破障；
    *  - 其余空地再按随机密度撒可破坏障碍（每局不同）；
-   *  - 终点丢进墙里 → 本局无通关，只比坚持时长与身长。
+   *  - 通关判定在游戏本体：诸穴按序踩满 + 蛇身仍压着起点 + 蛇头进入终点格。
    *
    * 不带 endless 标记 → loadLevel 里 endlessMgr 为 null，没有任何随机负面状态。
    */
@@ -110,7 +118,6 @@
     if (typeof window.__dpGenSnake !== 'function') return null;
     var lvl = window.__dpGenSnake({ speed: rnd(3, 5), obstacles: rnd(7, 14), cpCount: rnd(3, 6) });
     if (!lvl) return null;
-    lvl.end = { x: 0, y: 0 };
     lvl.endless = false;
     lvl.mode = 'full';
     lvl.breath = buildRandomBreath();
@@ -124,11 +131,12 @@
     var lvl = window.DPPose.build({
       seed: seed,
       speed: rnd(3, 5),
-      acupointsPerPart: 2
+      // 3~20 个穴位：沿「起点→终点」距离分档升序放置，路线天然向前推进
+      acupointCount: rnd(3, 20)
     });
     if (!lvl) return null;
 
-    // 呼吸节奏每局随机（方向 + 呼吸双线都要生效）
+    // 呼吸节奏每局随机（1~9 组；方向 + 呼吸双线都要生效）
     lvl.breath = buildRandomBreath();
     lvl.mode = 'full';
     lvl.endless = false;
@@ -138,7 +146,8 @@
       speed: lvl.snakeSpeed,
       breathGroups: lvl.breath.groups.length,
       pose: lvl.stats ? lvl.stats.poseName : '',
-      rate: lvl.stats ? lvl.stats.rate : 0
+      rate: lvl.stats ? lvl.stats.rate : 0,
+      endDist: lvl.stats ? lvl.stats.endDist : 0
     };
     return lvl;
   }
@@ -402,11 +411,12 @@
     document.body.appendChild(p);
     return p;
   }
-  var scorePanel = mkPanel('dp-scores', '坚持时间排行', '<div class="dp-list" id="dp-score-list"></div>');
+  var scorePanel = mkPanel('dp-scores', '通关排行', '<div class="dp-list" id="dp-score-list"></div>');
   var helpPanel = mkPanel('dp-help', '玩法说明', [
     '<div class="dp-help">',
-    '<p><b>地图</b>：每局随机抽一套人体母版全身图（站姿、马步、白鹤亮翅…），穴位遍布每个部位，且都被可破坏障碍封住，要爆气破开才吃得到。</p>',
-    '<p><b>目标</b>：每局随机生成一张图和一套呼吸节奏，没有终点。撞墙/撞障/紊乱失控即结束，比谁坚持更久、身体更长。</p>',
+    '<p><b>地图</b>：每局随机抽一套人体母版全身图（站姿、马步、白鹤亮翅…）；终点在体内离起点最远处，穴位 3~20 个沿路升序排布，且都被可破坏障碍封住，要爆气破开才吃得到。</p>',
+    '<p><b>通关</b>：按序踩完全部穴位点亮终点，且**蛇身仍压着起点**、蛇头进入终点格才算通关。蛇尾离开起点时终点会熄灭，吃食变长可以把起点重新接上。</p>',
+    '<p><b>排行</b>：只记通关，用时越短排名越高。</p>',
     '<p><b>双线操作</b>：左手走位，右手跟节奏——</p>',
     '<p>　· <b>方向</b>：十字键 / 摇杆 / WASD</p>',
     '<p>　· <b>呼吸</b>：按住「呼吸」键，在判定区内松开；命中降紊乱，失误涨紊乱</p>',
@@ -522,13 +532,16 @@
 
   function renderScores() {
     var arr = loadScores();
-    var html = '<div class="dp-row head"><span>名次</span><span>坚持时间</span><span>长度</span></div>';
+    var html = '<div class="dp-row head"><span>名次</span><span>用时</span><span>通关时间</span></div>';
     if (!arr.length) {
-      html += '<div class="dp-row"><span colspan="3" style="justify-content:center;color:#8fb5a2">还没有成绩，快去玩一局</span></div>';
+      html += '<div class="dp-row"><span colspan="3" style="justify-content:center;color:#8fb5a2">还没有通关记录</span></div>';
     } else {
       arr.forEach(function (r, i) {
+        var d = r.d ? new Date(r.d) : null;
+        var ds = d ? (d.getMonth() + 1) + '-' + d.getDate() + ' ' +
+          ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) : '';
         html += '<div class="dp-row"><span class="dp-rank">' + (i + 1) + '</span>'
-          + '<span>' + fmtTime(r.t) + '</span><span>' + r.l + ' 节</span></div>';
+          + '<span>' + fmtTime(r.t) + '</span><span>' + ds + '</span></div>';
       });
     }
     document.getElementById('dp-score-list').innerHTML = html;
@@ -567,23 +580,63 @@
   var t = document.getElementById('start-title');
   if (t) t.textContent = '气贯长蛇 · 彩蛋';
 
-  /* ---------- 死亡结算：轮询 status（bus/startLevel 都是闭包私有变量，拿不到） ---------- */
+  /* ---------- 结算：轮询 status（bus/startLevel 都是闭包私有变量，拿不到） ---------- */
   function onGameLost() {
     if (!running) return;
     running = false;
     var ms = game.timeMs || 0;
     var len = (game.snake && game.snake.length) || 0;
-    recordScore(ms, len);
-    showPop('坚持 ' + fmtTime(ms) + ' · 长度 ' + len + ' 节');
+    showPop('未通关 · 坚持 ' + fmtTime(ms) + ' · 长度 ' + len + ' 节');
     try {
       if (window.DPBridge && window.DPBridge.onResult) {
         window.DPBridge.onResult(JSON.stringify({ timeMs: Math.floor(ms), length: len }));
       }
     } catch (e) {}
   }
+
+  /**
+   * 通关结算。判定条件由游戏本体 evaluateEnd 负责：
+   *   诸穴按序踩满 + 蛇身仍压着起点 + 蛇头进入终点格。
+   * 这里只把用时报给 Android 记榜，并压掉网页自带的「经验 / 下一关」遮罩
+   * （结算改用原生通关卡，避免两套 UI 打架）。
+   */
+  function onGameWin() {
+    if (!running) return;
+    running = false;
+    var ms = game.timeMs || 0;
+    var len = (game.snake && game.snake.length) || 0;
+    showPop('通关！用时 ' + fmtTime(ms));
+    try {
+      if (window.DPBridge && window.DPBridge.onClear) {
+        window.DPBridge.onClear(JSON.stringify({
+          timeMs: Math.floor(ms),
+          length: len,
+          pose: (game.level && game.level.name) || ''
+        }));
+      }
+    } catch (e) {}
+    // 网页遮罩在蛇身消散后才出现（每节 90ms），持续压掉一段时间
+    var tries = 0;
+    var h = setInterval(function () {
+      hideGameOverlay();
+      if (++tries > 150) clearInterval(h);
+    }, 200);
+  }
+
   setInterval(function () {
-    if (running && game.status === 'lost') onGameLost();
-  }, 200);
+    if (!running) return;
+    if (game.status === 'winning' || game.status === 'won') onGameWin();
+    else if (game.status === 'lost') onGameLost();
+  }, 150);
+
+  /* 诸穴踩满却把起点甩出体外：终点熄灭，给一次不打断的提示 */
+  try {
+    if (game.bus && game.bus.on) {
+      game.bus.on('qi:startDetached', function () {
+        showPop('蛇尾已离开起点，终点熄灭 · 吃食变长可以重新接上');
+      });
+    }
+  } catch (e) {}
 
   /* ---------- Android 桥接对象 ---------- */
   var DP = {
@@ -603,8 +656,22 @@
         try {
           // skipManual：跳过秘籍手册；内部会 loadLevel(..., crossTier=false) + setMode('playing')
           window.__dpStartLevel(lvl, void 0, { skipManual: true });
+
+          // 进场身长：3~10 节随机。
+          // 本作不看修炼等级（旧包默认按「初学乍练」只给 1 节，练过的人又给 7/12 节），
+          // 这里统一覆盖成 3~10：先吃小食养身子，攒够 5 节以上才能爆气破障进去拿穴位奖励。
+          var startLen = rnd(3, 10);
+          try {
+            var sn = game.snake;
+            if (sn && sn.primeEntryGrowth) {
+              sn.growthQueue = [];          // 丢掉 loadLevel 按档位预置的那段
+              sn.primeEntryGrowth(startLen - 1);
+            }
+          } catch (e0) {}
+
           var m = lvl.__meta;
-          if (m) showPop('本局：障碍 ' + m.obstacles + ' · 穴位 ' + m.acupoints + ' · 呼吸 ' + m.breathGroups + ' 组');
+          if (m) showPop('本局：穴位 ' + m.acupoints + ' · 障碍 ' + m.obstacles
+            + ' · 呼吸 ' + m.breathGroups + ' 组 · 身长 ' + startLen + ' · 终点 ' + m.endDist + ' 步');
           return 'ok';
         } catch (e) {
           console.warn('[DP] startLevel 失败', e);
@@ -678,7 +745,9 @@
         disorder: game.disorder ? game.disorder.value : 0,
         phase: game.phase || '',
         status: game.status || '',
-        endless: !!game.endless
+        endless: !!game.endless,
+        endArmed: !!game.endActivated,
+        cpDone: game.cpOrderCounter || 0
       });
     },
     getScores: function () { return JSON.stringify(loadScores()); },
