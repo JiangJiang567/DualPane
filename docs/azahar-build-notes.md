@@ -2236,3 +2236,23 @@ llvm-strip.exe --strip-unneeded src/dualpane_agent/libdualpane3ds.so -o src/dual
 `llvm-nm -D` 核对 `Java_io_dualpane_app_Emulator3DS_nativeProgramId` 在 so 中（T 符号）。strip 后 36,150,792 字节，MD5 `cb80368841b839fcd5ab18448f385a5a`，已拷到 `E:/DualPane/app/src/main/jniLibs/arm64-v8a/`。旧 so（36,150,936）备份在 `E:/DualPane/build-backups/libdualpane3ds.so.bak-0.1.67`。
 
 **坑**：`nativeRotation()`（jni_3ds.cpp ~1165）里那段 `QueryScreenSourceSize`/portrait 判定在 ScreenRotate90 忽略 portrait 后变无用但无害（mode=3 时返回 0=不转），未删。Java `Emulator3DS.nativeScreenRotate` 档位 0/1/2/3 语义不变，默认从偏好读 `rot3ds`（历史默认 3，现等同不转）。
+
+## 0.1.89：切换内核必闪退（未初始化堆 + sink 释放顺序）
+
+真机：先载 NDS 再切 3DS，SIGABRT(6)，栈
+`nativeRunFrame → vector<unsigned char>::assign(jni_3ds.cpp:490) → __cxa_throw → std::terminate → abort`。
+重开进程单独载 3DS 正常。
+
+**改了三处上游副本（E:/Refs/azahar）：**
+- `src/video_core/renderer_opengl/renderer_opengl.h:111`
+  `std::array<ScreenInfo, 3> screen_infos;` → `screen_infos{};`
+  `TextureInfo::width/height` 没有默认初始化器，不写 `{}` 就是未初始化堆。首帧
+  `QueryScreenSourceSize` 把垃圾当纹理尺寸 → 画布上亿像素 → `g_cap.assign` 抛 length_error。
+- `src/dualpane_agent/jni_3ds.cpp` `ComputeCanvas()`：`sw/sh` 钳到 1..2048，越界回落 400×240。
+- `src/dualpane_agent/jni_3ds.cpp` `RequestCapture()`：画布 0 或 >256MB 跳过本帧并记日志；assign 包 try/catch。
+- `src/dualpane_agent/jni_3ds.cpp` `nativeRunFrame()`：整帧 try/catch，异常只记日志不再 terminate。
+- `src/dualpane_agent/jni_3ds.cpp` `nativeStop()` / `nativeInit()` 重载分支：先 `g_sink=nullptr` 再
+  `Sys().Shutdown()`。sink 所有权在 `DspInterface` 的 `unique_ptr` 里，`dsp_core.reset()` 会析构它，
+  旧代码在其后调 `g_sink->Clear()` 是对已析构对象加锁 + 清 vector。
+
+重链：`ninja dualpane3ds -j3`（6 个对象，23s）→ strip 36,152,616 字节 → `app/src/main/jniLibs/arm64-v8a/`。

@@ -76,8 +76,19 @@ final class AudioOut {
     void stop() {
         running = false;
         if (thread != null) {
-            thread.interrupt();
+            Thread t = thread;
             thread = null;
+            t.interrupt();
+            // 【0.1.89】必须等一下线程真的退出，不能只置标志就走人。
+            // 这个线程正在 JNI 里读内核音频（3DS 的 g_sink / melonDS 的 SPU），
+            // 主线程紧接着 release() 会把内核对象连同音频缓冲一起销毁 ——
+            // 线程还在里面就是 use-after-free，真机上表现为「切内核必闪退」。
+            // 300ms 是上限：正常情况下它在 4ms 的轮询粒度内就退了。
+            try {
+                t.join(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
         if (track != null) {
             try { track.pause(); track.flush(); track.release(); } catch (Exception ignored) {}

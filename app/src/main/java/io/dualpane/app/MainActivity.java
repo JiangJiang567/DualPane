@@ -2720,18 +2720,28 @@ public class MainActivity extends Activity {
 
     private void releaseEmulator() {
         romLoaded = false;
-        audio.stop();
-        StickTuning.reset();
-        if (emulator != null) {
-            emulator.release();
-            emulator = null;
-            // 退出游戏回到掌机界面：帧源还原成上屏小游戏，副屏不会停留在测试图案
-            if (server != null) {
-                if (miniCore != null) attachMiniGameSource();
-                else server.attachEmulator(null);
-            }
+        // 【0.1.89】顺序必须是「先断消费者、再放原生对象」。
+        // 旧写法是先 emulator.release()、后 attachEmulator(null)：中间那个窗口里
+        // 推流线程和游戏画面仍然持有旧内核的引用，拿到的是已经释放的 native 指针。
+        audio.stop();                       // 内部会 join 音频线程（不再只置标志）
+        if (server != null) {
+            server.attachEmulator(null);
         }
         EmulatorCoreHolder.set(null);
+        StickTuning.reset();
+        CoreSource old = emulator;
+        emulator = null;
+        if (old != null) {
+            try {
+                old.release();
+            } catch (Throwable e) {
+                CrashLog.note("release-core", e);
+            }
+        }
+        // 退出游戏回到掌机界面：帧源还原成上屏小游戏，副屏不会停留在测试图案
+        if (server != null && miniCore != null) {
+            attachMiniGameSource();
+        }
     }
 
     private String displayName(Uri uri) {
