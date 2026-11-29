@@ -8,6 +8,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -97,6 +98,10 @@ public class MainActivity extends Activity {
     private TextView homeBottomLabel;
     private String qrFor = "";
     private final Handler handler = new Handler(Looper.getMainLooper());
+    // 底部导航（0.1.77）
+    private Button navHome, navLibrary, navSettings;
+    private static final int NAV_ON = Color.parseColor("#2F6B4E");
+    private static final int NAV_OFF = Color.parseColor("#16241C");
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -374,7 +379,7 @@ public class MainActivity extends Activity {
             bootError = e;
         }
 
-        // ---- 三层页面（主页 / 游戏库 / 设置）----
+        // ---- 三层页面（主页 / 游戏库 / 设置）+ 底部导航（0.1.77）----
         pageSettings = settingsPage;
         homePage = buildHomePage();
         pageLibrary = buildLibraryPage();
@@ -391,7 +396,14 @@ public class MainActivity extends Activity {
         pageLibrary.setVisibility(android.view.View.GONE);
         loadLastPreview();
 
-        setContentView(root);
+        // 外框：页面区（root）+ 底部导航
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(Color.BLACK);
+        shell.addView(root, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        shell.addView(buildBottomNav());
+        setContentView(shell);
 
         // WebRTC 改成按需初始化：要建 EGL 上下文和 PeerConnectionFactory，
         // 放在启动路径上既慢又容易在个别机型上崩，等副屏真请求 RTC 时再建。
@@ -496,16 +508,75 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** 现代化按钮：圆角卡片 + 深色渐变底 + 描边，所有页面统一走这里（0.1.77） */
     private Button button(String text, android.view.View.OnClickListener listener) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextSize(14f);
+        b.setTextSize(13f);
+        b.setTextColor(Color.rgb(232, 244, 236));
+        b.setAllCaps(false);
+        b.setMinHeight(dp(38));
+        b.setPadding(dp(12), dp(6), dp(12), dp(6));
         b.setOnClickListener(listener);
+        android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
+        sld.addState(new int[]{android.R.attr.state_pressed}, cardBg("#2F6B4E", "#2A5D45"));
+        sld.addState(new int[]{}, cardBg("#1E3329", "#17281F"));
+        b.setBackground(sld);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(8, 0, 8, 0);
+        lp.setMargins(dp(5), dp(3), dp(5), dp(3));
         b.setLayoutParams(lp);
         return b;
+    }
+
+    /** 卡片背景工厂：圆角 + 描边 + 上下渐变，供按钮/导航复用 */
+    private android.graphics.drawable.Drawable cardBg(String top, String bottom) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.parseColor(top), Color.parseColor(bottom)});
+        g.setCornerRadius(dp(10));
+        g.setStroke(dp(1), Color.parseColor("#3D6B52"));
+        return g;
+    }
+
+    /** 底部导航栏：主页 / 游戏库 / 设置，常驻三栏 */
+    private View buildBottomNav() {
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setBackgroundColor(Color.parseColor("#0C1510"));
+        nav.setPadding(dp(6), dp(6), dp(6), dp(6));
+        navHome = navBtn("主页", v -> showHome());
+        navLibrary = navBtn("游戏库", v -> showLibrary());
+        navSettings = navBtn("设置", v -> showSettings());
+        for (Button b : new Button[]{navHome, navLibrary, navSettings}) {
+            nav.addView(b, new LinearLayout.LayoutParams(0, dp(46), 1f));
+        }
+        updateNav(0);
+        return nav;
+    }
+
+    private Button navBtn(String text, android.view.View.OnClickListener tap) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(14f);
+        b.setTextColor(Color.rgb(232, 244, 236));
+        b.setAllCaps(false);
+        b.setOnClickListener(tap);
+        return b;
+    }
+
+    /** index: 0主页 1游戏库 2设置 */
+    private void updateNav(int index) {
+        Button[] all = {navHome, navLibrary, navSettings};
+        for (int i = 0; i < all.length; i++) {
+            if (all[i] == null) continue;
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+            g.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+            g.setColor(i == index ? NAV_ON : NAV_OFF);
+            g.setCornerRadius(dp(8));
+            g.setStroke(dp(1), i == index ? Color.parseColor("#F0C060") : Color.parseColor("#2A3A30"));
+            all[i].setBackground(g);
+        }
     }
 
     private int dp(float v) {
@@ -513,14 +584,15 @@ public class MainActivity extends Activity {
                 android.util.TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
     }
 
-    /** 设置页的分组小标题：一条淡分割线 + 一行说明，别再用大标题把页面切得七零八落。 */
+    /** 分区标题：左侧金色竖条 + 标题，现代化分组视觉 */
     private TextView sectionHeader(String text) {
         TextView tv = new TextView(this);
-        tv.setText("— " + text + " —");
-        tv.setTextColor(Color.parseColor("#66FFFFFF"));
-        tv.setTextSize(12f);
-        tv.setGravity(Gravity.CENTER);
-        tv.setPadding(0, dp(18), 0, dp(2));
+        tv.setText("▍ " + text);
+        tv.setTextColor(Color.parseColor("#F0C060"));
+        tv.setTextSize(14f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setGravity(Gravity.START);
+        tv.setPadding(dp(6), dp(16), 0, dp(6));
         return tv;
     }
 
@@ -850,6 +922,7 @@ public class MainActivity extends Activity {
             pageLibrary.setVisibility(android.view.View.VISIBLE);
             refreshLibrary();
         }
+        updateNav(1);
     }
 
     /** 主页「开始游戏」：已选过 ROM 就直接进游戏画面，没选过就先进游戏库挑。 */
@@ -970,12 +1043,14 @@ public class MainActivity extends Activity {
             pageSettings.setVisibility(android.view.View.VISIBLE);
             refreshStreamInfo();
         }
+        updateNav(2);
     }
 
     private void showHome() {
         if (pageSettings != null) pageSettings.setVisibility(android.view.View.GONE);
         if (pageLibrary != null) pageLibrary.setVisibility(android.view.View.GONE);
         if (homePage != null) homePage.setVisibility(android.view.View.VISIBLE);
+        updateNav(0);
     }
 
     /** 本机可被局域网访问的 IPv4：优先 Wi-Fi（wlan0），拿不到再看其它网卡 */
