@@ -35,6 +35,8 @@ public final class MiniGameActivity extends Activity {
     private MiniGameMapping mapping;
     private final Set<Integer> heldPhysical = new CopyOnWriteArraySet<>();
     private TextView statusText;
+    private MiniGameCore miniCore;
+    private CoreSource savedCore;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -63,6 +65,23 @@ public final class MiniGameActivity extends Activity {
         web.loadUrl("file:///android_asset/minigame/game.html");
         root.addView(web, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // ---- 副屏接入：把 WebView 画面注册成"上屏"帧源，复用现有推流链路 ----
+        try {
+            savedCore = EmulatorCoreHolder.core();
+            miniCore = new MiniGameCore(web);
+            EmulatorCoreHolder.set(miniCore);
+            MjpegServer srv = MjpegServer.current();
+            if (srv != null) {
+                srv.attachEmulator(miniCore);
+                srv.setKernelInfo("彩蛋小游戏", "气贯长蛇 · 无尽");
+            }
+            // 副屏默认投上屏（小游戏画面），沿用 RemoteProfile
+            RemoteProfile rp = RemoteProfile.get();
+            rp.setFromHost(() -> rp.sid = RemoteProfile.SID_TOP);
+        } catch (Throwable e) {
+            android.util.Log.w("DualPaneMini", "副屏帧源注册失败: " + e);
+        }
 
         // ---- 状态条 ----
         statusText = new TextView(this);
@@ -241,6 +260,34 @@ public final class MiniGameActivity extends Activity {
     protected void onPause() {
         super.onPause();
         js("DP.boost(false)");
+    }
+
+    /** 退出时恢复原来的内核帧源，避免影响之后载入 ROM */
+    private void restoreCore() {
+        if (miniCore == null) return;
+        miniCore.close();
+        try {
+            EmulatorCoreHolder.set(savedCore);
+            MjpegServer srv = MjpegServer.current();
+            if (srv != null) {
+                srv.attachEmulator(savedCore);
+                srv.setKernelInfo("", "");
+            }
+        } catch (Throwable ignored) {
+        }
+        miniCore = null;
+    }
+
+    @Override
+    public void onBackPressed() {
+        restoreCore();
+        super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        restoreCore();
+        super.onDestroy();
     }
 
     /** 键位设置面板：列表 + 点按录制（复用 3DS 按键映射页的交互，动作集换成小游戏的） */
