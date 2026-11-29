@@ -1083,7 +1083,9 @@ public class EmulatorActivity extends Activity {
             if (bmp == null || getWidth() == 0 || getHeight() == 0) return;
             if (matrixDirty) buildMatrix();
             // 0.1.90：滤镜开着且 shader 可用时由 shader 画完（含旋转/镜像/反拉伸），否则走原路径
-            boolean drawn = filterMode != FILTER_OFF && drawFiltered(canvas);
+            // 0.1.93：判断不能只看 filterMode —— 只开色彩（filterMode=OFF、tintMode!=OFF）时
+            // 也要走 shader（内部会切成 FILTER_PLAIN 直通档），否则色彩档形同虚设。
+            boolean drawn = drawFiltered(canvas);
             if (!drawn) {
                 paint.setFilterBitmap(!pixelPerfect);
                 canvas.drawBitmap(bmp, mtx, paint);
