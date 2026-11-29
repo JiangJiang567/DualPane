@@ -341,10 +341,16 @@ bool CompileVertexFragmentProgram(GLuint& result,
     {
         glBindAttribLocation(result, target.Location, target.Name);
     }
+#ifdef __ANDROID__
+    // 0.1.92：GLES 没有 glBindFragDataLocation。输出槽位改由 shader 里的
+    // layout(location = N) 决定，这里只需把参数吃掉（目标列表见各 GPU_*.cpp 的调用处）。
+    (void)fragmentOutAttrs;
+#else
     for (const AttributeTarget& target : fragmentOutAttrs)
     {
         glBindFragDataLocation(result, target.Location, target.Name);
     }
+#endif
 
     linkingSucess = LinkProgram(result, shaders, 2);
 

@@ -86,6 +86,20 @@ public final class Emulator3DS implements CoreSource {
         return quality;
     }
 
+    /**
+     * 0.1.90 纹理采样：0 = 双三次（倍率>1 时默认，3D 贴图柔和），
+     * 1 = 最近邻（菜单/对话框文字明显更锐，代价是 3D 贴图带锯齿）。载入前设，重载生效。
+     */
+    private static int uiSharp = 0;
+
+    public static void setUiSharp(int v) {
+        uiSharp = v == 0 ? 0 : 1;
+    }
+
+    public static int uiSharp() {
+        return uiSharp;
+    }
+
     /** 屏幕旋转：0 不转 / 1 顺时针 / 2 逆时针 / 3 自动（纵向 framebuffer 默认逆时针）。实时生效。 */
     private static int rotate = 3;
 
@@ -163,6 +177,7 @@ public final class Emulator3DS implements CoreSource {
         }
         nativeSetQuality(quality);
         nativeSetAA(aa);
+        nativeSetUiSharp(uiSharp);
         nativeSetScreenRotate(rotate);
         nativeSetScreenFlip(flip ? 1 : 0);
         nativeSetLayoutLandscape(layoutLandscape ? 1 : 0);
@@ -341,6 +356,9 @@ public final class Emulator3DS implements CoreSource {
 
     /** 内部渲染倍率（1~4），必须在 nativeInit 之前调用，重载 ROM 才生效。 */
     private static native void nativeSetQuality(int scale);
+
+    /** 0.1.90 纹理采样（0 双三次 / 1 最近邻），必须在 nativeInit 之前调用。 */
+    private static native void nativeSetUiSharp(int on);
 
     /** 抗锯齿（0/1/2），必须在 nativeInit 之前调用。 */
     private static native void nativeSetAA(int level);

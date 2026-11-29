@@ -1,4 +1,10 @@
-#version 140
+#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler2DArray;
+precision highp usampler2DArray;
+
 
 uniform usampler2DArray CurTexture;
 uniform sampler2DArray Capture128Texture;
@@ -18,16 +24,16 @@ layout(std140) uniform uConfig
 
 uniform int uRenderMode; // 0=opaque 1=translucent 2=shadowmask
 
-smooth in vec4 fColor;
-smooth in vec2 fTexcoord;
+in vec4 fColor;
+in vec2 fTexcoord;
 flat in ivec3 fPolygonAttr;
 
 #ifdef WBuffer
-smooth in float fZ;
+in float fZ;
 #endif
 
-out vec4 oColor;
-out vec4 oAttr;
+layout(location = 0) out vec4 oColor;
+layout(location = 1) out vec4 oAttr;
 
 vec4 FinalColor()
 {

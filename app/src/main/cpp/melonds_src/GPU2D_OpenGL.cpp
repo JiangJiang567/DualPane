@@ -27,6 +27,23 @@ namespace melonDS
 using Platform::Log;
 using Platform::LogLevel;
 
+#ifdef __ANDROID__
+// 0.1.92：GLES 没有 A1R5G5B5，调色板/精灵位图上传前要重排成 R5G5B5A1
+// （理由同 GPU_OpenGL.cpp 的 GlesSwap1555）
+#include <vector>
+static const void* GlesSwap1555(const void* src, size_t count)
+{
+    static thread_local std::vector<u16> buf;
+    buf.resize(count);
+    const u16* s = static_cast<const u16*>(src);
+    for (size_t i = 0; i < count; i++) buf[i] = BSwap1555(s[i]);
+    return buf.data();
+}
+#define DP_TEX1555(p, n) GlesSwap1555((p), (n))
+#else
+#define DP_TEX1555(p, n) (p)
+#endif
+
 #include "OpenGL_shaders/2DLayerPreVS.h"
 #include "OpenGL_shaders/2DLayerPreFS.h"
 #include "OpenGL_shaders/2DSpritePreVS.h"
@@ -734,7 +751,7 @@ void GLRenderer2D::UpdateAndRender(int line)
 
         glBindTexture(GL_TEXTURE_2D, PalTex_BG);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1+(4*16), GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV,
-                        TempPalBuffer);
+                        DP_TEX1555(TempPalBuffer, 256 * (1 + (4*16))));
     }
 
     GPU.PaletteDirty &= ~palmask;
@@ -788,7 +805,8 @@ void GLRenderer2D::UpdateAndRender(int line)
 
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, PalTex_OBJ);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1+16, GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV, TempPalBuffer);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1+16, GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV,
+                        DP_TEX1555(TempPalBuffer, 256 * (1 + 16)));
 
         PrerenderSprites();
 

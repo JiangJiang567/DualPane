@@ -37,6 +37,54 @@ public interface CoreSource {
         return frame(sid);
     }
 
+    /**
+     * 0.1.91 「活图」：直接复用内核手里那张 Bitmap，**不新建**。
+     *
+     * 为什么要有它：snapshot() 每帧新建一张（NDS 256×192=196KB、3DS 2x 双屏约 3.5MB），
+     * 60fps 下每秒几十上百 MB 的堆分配，GC 抖动会直接吃掉帧时间。
+     *
+     * 前提是能把「这张图变了」告诉硬件加速 Canvas（见 {@link #notifyPixelsChanged}），
+     * 否则 Canvas 会一直用它缓存的旧纹理 —— 这就是历史上「复用 Bitmap 双屏全黑」的根因。
+     * 拿不到通知渠道时退回 snapshot()，宁可多拷一张也不能卡画面。
+     */
+    default Bitmap snapshotLive(String sid) {
+        Bitmap f = frame(sid);
+        if (f == null || !notifyPixelsChanged(f)) return snapshot(sid);
+        return f;
+    }
+
+    /**
+     * 让硬件加速 Canvas 丢掉这张图的纹理缓存（内部是 Bitmap.generationId++）。
+     * 该方法是 @UnsupportedAppUsage 的公开方法，不在 SDK 桩里，只能反射；
+     * 被拦（灰名单变更/厂商阉割）时返回 false，调用方自动退回拷贝路径。
+     */
+    static boolean notifyPixelsChanged(Bitmap b) {
+        if (b == null) return false;
+        try {
+            java.lang.reflect.Method m = NotifyHolder.M;
+            if (m == null) return false;
+            m.invoke(b);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 反射结果只解析一次；null 表示这台机器上拿不到（调用方会退回拷贝路径）。 */
+    final class NotifyHolder {
+        static final java.lang.reflect.Method M = find();
+
+        private static java.lang.reflect.Method find() {
+            try {
+                java.lang.reflect.Method m = Bitmap.class.getDeclaredMethod("notifyPixelsChanged");
+                m.setAccessible(true);
+                return m;
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+    }
+
     Bitmap top();
 
     Bitmap bottom();

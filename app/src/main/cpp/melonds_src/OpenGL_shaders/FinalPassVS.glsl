@@ -1,4 +1,5 @@
-#version 140
+#version 300 es
+
 
 layout(std140) uniform ubFinalPassConfig
 {
@@ -16,7 +17,7 @@ layout(std140) uniform ubFinalPassConfig
 
 in vec2 vPosition;
 
-smooth out vec3 fTexcoord;
+out vec3 fTexcoord;
 
 void main()
 {

@@ -1,10 +1,11 @@
-#version 140
+#version 300 es
+
 
 uniform int uScaleFactor;
 
 in vec2 vPosition;
 
-smooth out vec4 fTexcoord;
+out vec4 fTexcoord;
 
 void main()
 {

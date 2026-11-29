@@ -1,4 +1,10 @@
-#version 140
+#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler2DArray;
+precision highp usampler2DArray;
+
 
 uniform usampler2D VRAMTex;
 uniform sampler2D PalTex;
@@ -21,9 +27,9 @@ layout(std140) uniform ubBGConfig
 
 uniform int uCurBG;
 
-smooth in vec2 fTexcoord;
+in vec2 fTexcoord;
 
-out vec4 oColor;
+layout(location = 0) out vec4 oColor;
 
 vec4 GetBGPalEntry(int layer, int pal, int id)
 {

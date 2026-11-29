@@ -56,6 +56,8 @@ public class MainActivity extends Activity {
     private Button autoLoadBtn;
     private Button qualityBtn;
     private Button aaBtn;
+    private Button texBtn;
+    private Button ndsQBtn;
     private Button rotBtn;
     private Button flipBtn;
     private boolean autoLoadEnabled;
@@ -342,6 +344,19 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         left.addView(rowQ);
 
+        // 0.1.90：纹理采样（3DS 侧）。双三次柔和 / 最近邻让菜单与对话框文字更锐
+        LinearLayout rowQ2 = new LinearLayout(this);
+        rowQ2.setOrientation(LinearLayout.HORIZONTAL);
+        rowQ2.setGravity(Gravity.CENTER);
+        rowQ2.setPadding(0, 10, 0, 0);
+        texBtn = button("", v -> toggle3dsTexture());
+        rowQ2.addView(texBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        ndsQBtn = button("", v -> cycleNdsQuality());
+        rowQ2.addView(ndsQBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        left.addView(rowQ2);
+
         // 状态行挂在主页，设置页不再重复放一份
 
         // 副屏与推流：二维码、网址、端口、在线设备都搬到这里（主界面不再挂二维码）
@@ -518,6 +533,8 @@ public class MainActivity extends Activity {
 
         // 3DS 内部渲染倍率读回上次设定，同时给按钮刷文案
         Emulator3DS.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("q3ds", 2));
+        Emulator3DS.setUiSharp(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("tex3ds", 0));
+        EmulatorCore.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("qnds", 2));
         Emulator3DS.setAA(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("aa3ds", 0));
         Emulator3DS.setScreenRotate(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("rot3ds", 3));
         Emulator3DS.setScreenFlip(getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("flip3ds", false));
@@ -826,13 +843,14 @@ public class MainActivity extends Activity {
         slp.topMargin = dp(96);
         layer.addView(stick, slp);
 
-        // 左侧：切屏按钮 + 当前屏提示
-        padSwitchBtn = padBtn("上屏", dp(60), dp(30), "switch");
+        // 左侧：切屏按钮 —— 0.1.90 提到 L 右边，与游戏内一致（原来夹在摇杆和十字键中间，
+        // 既挤又容易误触）。顶行变成 [L][切屏]，下面的提示文字跟着上移。
+        padSwitchBtn = padBtn("上屏", dp(56), dp(30), "switch");
         android.widget.FrameLayout.LayoutParams swLp =
-                new android.widget.FrameLayout.LayoutParams(dp(64), dp(32));
+                new android.widget.FrameLayout.LayoutParams(dp(56), dp(30));
         swLp.gravity = Gravity.START | Gravity.TOP;
-        swLp.leftMargin = dp(8);
-        swLp.topMargin = dp(212);
+        swLp.leftMargin = dp(66);   // 8(L 左边距) + 52(L 宽) + 6(间距)
+        swLp.topMargin = dp(10);    // 与 L 同一行
         layer.addView(padSwitchBtn, swLp);
 
         padHint = new TextView(this);
@@ -840,10 +858,10 @@ public class MainActivity extends Activity {
         padHint.setTextSize(11f);
         padHint.setGravity(Gravity.CENTER);
         android.widget.FrameLayout.LayoutParams hlp =
-                new android.widget.FrameLayout.LayoutParams(dp(100), ViewGroup.LayoutParams.WRAP_CONTENT);
+                new android.widget.FrameLayout.LayoutParams(dp(124), ViewGroup.LayoutParams.WRAP_CONTENT);
         hlp.gravity = Gravity.START | Gravity.TOP;
         hlp.leftMargin = dp(2);
-        hlp.topMargin = dp(250);
+        hlp.topMargin = dp(44);     // 顶行（L+切屏）下方
         layer.addView(padHint, hlp);
 
         // 左侧：十字键（底部）
@@ -2370,15 +2388,49 @@ public class MainActivity extends Activity {
                 Toast.LENGTH_SHORT).show();
     }
 
-    /** 3DS 画质：3DS 内部按 N 倍分辨率渲染再缩到屏幕，1=原生硬边，2/3=细节更多、更耗电。 */
+    /**
+     * 3DS 画质：3DS 内部按 N 倍分辨率渲染再缩到屏幕，1=原生硬边，2/3=细节更多、更耗电。
+     * 0.1.91：补 4x，并在提示里报「抓帧像素 vs 屏宽」——等于屏幕宽度的档位就是 1:1，再高只是超采样。
+     */
     private void cycle3dsQuality() {
         int q = Emulator3DS.quality() + 1;
-        if (q > 3) q = 1;
+        if (q > 4) q = 1;
         Emulator3DS.setQuality(q);
         getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("q3ds", q).apply();
         updateQualityBtn();
-        Toast.makeText(this, q == 1 ? "3DS 画质：原生 1x（最省电）"
-                        : (q == 2 ? "3DS 画质：2x 超采样（推荐）" : "3DS 画质：3x 超采样（最吃性能）"),
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int capW = 400 * q;
+        String ratio = capW >= screenW ? "≈1:1 或更高" : String.format("%.2fx 放大", screenW / (float) capW);
+        Toast.makeText(this, "3DS 画质：" + q + "x（抓帧 " + capW + "×" + (240 * q)
+                        + "，屏宽 " + screenW + "，" + ratio + "）",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** 0.1.90：3DS 纹理采样 —— 双三次（柔和）/ 最近邻（菜单文字更锐）。重载 ROM 生效。 */
+    private void toggle3dsTexture() {
+        int v = Emulator3DS.uiSharp() == 0 ? 1 : 0;
+        Emulator3DS.setUiSharp(v);
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("tex3ds", v).apply();
+        updateQualityBtn();
+        Toast.makeText(this, v == 1
+                        ? "3DS 纹理：最近邻（文字更锐，3D 贴图带锯齿，重载生效）"
+                        : "3DS 纹理：双三次（3D 更柔和，重载生效）",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * 0.1.92：NDS 画质 = melonDS GL 渲染器的内部倍率。
+     * 软渲染下这个开关不改变任何东西（写死 256×192），日志里会显示「渲染：软 256×192」。
+     */
+    private void cycleNdsQuality() {
+        int q = EmulatorCore.quality() + 1;
+        if (q > 4) q = 1;
+        EmulatorCore.setQuality(q);
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("qnds", q).apply();
+        updateQualityBtn();
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        Toast.makeText(this, "NDS 画质：" + q + "x（抓帧 " + (256 * q) + "×" + (192 * q)
+                        + "，屏宽 " + screenW + "，重载 ROM 生效）",
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -2386,6 +2438,12 @@ public class MainActivity extends Activity {
         if (qualityBtn == null) return;
         int q = Emulator3DS.quality();
         qualityBtn.setText(q == 1 ? "3DS 画质：1x 原生" : "3DS 画质：" + q + "x（重载生效）");
+        if (texBtn != null) {
+            texBtn.setText(Emulator3DS.uiSharp() == 0 ? "纹理：双三次" : "纹理：最近邻");
+        }
+        if (ndsQBtn != null) {
+            ndsQBtn.setText("NDS 画质：" + EmulatorCore.quality() + "x");
+        }
         if (aaBtn != null) {
             int a = Emulator3DS.aa();
             aaBtn.setText(a == 0 ? "抗锯齿：关" : (a == 1 ? "抗锯齿：2x" : "抗锯齿：4x"));

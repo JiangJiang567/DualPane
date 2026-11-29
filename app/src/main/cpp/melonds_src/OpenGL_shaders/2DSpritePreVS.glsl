@@ -1,4 +1,5 @@
-#version 140
+#version 300 es
+
 
 struct sOAM
 {
@@ -27,7 +28,7 @@ in ivec2 vPosition;
 in int vSpriteIndex;
 
 flat out int fSpriteIndex;
-smooth out vec2 fTexcoord;
+out vec2 fTexcoord;
 
 void main()
 {

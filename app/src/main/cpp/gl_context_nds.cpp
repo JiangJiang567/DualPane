@@ -3,7 +3,8 @@
 #include "gl_context_nds.h"
 
 #include <EGL/egl.h>
-#include <GLES3/gl3.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl32.h>
 
 #include <cstdio>
 #include <mutex>
@@ -64,14 +65,40 @@ bool InitGL()
     s_surface = eglCreatePbufferSurface(s_display, config, surf_attr);
     if (s_surface == EGL_NO_SURFACE) return false;
 
-    const EGLint ctx_attr[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
-    s_context = eglCreateContext(s_display, config, EGL_NO_CONTEXT, ctx_attr);
+    // 0.1.92：melonDS 的 GL 后端用到 glColorMaski / glFramebufferTexture，
+    // 这两个是 GLES 3.2 才进核心（之前只有 EXT_draw_buffers_indexed / EXT_geometry_shader）。
+    // 所以优先要 3.2，拿不到再退 3.0——退回去时下面会验版本，验不过就当没有 GL 用软渲染，
+    // 否则会在 glColorMaski 上空指针崩溃。
+    const EGLint ctx32[] = {
+        EGL_CONTEXT_MAJOR_VERSION, 3,
+        EGL_CONTEXT_MINOR_VERSION, 2,
+        EGL_NONE,
+    };
+    s_context = eglCreateContext(s_display, config, EGL_NO_CONTEXT, ctx32);
+    if (s_context == EGL_NO_CONTEXT) {
+        const EGLint ctx30[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+        s_context = eglCreateContext(s_display, config, EGL_NO_CONTEXT, ctx30);
+    }
     if (s_context == EGL_NO_CONTEXT) {
         // 拿不到 ES3 就别勉强：melonDS 的 GL 渲染器要纹理数组，ES2 跑不了
         return false;
     }
 
-    return eglMakeCurrent(s_display, s_surface, s_surface, s_context);
+    if (!eglMakeCurrent(s_display, s_surface, s_surface, s_context)) return false;
+
+    // 版本复核：驱动可能把 3.2 请求降级成 3.0
+    const char* ver = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    int vmaj = 0, vmin = 0;
+    if (ver) std::sscanf(ver, "OpenGL ES %d.%d", &vmaj, &vmin);
+    if (vmaj < 3 || (vmaj == 3 && vmin < 2)) {
+        std::fprintf(stderr, "[DP] GLES 版本不足 3.2（%s），GL 渲染器不可用\n", ver ? ver : "?");
+        eglMakeCurrent(s_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroyContext(s_display, s_context);
+        s_context = EGL_NO_CONTEXT;
+        return false;
+    }
+    std::fprintf(stderr, "[DP] GLES 上下文就绪：%s\n", ver);
+    return true;
 }
 
 void MakeCurrent()

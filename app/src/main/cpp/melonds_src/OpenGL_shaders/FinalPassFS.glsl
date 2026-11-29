@@ -1,4 +1,10 @@
-#version 140
+#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler2DArray;
+precision highp usampler2DArray;
+
 
 uniform sampler2D MainInputTexA;
 uniform sampler2D MainInputTexB;
@@ -18,10 +24,10 @@ layout(std140) uniform ubFinalPassConfig
     float uAuxColorFactor;
 };
 
-smooth in vec3 fTexcoord;
+in vec3 fTexcoord;
 
-out vec4 oTopColor;
-out vec4 oBottomColor;
+layout(location = 0) out vec4 oTopColor;
+layout(location = 1) out vec4 oBottomColor;
 
 ivec3 MasterBrightness(ivec3 color, int brightmode, int evy)
 {

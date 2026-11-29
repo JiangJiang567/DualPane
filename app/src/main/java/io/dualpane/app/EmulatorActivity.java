@@ -6,12 +6,14 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
@@ -137,6 +139,9 @@ public class EmulatorActivity extends Activity {
     private String bottomSid = "nds.bottom";
     private int lastShown = -1;
     private boolean pixelPerfect = true;
+    /** 0.1.90 前端滤镜档位：0=关（原路径）1=保边 2=锐利(Catmull-Rom) */
+    private int currentFilter = 0;
+    private TextView filterBtn;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -149,9 +154,11 @@ public class EmulatorActivity extends Activity {
                 // generationId 缓存纹理，直接复用会永远停在第一帧（真机全黑）。
                 if (f != lastShown) {
                     lastShown = f;
-                    Bitmap t = c.snapshot(topSid);
+                    // 0.1.91：走「活图」，不再每帧新建 Bitmap（NDS 196KB/屏、3DS 最高 3.5MB/屏，
+                    // 60fps 双屏的分配量足以把 GC 抖动带进帧时间）。拿不到 genId 通知时自动退回拷贝。
+                    Bitmap t = c.snapshotLive(topSid);
                     if (t != null) topView.setBitmap(t);
-                    Bitmap b = c.snapshot(bottomSid);
+                    Bitmap b = c.snapshotLive(bottomSid);
                     if (b != null) bottomView.setBitmap(b);
                     // 出帧后画幅可能变（换 ROM / 宽屏游戏 / 内核改旋转）：变了就重排一次
                     if (geomSignature() != lastGeomSig) {
@@ -241,6 +248,13 @@ public class EmulatorActivity extends Activity {
         pixelPerfect = pref.getBoolean("pixelPerfect", true);
         topView.setPixelPerfect(pixelPerfect);
         bottomView.setPixelPerfect(pixelPerfect);
+
+        // 0.1.90：前端滤镜。NDS 默认「保边」（256×192 放大 3.9 倍，纯双线性整片糊、
+        // 纯最近邻像素宽窄不匀）；3DS 默认「锐利」（Catmull-Rom，800→1080 收边）。
+        currentFilter = pref.getInt(is3ds ? "filter3ds" : "filternds",
+                is3ds ? ScreenView.FILTER_SHARP : ScreenView.FILTER_EDGE);
+        topView.setFilterMode(currentFilter);
+        bottomView.setFilterMode(currentFilter);
 
         modeBtn = new TextView(this);
         modeBtn.setTextColor(Color.parseColor("#CCFFFFFF"));
@@ -343,8 +357,8 @@ public class EmulatorActivity extends Activity {
         if (c != null && c.isReady()) {
             topSid = c.sids()[0];
             bottomSid = c.touchSid();
-            Bitmap t = c.snapshot(topSid);
-            Bitmap b = c.snapshot(bottomSid);
+            Bitmap t = c.snapshotLive(topSid);
+            Bitmap b = c.snapshotLive(bottomSid);
             if (t != null) topView.setBitmap(t);
             if (b != null) bottomView.setBitmap(b);
             hintBase = c instanceof Emulator3DS
@@ -731,6 +745,85 @@ public class EmulatorActivity extends Activity {
         private final float[] pt = new float[2];
         private boolean matrixDirty = true;
 
+        // ---- 0.1.90：前端滤镜（AGSL / RuntimeShader，API 31+；不可用则自动退回原路径）----
+        /** 0 = 原路径（由 pixelPerfect 决定最近邻/双线性），1 = 保边，2 = Catmull-Rom */
+        static final int FILTER_OFF = 0;
+        static final int FILTER_EDGE = 1;
+        static final int FILTER_SHARP = 2;
+        private int filterMode = FILTER_OFF;
+        private final Paint fpaint = new Paint();
+        private final RectF dstRect = new RectF();
+        private android.graphics.RuntimeShader shEdge, shSharp;
+        private BitmapShader bsh;
+        private Bitmap bshSrc;
+
+        /**
+         * 保边滤波（NDS 主力）：平坦处双线性，边缘处直接取最近邻。
+         * 为什么不是纯最近邻：256→1080 是 3.9 倍非整数，纯最近邻会让某些像素宽 4px、某些宽 3px，
+         * 移动时抖动；纯双线性又整片发糊。按 2×2 邻居的亮度落差判断"是不是边"，
+         * 只在高对比处锁定像素格，其余交给双线性。
+         */
+        private static final String AGSL_EDGE =
+                "uniform shader uTex;\n"
+                        + "uniform float uA, uB, uC, uD, uE, uF;\n"
+                        + "float2 toTex(float2 c) {\n"
+                        + "  return float2(uA * c.x + uC * c.y + uE, uB * c.x + uD * c.y + uF);\n"
+                        + "}\n"
+                        + "half4 main(float2 coord) {\n"
+                        + "  float2 p = toTex(coord) - 0.5;\n"
+                        + "  float2 g = floor(p);\n"
+                        + "  float2 f = p - g;\n"
+                        + "  half4 c00 = uTex.eval(g + float2(0.5, 0.5));\n"
+                        + "  half4 c10 = uTex.eval(g + float2(1.5, 0.5));\n"
+                        + "  half4 c01 = uTex.eval(g + float2(0.5, 1.5));\n"
+                        + "  half4 c11 = uTex.eval(g + float2(1.5, 1.5));\n"
+                        + "  half4 bil = mix(mix(c00, c10, half(f.x)), mix(c01, c11, half(f.x)), half(f.y));\n"
+                        + "  float l00 = 0.299 * float(c00.r) + 0.587 * float(c00.g) + 0.114 * float(c00.b);\n"
+                        + "  float l10 = 0.299 * float(c10.r) + 0.587 * float(c10.g) + 0.114 * float(c10.b);\n"
+                        + "  float l01 = 0.299 * float(c01.r) + 0.587 * float(c01.g) + 0.114 * float(c01.b);\n"
+                        + "  float l11 = 0.299 * float(c11.r) + 0.587 * float(c11.g) + 0.114 * float(c11.b);\n"
+                        + "  float hi = max(max(l00, l10), max(l01, l11));\n"
+                        + "  float lo = min(min(l00, l10), min(l01, l11));\n"
+                        + "  half4 nn = f.x < 0.5 ? (f.y < 0.5 ? c00 : c01) : (f.y < 0.5 ? c10 : c11);\n"
+                        + "  return mix(bil, nn, half(smoothstep(0.10, 0.38, hi - lo)));\n"
+                        + "}\n";
+
+        /**
+         * Catmull-Rom（3DS 主力）：B=0 / C=0.5 的三次核，比双线性锐、比 Lanczos 收敛快，
+         * 在 1.3~1.4 倍放大下能把 800 宽拉到 1080 而不糊成一片。
+         */
+        private static final String AGSL_SHARP =
+                "uniform shader uTex;\n"
+                        + "uniform float uA, uB, uC, uD, uE, uF;\n"
+                        + "float2 toTex(float2 c) {\n"
+                        + "  return float2(uA * c.x + uC * c.y + uE, uB * c.x + uD * c.y + uF);\n"
+                        + "}\n"
+                        + "float crW(float d) {\n"
+                        + "  if (d < 1.0) return 1.5 * d * d * d - 2.5 * d * d + 1.0;\n"
+                        + "  if (d < 2.0) return -0.5 * d * d * d + 2.5 * d * d - 4.0 * d + 2.0;\n"
+                        + "  return 0.0;\n"
+                        + "}\n"
+                        + "half4 main(float2 coord) {\n"
+                        + "  float2 p = toTex(coord) - 0.5;\n"
+                        + "  float2 g = floor(p);\n"
+                        + "  float2 f = p - g;\n"
+                        + "  float4 acc = float4(0.0);\n"
+                        + "  float wsum = 0.0;\n"
+                        + "  for (int j = -1; j <= 2; j++) {\n"
+                        + "    for (int i = -1; i <= 2; i++) {\n"
+                        + "      float w = crW(abs(float(i) - f.x)) * crW(abs(float(j) - f.y));\n"
+                        + "      if (w > 0.0) {\n"
+                        + "        half4 s = uTex.eval(g + float2(float(i) + 0.5, float(j) + 0.5));\n"
+                        + "        acc = acc + w * float4(s.r, s.g, s.b, s.a);\n"
+                        + "        wsum = wsum + w;\n"
+                        + "      }\n"
+                        + "    }\n"
+                        + "  }\n"
+                        + "  if (wsum <= 0.0) return uTex.eval(p + 0.5);\n"
+                        + "  float4 o = acc / wsum;\n"
+                        + "  return half4(half(o.r), half(o.g), half(o.b), half(o.a));\n"
+                        + "}\n";
+
         ScreenView(Context ctx) {
             super(ctx);
             setBackgroundColor(Color.BLACK);
@@ -740,8 +833,12 @@ public class EmulatorActivity extends Activity {
         }
 
         void setBitmap(Bitmap b) {
-            bmp = b;
-            matrixDirty = true;
+            // 0.1.91：活图模式下每帧传进来的常常是同一个对象，尺寸不可能变，
+            // 不置脏就不用每帧重算矩阵（60fps × 2 屏）。
+            if (b != bmp) {
+                bmp = b;
+                matrixDirty = true;
+            }
             invalidate();
         }
 
@@ -836,11 +933,84 @@ public class EmulatorActivity extends Activity {
         protected void onDraw(Canvas canvas) {
             if (bmp == null || getWidth() == 0 || getHeight() == 0) return;
             if (matrixDirty) buildMatrix();
-            paint.setFilterBitmap(!pixelPerfect);
-            canvas.drawBitmap(bmp, mtx, paint);
+            // 0.1.90：滤镜开着且 shader 可用时由 shader 画完（含旋转/镜像/反拉伸），否则走原路径
+            boolean drawn = filterMode != FILTER_OFF && drawFiltered(canvas);
+            if (!drawn) {
+                paint.setFilterBitmap(!pixelPerfect);
+                canvas.drawBitmap(bmp, mtx, paint);
+            }
             if (highlight) {
                 canvas.drawRect(2f, 2f, getWidth() - 2f, getHeight() - 2f, frame);
             }
+        }
+
+        void setFilterMode(int m) {
+            if (filterMode == m) return;
+            filterMode = m;
+            invalidate();
+        }
+
+        int filterMode() {
+            return filterMode;
+        }
+
+        /**
+         * 用 AGSL 采样一次，返回 true 表示这帧已画完。
+         * 任何一步失败（API<31 / shader 编译失败 / 矩阵不可逆）都返回 false 并永久关闭滤镜，
+         * 保证最坏情况只是"没效果"，不会崩、也不会每帧抛异常。
+         */
+        private boolean drawFiltered(Canvas canvas) {
+            if (android.os.Build.VERSION.SDK_INT < 31) return false;
+            try {
+                android.graphics.RuntimeShader sh = shaderFor(filterMode);
+                if (sh == null) return false;
+                if (bsh == null || bshSrc != bmp) {
+                    bsh = new BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                    bshSrc = bmp;
+                }
+                inv.set(mtx);
+                if (!inv.invert(inv)) return false;
+                float[] m = new float[9];
+                inv.getValues(m);
+                // mtx 是 bitmap→view；逆矩阵 view→bitmap，直接交给 shader 算采样坐标。
+                // 用 6 个标量而不是 mat3：Matrix.getValues 是行主序，mat3 uniform 是列主序，容易搞反向。
+                sh.setFloatUniform("uA", m[0]);
+                sh.setFloatUniform("uB", m[3]);
+                sh.setFloatUniform("uC", m[1]);
+                sh.setFloatUniform("uD", m[4]);
+                sh.setFloatUniform("uE", m[2]);
+                sh.setFloatUniform("uF", m[5]);
+                sh.setInputShader("uTex", bsh);
+                fpaint.reset();
+                fpaint.setShader(sh);
+                fpaint.setFilterBitmap(false);
+                fpaint.setAntiAlias(false);
+                dstRect.set(0, 0, bmp.getWidth(), bmp.getHeight());
+                mtx.mapRect(dstRect);
+                canvas.drawRect(dstRect, fpaint);
+                return true;
+            } catch (Throwable t) {
+                filterMode = FILTER_OFF;
+                android.util.Log.w("DP", "前端滤镜不可用，退回 Canvas 路径: " + t);
+                invalidate();
+                return false;
+            }
+        }
+
+        private android.graphics.RuntimeShader shaderFor(int mode) {
+            try {
+                if (mode == FILTER_EDGE) {
+                    if (shEdge == null) shEdge = new android.graphics.RuntimeShader(AGSL_EDGE);
+                    return shEdge;
+                }
+                if (mode == FILTER_SHARP) {
+                    if (shSharp == null) shSharp = new android.graphics.RuntimeShader(AGSL_SHARP);
+                    return shSharp;
+                }
+            } catch (Throwable t) {
+                android.util.Log.w("DP", "AGSL 编译失败: " + t);
+            }
+            return null;
         }
 
         /**
@@ -954,6 +1124,19 @@ public class EmulatorActivity extends Activity {
             return true;
         });
         return b;
+    }
+
+    private static String filterName(int m) {
+        return m == 1 ? "保边" : (m == 2 ? "锐利" : "关");
+    }
+
+    private void setFilter(int m) {
+        currentFilter = m;
+        topView.setFilterMode(m);
+        bottomView.setFilterMode(m);
+        // 按内核分别记，NDS 与 3DS 的最佳档位不一样
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                .putInt(core instanceof Emulator3DS ? "filter3ds" : "filternds", m).apply();
     }
 
     private void setKey(int bit, boolean down) {
@@ -1229,6 +1412,15 @@ public class EmulatorActivity extends Activity {
 
         // 像素缩放 / 走布局下一档 / 进三级布局面板 / 布局模式 / 画幅还原
         addQuickRow(modeBtn);
+
+        // 0.1.90：前端滤镜（每屏最后一次采样的算法）
+        filterBtn = quickText("滤镜：" + filterName(currentFilter));
+        filterBtn.setOnClickListener(v -> {
+            int next = (currentFilter + 1) % 3;
+            setFilter(next);
+            filterBtn.setText("滤镜：" + filterName(next));
+        });
+        addQuickRow(filterBtn);
         TextView layoutNext = quickText("布局：" + DisplayProfile.name(
                 layoutSpec == null ? DisplayProfile.MODE_POCKET : layoutSpec.mode));
         layoutNext.setOnClickListener(v -> {

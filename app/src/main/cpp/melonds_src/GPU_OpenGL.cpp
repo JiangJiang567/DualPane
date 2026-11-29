@@ -17,6 +17,7 @@
 */
 
 #include <string.h>
+#include <vector>
 #include "NDS.h"
 #include "GPU_OpenGL.h"
 
@@ -24,6 +25,47 @@ namespace melonDS
 {
 using Platform::Log;
 using Platform::LogLevel;
+
+#ifdef __ANDROID__
+// 0.1.92：GLES 没有 A1R5G5B5（GL_UNSIGNED_SHORT_1_5_5_5_REV）这个上传/读回格式，
+// 只有 R5G5B5A1（GL_UNSIGNED_SHORT_5_5_5_1）。两边的 A 与 R 位置正好互换，
+// 所以数据必须重排：上传前 BSwap1555，读回后反过来打包。
+// 纹理内部格式仍是 GL_RGB5_A1，shader 里按整数采样（0..63 / 0..31）的语义不变。
+static const void* GlesSwap1555(const void* src, size_t count)
+{
+    static thread_local std::vector<u16> buf;
+    buf.resize(count);
+    const u16* s = static_cast<const u16*>(src);
+    for (size_t i = 0; i < count; i++) buf[i] = BSwap1555(s[i]);
+    return buf.data();
+}
+
+/// GLES 读回只有 RGBA8：先读，再打包成 NDS 的 A1R5G5B5（只在 Capture 时走，不是每帧）
+static void GlesReadPixels1555(int x, int y, int w, int h, void* dst)
+{
+    static thread_local std::vector<u8> buf;
+    buf.resize((size_t)w * h * 4);
+    glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf.data());
+    u16* out = static_cast<u16*>(dst);
+    for (int i = 0; i < w * h; i++)
+    {
+        u8 r = buf[(size_t)i * 4 + 0];
+        u8 g = buf[(size_t)i * 4 + 1];
+        u8 b = buf[(size_t)i * 4 + 2];
+        u8 a = buf[(size_t)i * 4 + 3];
+        out[i] = (u16)(((a >> 7) << 15) | ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3));
+    }
+}
+#endif
+
+// 上传/读回的格式分发：Android 走重排，其它平台保持桌面 GL 原样
+#ifdef __ANDROID__
+#define DP_TEX1555(p, n)      GlesSwap1555((p), (n))
+#define DP_READ1555(x,y,w,h,d) GlesReadPixels1555((x), (y), (w), (h), (d))
+#else
+#define DP_TEX1555(p, n)      (p)
+#define DP_READ1555(x,y,w,h,d) glReadPixels((x), (y), (w), (h), GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV, (d))
+#endif
 
 #include "OpenGL_shaders/FinalPassVS.h"
 #include "OpenGL_shaders/FinalPassFS.h"
@@ -571,12 +613,14 @@ void GLRenderer::RenderScreen(int ystart, int yend)
             if ((AuxUsageMask & (1<<0)) && (vramcap == -1))
             {
                 glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, 256, 256, 1, GL_RGBA,
-                                GL_UNSIGNED_SHORT_1_5_5_5_REV, AuxInputBuffer[0]);
+                                GL_UNSIGNED_SHORT_1_5_5_5_REV,
+                                DP_TEX1555(AuxInputBuffer[0], 256 * 256));
             }
             if (AuxUsageMask & (1<<1))
             {
                 glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 1, 256, 192, 1, GL_RGBA,
-                                GL_UNSIGNED_SHORT_1_5_5_5_REV, AuxInputBuffer[1]);
+                                GL_UNSIGNED_SHORT_1_5_5_5_REV,
+                                DP_TEX1555(AuxInputBuffer[1], 256 * 192));
             }
         }
 
@@ -879,8 +923,7 @@ void GLRenderer::SyncVRAMCapture(u32 bank, u32 start, u32 len, bool complete)
 
         glBindFramebuffer(GL_READ_FRAMEBUFFER, CaptureSyncFB);
 
-        glReadPixels(0, 0, 128, 128,
-                     GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV, &vram[start * 64 * 512]);
+        DP_READ1555(0, 0, 128, 128, &vram[start * 64 * 512]);
 
         for (u32 j = start * 64; j < (start+1) * 64; j++)
             GPU.VRAMDirty[bank][j] = true;
@@ -898,8 +941,7 @@ void GLRenderer::SyncVRAMCapture(u32 bank, u32 start, u32 len, bool complete)
             if (end > 4)
                 end = 4;
 
-            glReadPixels(0, pos * 64, 256, (end - pos) * 64,
-                         GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV, &vram[pos * 64 * 512]);
+            DP_READ1555(0, pos * 64, 256, (end - pos) * 64, &vram[pos * 64 * 512]);
 
             for (u32 j = pos * 64; j < end * 64; j++)
                 GPU.VRAMDirty[bank][j] = true;

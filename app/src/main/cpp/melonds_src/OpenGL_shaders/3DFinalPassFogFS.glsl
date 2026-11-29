@@ -1,4 +1,10 @@
-#version 140
+#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler2DArray;
+precision highp usampler2DArray;
+
 
 uniform sampler2D DepthBuffer;
 uniform sampler2D AttrBuffer;
@@ -15,7 +21,7 @@ layout(std140) uniform uConfig
     int uFogShift;
 };
 
-out vec4 oColor;
+layout(location = 0) out vec4 oColor;
 
 vec4 CalculateFog(float depth)
 {

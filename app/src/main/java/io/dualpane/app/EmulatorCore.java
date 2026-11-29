@@ -50,10 +50,12 @@ public final class EmulatorCore implements CoreSource {
     public static final int SCREEN_W = 256;
     public static final int SCREEN_H = 192;
 
-    private final int[] topPixels = new int[SCREEN_W * SCREEN_H];
-    private final int[] bottomPixels = new int[SCREEN_W * SCREEN_H];
-    private final Bitmap topBitmap = Bitmap.createBitmap(SCREEN_W, SCREEN_H, Bitmap.Config.ARGB_8888);
-    private final Bitmap bottomBitmap = Bitmap.createBitmap(SCREEN_W, SCREEN_H, Bitmap.Config.ARGB_8888);
+    private int[] topPixels = new int[SCREEN_W * SCREEN_H];
+    private int[] bottomPixels = new int[SCREEN_W * SCREEN_H];
+    private Bitmap topBitmap = Bitmap.createBitmap(SCREEN_W, SCREEN_H, Bitmap.Config.ARGB_8888);
+    private Bitmap bottomBitmap = Bitmap.createBitmap(SCREEN_W, SCREEN_H, Bitmap.Config.ARGB_8888);
+    /** 0.1.92：GL 渲染器下屏尺寸随内部倍率变（256×192 × N），软渲染恒为 256×192 */
+    private int fw = SCREEN_W, fh = SCREEN_H;
 
     private boolean ready;
 
@@ -74,6 +76,7 @@ public final class EmulatorCore implements CoreSource {
     public boolean loadRom(String path) {
         if (!ensureLibrary()) return false;
         nativeSetSaveDir(saveDirPath);
+        nativeSetQuality(ndsQuality);
         ready = nativeInit(path);
         return ready;
     }
@@ -82,8 +85,23 @@ public final class EmulatorCore implements CoreSource {
     public boolean loadRomFd(int fd, long size, String name) {
         if (!ensureLibrary()) return false;
         nativeSetSaveDir(saveDirPath);
+        nativeSetQuality(ndsQuality);
         ready = nativeInitFd(fd, size, name);
         return ready;
+    }
+
+    /**
+     * 0.1.92：NDS 内部渲染倍率（1~4）。只有 GL 渲染器起来时才真的改变出图尺寸
+     * （软渲染固定 256×192）；载入前设置，重载 ROM 生效。
+     */
+    private static int ndsQuality = 2;
+
+    public static void setQuality(int q) {
+        ndsQuality = Math.max(1, Math.min(4, q));
+    }
+
+    public static int quality() {
+        return ndsQuality;
     }
 
     public boolean isReady() {
@@ -93,12 +111,27 @@ public final class EmulatorCore implements CoreSource {
     /** 跑一帧，跑完上下屏位图都可用；返回帧序号，失败为 -1。 */
     public synchronized int stepFrame() {
         if (!ready) return -1;
+        // 0.1.92：GL 渲染器能按倍率出图（2x = 512×384）。尺寸变了要先把
+        // 像素数组和 Bitmap 一起扩容，否则 native 侧会因为长度不够直接返回 -1（画面卡住）。
+        syncFrameSize();
         int frame = nativeRunFrame(topPixels, bottomPixels);
         if (frame < 0) return -1;
         lastFrame = frame;
-        topBitmap.setPixels(topPixels, 0, SCREEN_W, 0, 0, SCREEN_W, SCREEN_H);
-        bottomBitmap.setPixels(bottomPixels, 0, SCREEN_W, 0, 0, SCREEN_W, SCREEN_H);
+        topBitmap.setPixels(topPixels, 0, fw, 0, 0, fw, fh);
+        bottomBitmap.setPixels(bottomPixels, 0, fw, 0, 0, fw, fh);
         return frame;
+    }
+
+    private void syncFrameSize() {
+        int w = nativeFrameWidth();
+        int h = nativeFrameHeight();
+        if (w <= 0 || h <= 0 || (w == fw && h == fh)) return;
+        fw = w;
+        fh = h;
+        topPixels = new int[w * h];
+        bottomPixels = new int[w * h];
+        topBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        bottomBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
     }
 
     /** 这块内核对外暴露的屏幕源 id（M1 起按 D-09 描述符统一） */
@@ -106,9 +139,9 @@ public final class EmulatorCore implements CoreSource {
         return new String[]{"nds.top", "nds.bottom"};
     }
 
-    public int widthOf(String sid) { return SCREEN_W; }
+    public int widthOf(String sid) { return fw; }
 
-    public int heightOf(String sid) { return SCREEN_H; }
+    public int heightOf(String sid) { return fh; }
 
     public boolean touchable(String sid) { return "nds.bottom".equals(sid); }
 
@@ -122,11 +155,13 @@ public final class EmulatorCore implements CoreSource {
      * 界面不能直接复用 frame() 那张——它在原地改像素，而硬件加速的 Canvas 按
      * bitmap 的 generationId 缓存纹理，原地改不会让缓存失效，界面就永远停在
      * 第一帧（真机上表现为双屏全黑）。新建 Bitmap 才有新的 generationId。
+     *
+     * 0.1.91 起界面改走 snapshotLive()（复用 + notifyPixelsChanged），这条只留给推流/存图。
      */
     @Override
     public Bitmap snapshot(String sid) {
         return Bitmap.createBitmap("nds.bottom".equals(sid) ? bottomPixels : topPixels,
-                SCREEN_W, SCREEN_H, Bitmap.Config.ARGB_8888);
+                fw, fh, Bitmap.Config.ARGB_8888);
     }
 
     public Bitmap top() {
@@ -183,6 +218,13 @@ public final class EmulatorCore implements CoreSource {
 
     /** 返回帧序号，失败为 -1。 */
     private native int nativeRunFrame(int[] top, int[] bottom);
+
+    /** 0.1.92：GL 渲染器下当前帧的屏尺寸（软渲染恒为 256×192）。 */
+    private native int nativeFrameWidth();
+    private native int nativeFrameHeight();
+
+    /** 内部渲染倍率（1~4），载入前设置；GL 渲染器下才真的影响出图尺寸。 */
+    private native void nativeSetQuality(int scale);
 
     private native void nativeTouch(int x, int y);
 

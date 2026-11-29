@@ -1,4 +1,5 @@
-#version 140
+#version 300 es
+
 
 in vec2 vPosition;
 

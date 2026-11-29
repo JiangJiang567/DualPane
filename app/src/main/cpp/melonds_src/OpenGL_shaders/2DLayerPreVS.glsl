@@ -1,4 +1,5 @@
-#version 140
+#version 300 es
+
 
 struct sBGConfig
 {
@@ -20,7 +21,7 @@ uniform int uCurBG;
 
 in vec2 vPosition;
 
-smooth out vec2 fTexcoord;
+out vec2 fTexcoord;
 
 void main()
 {

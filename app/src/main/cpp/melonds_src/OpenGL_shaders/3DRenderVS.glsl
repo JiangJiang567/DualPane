@@ -1,4 +1,5 @@
-#version 140
+#version 300 es
+
 
 layout(std140) uniform uConfig
 {
@@ -17,12 +18,12 @@ in uvec4 vColor;
 in ivec2 vTexcoord;
 in ivec3 vPolygonAttr;
 
-smooth out vec4 fColor;
-smooth out vec2 fTexcoord;
+out vec4 fColor;
+out vec2 fTexcoord;
 flat out ivec3 fPolygonAttr;
 
 #ifdef WBuffer
-smooth out float fZ;
+out float fZ;
 #endif
 
 void main()

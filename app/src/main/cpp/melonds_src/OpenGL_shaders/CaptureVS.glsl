@@ -1,4 +1,5 @@
-#version 140
+#version 300 es
+
 
 layout(std140) uniform ubCaptureConfig
 {
@@ -15,7 +16,7 @@ layout(std140) uniform ubCaptureConfig
 in ivec2 vPosition;
 in ivec2 vTexcoord;
 
-smooth out vec4 fTexcoord;
+out vec4 fTexcoord;
 
 void main()
 {

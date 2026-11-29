@@ -1,4 +1,10 @@
-#version 140
+#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler2DArray;
+precision highp usampler2DArray;
+
 
 uniform sampler2D BGLayerTex[4];
 uniform sampler2DArray OBJLayerTex;
@@ -51,9 +57,9 @@ layout(std140) uniform ubCompositorConfig
 
 uniform int uScaleFactor;
 
-smooth in vec4 fTexcoord;
+in vec4 fTexcoord;
 
-out vec4 oColor;
+layout(location = 0) out vec4 oColor;
 
 int MosaicX = 0;
 
