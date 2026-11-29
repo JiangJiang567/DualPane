@@ -74,7 +74,7 @@ public final class MiniGameActivity extends Activity {
             MjpegServer srv = MjpegServer.current();
             if (srv != null) {
                 srv.attachEmulator(miniCore);
-                srv.setKernelInfo("彩蛋小游戏", "气贯长蛇 · 无尽");
+                srv.setKernelInfo("彩蛋小游戏", "气贯长蛇 · 随机关");
             }
             // 副屏默认投上屏（小游戏画面），沿用 RemoteProfile
             RemoteProfile rp = RemoteProfile.get();
