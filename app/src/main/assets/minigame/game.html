@@ -16644,10 +16644,18 @@
   window.__dpStartLevel = startLevel;
   window.__dpGenSnake = generatePracticeSnake;
   window.__dpGenBreath = generatePracticeBreath;
+  /* 0.1.86：编辑器里的「生成人体」模板（体外岩壁 / 体内空腔），供小游戏大地图调用 */
+  window.__dpGenBody = generateBodyLevel;
 })();
 
 </script>
   
+<script>
+/* DualPane pose master map (built from game src/levels/pose) */
+var DPPose=(()=>{var N=Object.defineProperty,me=Object.defineProperties,de=Object.getOwnPropertyDescriptor,fe=Object.getOwnPropertyDescriptors,xe=Object.getOwnPropertyNames,Z=Object.getOwnPropertySymbols;var ee=Object.prototype.hasOwnProperty,pe=Object.prototype.propertyIsEnumerable;var K=(e,t,n)=>t in e?N(e,t,{enumerable:!0,configurable:!0,writable:!0,value:n}):e[t]=n,O=(e,t)=>{for(var n in t||(t={}))ee.call(t,n)&&K(e,n,t[n]);if(Z)for(var n of Z(t))pe.call(t,n)&&K(e,n,t[n]);return e},A=(e,t)=>me(e,fe(t));var ye=(e,t)=>{for(var n in t)N(e,n,{get:t[n],enumerable:!0})},be=(e,t,n,s)=>{if(t&&typeof t=="object"||typeof t=="function")for(let a of xe(t))!ee.call(e,a)&&a!==n&&N(e,a,{get:()=>t[a],enumerable:!(s=de(t,a))||s.enumerable});return e};var ge=e=>be(N({},"__esModule",{value:!0}),e);var Ee={};ye(Ee,{POSES_INFO:()=>Oe,POSE_SIZE:()=>Ae,build:()=>Ue});var he=Math.PI/180;function V(e,t,n){let s=n*he,a=Math.cos(s),c=Math.sin(s);return{x:e*a-t*c,y:e*c+t*a}}function v(e,t={}){var u,i,R,f,b,B;let n=[],s=e.root.x,a=e.root.y,c=0;for(let y=0;y<e.bones.length;y++){c+=e.bend[y]+((u=t[y])!=null?u:0);let l=e.bones[y],S=V(l.dx,l.dy,c),L=l.gapX||l.gapY?V((i=l.gapX)!=null?i:0,(R=l.gapY)!=null?R:0,c):{x:0,y:0},d=s+L.x,P=a+L.y,w=d+S.x,I=P+S.y;n.push({x1:d,y1:P,x2:w,y2:I,r:l.r,part:l.part,solid:l.solid});for(let M of(f=e.extras)!=null?f:[])if(M.after===y)for(let x of M.bones){let g=V((b=x.gapX)!=null?b:0,(B=x.gapY)!=null?B:0,c),_=V(x.dx,x.dy,c),X=w+g.x,E=I+g.y;n.push({x1:X,y1:E,x2:X+_.x,y2:E+_.y,r:x.r,part:x.part,solid:x.solid})}s=w,a=I}return n}var D={root:{x:15,y:25.5},bones:[{dx:-1.4,dy:4,r:3.1,part:"shoulderL"},{dx:-1,dy:15.5,r:3,part:"armUL",gapX:-1.2},{dx:-.4,dy:3,r:3.2,part:"elbowL",gapX:.4},{dx:-1.2,dy:6,r:2.6,part:"armLL"},{dx:-1.7,dy:3,r:2,part:"handL"},{dx:0,dy:2,r:3.2,part:"handL",gapY:3}],bend:[0,0,0,0,0,0],extras:[{after:5,bones:[{dx:2,dy:0,r:2.3,part:"handL",gapX:-1,gapY:2},{dx:0,dy:5,r:.4,part:"handL",solid:!0,gapX:-3,gapY:4},{dx:0,dy:5,r:.4,part:"handL",solid:!0,gapX:-1,gapY:4},{dx:0,dy:5,r:.4,part:"handL",solid:!0,gapX:1,gapY:4},{dx:0,dy:5,r:.4,part:"handL",solid:!0,gapX:3,gapY:4},{dx:-1.6,dy:2.2,r:1.1,part:"handL",solid:!0,gapX:-3.3,gapY:-3}]}]},G={root:{x:19.2,y:49},bones:[{dx:-.2,dy:5,r:3.7,part:"hipL"},{dx:-.6,dy:17,r:3.6,part:"legUL"},{dx:-.2,dy:4,r:3.9,part:"kneeL"},{dx:-.4,dy:13,r:2.9,part:"legLL"},{dx:-.1,dy:2,r:2.4,part:"footL"},{dx:-3.5,dy:.9,r:2.1,part:"footL",gapX:-.2,gapY:.5}],bend:[0,0,0,0,0,0],extras:[{after:5,bones:[{dx:-1.2,dy:0,r:1.1,part:"footL",solid:!0,gapX:-.6,gapY:0}]}]},H=[{x1:24,y1:8,x2:24,y2:14,r:5.4,part:"head"},{x1:24,y1:19,x2:24,y2:21,r:2.9,part:"neck"},{x1:18,y1:26,x2:30,y2:26,r:4.2,part:"torso"},{x1:24,y1:33,x2:24,y2:33,r:8,part:"torso"},{x1:24,y1:43,x2:24,y2:43,r:6.2,part:"torso"},{x1:24,y1:49,x2:24,y2:49,r:7,part:"torso"}];function te(e,t){let n={shoulderL:"shoulderR",armUL:"armUR",elbowL:"elbowR",armLL:"armLR",handL:"handR",hipL:"hipR",legUL:"legUR",kneeL:"kneeR",legLL:"legLR",footL:"footR"};return e.map(s=>{var a;return A(O({},s),{x1:t-s.x1,x2:t-s.x2,part:(a=n[s.part])!=null?a:s.part})})}var k=48,F=96,ne=.56,Le=2.4,re=5;function Re(e){let t=(ie-k)/2,n=(ue-F)/2;return e.map(s=>A(O({},s),{x1:s.x1+t,y1:s.y1+n,x2:s.x2+t,y2:s.y2+n}))}function Se(e){let t=k/2;return e.map(n=>{let s=/R$/.test(n.part)?1:/L$/.test(n.part)?-1:0,a=s*Le;return A(O({},n),{x1:t+(n.x1-t)*ne+a,x2:t+(n.x2-t)*ne+a,depth:s})})}function oe(e){var s,a,c,u;let n=[...(e.torsoShift?H.map(i=>A(O({},i),{x1:i.x1+e.torsoShift.x,y1:i.y1+e.torsoShift.y,x2:i.x2+e.torsoShift.x,y2:i.y2+e.torsoShift.y})):H).map(i=>A(O({},i),{depth:0})),...v(D,(s=e.armL)!=null?s:{}),...te(v(D,(a=e.armR)!=null?a:{}),k),...v(G,(c=e.legL)!=null?c:{}),...te(v(G,(u=e.legR)!=null?u:{}),k)];return e.view==="side"&&(n=Se(n)),n}function Pe(e){return{id:e.id,name:e.name,cols:ie,rows:ue,segments:Re(oe(e))}}var ae=[{id:"standing",name:"\u7AD9\u59FF\xB7\u5782\u624B",view:"front"},{id:"yema",name:"\u91CE\u9A6C\u5206\u9B03",view:"front",legL:{1:52,3:-28},legR:{1:22,3:16},armL:{1:78,3:52},armR:{1:-12,3:60}},{id:"baihe",name:"\u767D\u9E64\u4EAE\u7FC5",view:"front",legL:{1:82,3:86},legR:{},armL:{1:120,3:-28},armR:{1:58,3:64}},{id:"yipman",name:"\u53F6\u95EE\u8E72",view:"front",legL:{1:34,3:-34},legR:{1:34,3:-34},armL:{1:46,3:100},armR:{1:46,3:100}},{id:"gongbu",name:"\u5F13\u6B65\u51B2\u62F3",view:"front",legL:{1:56,3:-30},legR:{1:20,3:22},armL:{1:92,3:4},armR:{1:-52,3:100}},{id:"mabu",name:"\u9A6C\u6B65",view:"front",legL:{1:46,3:-46},legR:{1:46,3:-46},armL:{1:86,3:8},armR:{1:86,3:8}},{id:"yunshou",name:"\u4E91\u624B",view:"front",legL:{1:30,3:-20},legR:{1:30,3:-20},armL:{1:122,3:40},armR:{1:18,3:82}},{id:"danbian",name:"\u5355\u97AD",view:"front",legL:{1:46,3:-46},legR:{1:46,3:-46},armL:{1:90,3:0},armR:{1:40,3:112}},{id:"pubu",name:"\u4EC6\u6B65",view:"front",legL:{1:84,3:-12},legR:{1:30,3:-26},armL:{1:-22,3:130},armR:{1:60,3:58}},{id:"xubu",name:"\u865A\u6B65",view:"front",legL:{1:70,3:-12},legR:{1:18,3:28},armL:{1:44,3:100},armR:{1:44,3:100}},{id:"lantail",name:"\u63FD\u96C0\u5C3E",view:"front",torsoShift:{x:0,y:4},legL:{1:34,3:-30},legR:{1:34,3:-30},armL:{1:44,3:92},armR:{1:44,3:92}},{id:"daojuan",name:"\u5012\u5377\u80B1",view:"front",legL:{1:40,3:-24},legR:{1:24,3:16},armL:{1:-28,3:102},armR:{1:28,3:60}},{id:"louxi",name:"\u6402\u819D\u62D7\u6B65",view:"front",legL:{1:56,3:-30},legR:{1:20,3:22},armL:{1:-22,3:122},armR:{1:30,3:70}}];function we(){let e=0,t=0;for(let n of ae){let s=1/0,a=1/0,c=-1/0,u=-1/0;for(let i of oe(n))s=Math.min(s,Math.min(i.x1,i.x2)-i.r),c=Math.max(c,Math.max(i.x1,i.x2)+i.r),a=Math.min(a,Math.min(i.y1,i.y2)-i.r),u=Math.max(u,Math.max(i.y1,i.y2)+i.r);e=Math.max(e,k/2-s,c-k/2),t=Math.max(t,F/2-a,u-F/2)}return{cols:2*Math.ceil(e+re),rows:2*Math.ceil(t+re)}}var se=we(),ie=se.cols,ue=se.rows,C=ae.map(Pe);function ce(e){return C.find(t=>t.id===e)}var T=(e,t,n)=>t*n+e;function Ie(e,t,n){let s=n.x2-n.x1,a=n.y2-n.y1,c=s*s+a*a,u=c===0?0:((e-n.x1)*s+(t-n.y1)*a)/c;u=Math.max(0,Math.min(1,u));let i=n.x1+u*s,R=n.y1+u*a;return Math.hypot(e-i,t-R)}function le(e){var R;let{cols:t,rows:n,segments:s}=e,a=t*n,c=new Array(a).fill(null),u=new Uint8Array(a),i=new Uint8Array(a);for(let f=0;f<n;f++)for(let b=0;b<t;b++){let B=b+.5,y=f+.5,l=null,S=1/0;for(let d of s){let P=Ie(B,y,d);if(P>d.r)continue;let w=P/d.r-((R=d.depth)!=null?R:0)*100;w<S&&(S=w,l=d)}let L=T(b,f,t);l&&(i[L]=1,c[L]=l.part,l.solid||(u[L]=1))}return{cols:t,rows:n,partOf:c,passable:u,inBody:i}}function Me(e){let t=e>>>0;return function(){t|=0,t=t+1831565813|0;let n=Math.imul(t^t>>>15,1|t);return n=n+Math.imul(n^n>>>7,61|n)^n,((n^n>>>14)>>>0)/4294967296}}var Be={largeChance:.15,largeGain:5,smallGain:1,timerMs:8e3,itemChance:.12,itemDurationMs:15e3};function Ue(e){var z,W,j;let t=Me(e.seed||1),n=(r,o)=>r+Math.floor(t()*(o-r+1)),s=r=>r[Math.floor(t()*r.length)],a=e.poseId&&ce(e.poseId)||s(C),c=le(a),u=a.cols,i=a.rows,R=u*i,f=(r,o)=>r<0||o<0||r>=u||o>=i?!1:c.inBody[T(r,o,u)]===1,b=(r,o)=>r<0||o<0||r>=u||o>=i?null:c.partOf[T(r,o,u)]||null,B=[],y=[],l=[];for(let r=0;r<i;r++)for(let o=0;o<u;o++)f(o,r)?(y.push({x:o,y:r}),l.push({x:o,y:r})):B.push({x:o,y:r});if(!l.length)throw new Error("[DPPose] \u6BCD\u7248\u6CA1\u6709\u53EF\u8D70\u683C: "+a.id);let S=l.filter(r=>b(r.x,r.y)==="torso"),L=S.length>20?S:l,d=L[0],P=-1;for(let r of L){if(!f(r.x+1,r.y)||!f(r.x+2,r.y)||!f(r.x,r.y+1)||!f(r.x,r.y-1))continue;let o=u/2,m=i*.42,h=-Math.hypot(r.x-o,r.y-m);h>P&&(P=h,d=r)}let w=Math.max(1,Math.min(3,(z=e.acupointsPerPart)!=null?z:2)),I=new Map;for(let r of l){let o=b(r.x,r.y);if(!o)continue;let m=I.get(o);m?m.push(r):I.set(o,[r])}let M=new Set,x=(r,o)=>r+","+o;M.add(x(d.x,d.y));let g=[],_=Array.from(I.keys()).sort(),X=(r,o)=>{let m=0;for(let h=-1;h<=1;h++)for(let U=-1;U<=1;U++)U===0&&h===0||f(r+U,o+h)&&m++;return m>=5};for(let r of _){let o=I.get(r)||[];if(o.length<10)continue;let m=o.length>=60?w:1,h=0;for(let U=0;h<m&&U<o.length*8;U++){let p=o[Math.floor(t()*o.length)];if(M.has(x(p.x,p.y))||!X(p.x,p.y)||Math.abs(p.x-d.x)<=3&&Math.abs(p.y-d.y)<=3)continue;let J=!1;for(let Q of g)if(Math.abs(Q.x-p.x)+Math.abs(Q.y-p.y)<5){J=!0;break}J||(M.add(x(p.x,p.y)),g.push({index:g.length+1,x:p.x,y:p.y}),h++)}}g.forEach((r,o)=>r.index=o+1);let E=[],Y=new Set,$=(r,o)=>{if(!f(r,o))return;let m=x(r,o);Y.has(m)||M.has(m)||(Y.add(m),E.push({x:r,y:o}))};for(let r of g)for(let o=-1;o<=1;o++)for(let m=-1;m<=1;m++)m===0&&o===0||$(r.x+m,r.y+o);let q=(W=e.obstacleRate)!=null?W:.02+t()*.05;for(let r of l){let o=x(r.x,r.y);M.has(o)||Y.has(o)||Math.abs(r.x-d.x)<=2&&Math.abs(r.y-d.y)<=2||t()<q&&$(r.x,r.y)}return{name:"\u6BCD\u7248\xB7"+a.name,cols:u,rows:i,snakeSpeed:(j=e.speed)!=null?j:4,breath:e.breath,mode:"full",start:d,end:{x:0,y:0},permanent:B,destructible:E,connectionPoints:g,decor:y,food:Be,poseId:a.id,fullBody:!0,stats:{poseName:a.name,parts:_.length,acupoints:g.length,obstacles:E.length,rate:Math.round(q*1e3)/1e3}}}var Oe=C.map(e=>({id:e.id,name:e.name})),Ae={cols:C[0].cols,rows:C[0].rows};return ge(Ee);})();
+
+</script>
+
 <script>
 /* DualPane minigame shell */
 /* ============================================================
@@ -16746,51 +16754,52 @@
   }
 
   /**
-   * 构建一局随机关卡。
-   * 关键：不带 endless 标记 → loadLevel 里 endlessMgr 为 null，没有任何随机负面状态；
-   *       crossTier 传 false（startLevel 内部因无 artLevel 也判 false）。
+   * 构建一局随机关卡 —— 0.1.86 起改成「人体母版大地图」。
+   *
+   * 用 scripts/posegen 打包出来的 window.DPPose（母版 poses.ts + 光栅 raster.ts）：
+   *  - 地形 = 母版剪影：剪影外全是岩壁，剪影内是肉身空地，整张 116×120 全身图；
+   *  - 穴位 = 每个躯体部位各放几个（大部位 2、小部位 1，约 33 个），彼此拉开距离；
+   *  - 每个穴位**必被可破坏障碍封一圈**（8 邻域），想进去只能爆气破障；
+   *  - 其余空地再按随机密度撒可破坏障碍（每局不同）；
+   *  - 终点丢进墙里 → 本局无通关，只比坚持时长与身长。
+   *
+   * 不带 endless 标记 → loadLevel 里 endlessMgr 为 null，没有任何随机负面状态。
    */
-  function buildRandomLevel() {
+  /** 兜底：母版生成器没打包进来时，退回原来的 20×20 随机关（保证一定能开局） */
+  function buildLegacyLevel() {
     if (typeof window.__dpGenSnake !== 'function') return null;
+    var lvl = window.__dpGenSnake({ speed: rnd(3, 5), obstacles: rnd(7, 14), cpCount: rnd(3, 6) });
+    if (!lvl) return null;
+    lvl.end = { x: 0, y: 0 };
+    lvl.endless = false;
+    lvl.mode = 'full';
+    lvl.breath = buildRandomBreath();
+    return lvl;
+  }
 
-    var obs = rnd(7, 14);     // 障碍数量（默认关卡 14，这里放宽）
-    var cps = rnd(3, 6);      // 穴位数量
-    var speed = rnd(3, 5);    // 蛇速（默认 5，放慢一档）
+  function buildRandomLevel() {
+    if (!window.DPPose || typeof window.DPPose.build !== 'function') return buildLegacyLevel();
 
-    var lvl = window.__dpGenSnake({ speed: speed, obstacles: obs, cpCount: cps });
+    var seed = (Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
+    var lvl = window.DPPose.build({
+      seed: seed,
+      speed: rnd(3, 5),
+      acupointsPerPart: 2
+    });
     if (!lvl) return null;
 
-    // ① 终点挪到墙内 → 蛇永远到不了，本局只比坚持时长，不会通关
-    lvl.end = { x: 0, y: 0 };
-    // ② 明确不是无尽关（防御性写法，生成器本身不带该字段）
-    lvl.endless = false;
-    // ③ full 模式：方向 + 呼吸双线都要生效（生成器默认 snake，会跳过呼吸判定）
-    lvl.mode = 'full';
-    lvl.name = '随机关 · 气贯长蛇';
-    // ④ 本局呼吸节奏
+    // 呼吸节奏每局随机（方向 + 呼吸双线都要生效）
     lvl.breath = buildRandomBreath();
-
-    // ⑤ 随机出生点：自身与右侧两格必须是空地（蛇初始朝右）
-    var blocked = {};
-    var lists = [lvl.permanent || [], lvl.destructible || [], lvl.connectionPoints || []];
-    for (var li = 0; li < lists.length; li++) {
-      for (var k = 0; k < lists[li].length; k++) {
-        var p = lists[li][k];
-        blocked[p.x + ',' + p.y] = 1;
-      }
-    }
-    var cands = [];
-    for (var y = 2; y <= ROWS - 3; y++) {
-      for (var x = 2; x <= COLS - 4; x++) {
-        if (blocked[x + ',' + y]) continue;
-        if (blocked[(x + 1) + ',' + y]) continue;
-        if (blocked[(x + 2) + ',' + y]) continue;
-        cands.push({ x: x, y: y });
-      }
-    }
-    lvl.start = cands.length ? pick(cands) : { x: 2, y: 10 };
-
-    lvl.__meta = { obstacles: obs, acupoints: cps, speed: speed, breathGroups: lvl.breath.groups.length };
+    lvl.mode = 'full';
+    lvl.endless = false;
+    lvl.__meta = {
+      obstacles: (lvl.destructible || []).length,
+      acupoints: (lvl.connectionPoints || []).length,
+      speed: lvl.snakeSpeed,
+      breathGroups: lvl.breath.groups.length,
+      pose: lvl.stats ? lvl.stats.poseName : '',
+      rate: lvl.stats ? lvl.stats.rate : 0
+    };
     return lvl;
   }
 
@@ -16827,6 +16836,213 @@
   ].join('');
   document.head.appendChild(style);
 
+  /* ============================================================
+   * 0.1.86 界面重做：全屏母版大地图 + 体温计式呼吸细条
+   *
+   * 只改「显示」，不碰任何判定：
+   *  1) 顶部 HUD 整条隐藏（计时/紊乱/长度/返回/静音的文字与按钮全不要），
+   *     只在屏幕最上沿留一条 3px 高的紊乱值细线（绿→黄→红），不占版面；
+   *  2) 底部原生控制区（十字 / 爆气 / 疾行 / 加减速）与触屏爆气层全部隐藏，
+   *     方向与 A/B/X 由 App 虚拟键经 DP.press() 接管；
+   *  3) 左窗从 320×320 呼吸盘压成 40px 竖条：只画轨道、吸气/呼气判定区、
+   *     上下死亡线、呼吸光球，一个字都不写；
+   *  4) 右窗画布按显示尺寸改 backing size 铺满，否则 600×600 被 CSS 拉伸会把格子压歪。
+   * ============================================================ */
+  var style2 = document.createElement('style');
+  style2.textContent = [
+    'html,body{height:100%!important;margin:0!important;overflow:hidden!important;}',
+    '#app{height:100%!important;padding:0!important;margin:0!important;gap:0!important;',
+    ' display:flex!important;flex-direction:column!important;}',
+    /* 顶部 HUD 整条去掉 */
+    '#hud{display:none!important;}',
+    /* 原生控制区 / 触屏爆气层 / 编辑器工具条：App 虚拟键接管 */
+    '#controls,#touch-layer,#editor-tools{display:none!important;}',
+    /* 原呼吸盘 / 呼吸按钮 / 呼吸提示：换自绘细条 */
+    '#breath-canvas,#btn-breath,#breath-tip{display:none!important;}',
+    '#stage{flex:1 1 auto!important;display:flex!important;flex-direction:row!important;',
+    ' gap:0!important;padding:0!important;margin:0!important;min-height:0!important;',
+    ' align-items:stretch!important;}',
+    '#left{flex:0 0 40px!important;width:40px!important;max-width:40px!important;min-width:40px!important;',
+    ' padding:0!important;margin:0!important;position:relative!important;display:block!important;',
+    ' background:#08120e!important;border:0!important;}',
+    '#right{flex:1 1 auto!important;min-width:0!important;padding:0!important;',
+    ' margin:0!important;position:relative!important;display:block!important;}',
+    '#game-canvas{width:100%!important;height:100%!important;max-width:none!important;',
+    ' max-height:none!important;display:block!important;border-radius:0!important;}',
+    '#dp-flow{position:absolute!important;left:0!important;top:0!important;',
+    ' width:100%!important;height:100%!important;display:block!important;}',
+    '#dp-disorder-line{position:fixed;left:0;top:0;height:3px;width:0;z-index:9000;',
+    ' pointer-events:none;background:#3ddc97;opacity:0;',
+    ' transition:width .18s linear,background .3s linear,opacity .3s linear;}'
+  ].join('');
+  document.head.appendChild(style2);
+
+  var flowBox = document.getElementById('left');
+  var flowCv = document.createElement('canvas');
+  flowCv.id = 'dp-flow';
+  if (flowBox) flowBox.appendChild(flowCv);
+  var fctx = flowCv.getContext('2d');
+
+  var dline = document.createElement('div');
+  dline.id = 'dp-disorder-line';
+  document.body.appendChild(dline);
+
+  function dpr() { return Math.min(2, window.devicePixelRatio || 1); }
+
+  /** 右窗画布：backing size 跟随显示尺寸。渲染器按 canvas.width 算格子，必须自己同步。 */
+  function fitGameCanvas() {
+    var right = document.getElementById('right');
+    var c = document.getElementById('game-canvas');
+    if (!right || !c) return;
+    var r = right.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) return;
+    // 母版大地图每帧要遍历上万格墙，画布分辨率封顶 1.5 倍，够清晰又不掉帧
+    var d = Math.min(1.5, dpr());
+    var w = Math.max(1, Math.round(r.width * d));
+    var h = Math.max(1, Math.round(r.height * d));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  }
+
+  function fitFlow() {
+    if (!flowBox) return;
+    var r = flowBox.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return;
+    var d = dpr();
+    var w = Math.max(1, Math.round(r.width * d));
+    var h = Math.max(1, Math.round(r.height * d));
+    if (flowCv.width !== w || flowCv.height !== h) { flowCv.width = w; flowCv.height = h; }
+  }
+
+  function roundRect(c, x, y, w, h, r) {
+    var rr = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.lineTo(x + w - rr, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + rr);
+    c.lineTo(x + w, y + h - rr);
+    c.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    c.lineTo(x + rr, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - rr);
+    c.lineTo(x, y + rr);
+    c.quadraticCurveTo(x, y, x + rr, y);
+    c.closePath();
+  }
+
+  /**
+   * 呼吸细条：只有四层信息 —— 轨道、吸气判定区（青）、呼气判定区（绿）、
+   * 上下死亡线（红）、当前气息光球。判定逻辑仍在原游戏里，这里只读 breath 状态。
+   */
+  function drawFlow() {
+    var b = game && game.breath;
+    if (!fctx || !b || !b.config) return;
+    var W = flowCv.width, H = flowCv.height;
+    if (W < 4 || H < 4) return;
+    var d = dpr();
+    fctx.clearRect(0, 0, W, H);
+
+    var cfg = b.config;
+    var trackW = Math.max(6 * d, W * 0.5);
+    var x0 = (W - trackW) / 2;
+    var topY = 6 * d;
+    var botY = H - 6 * d;
+    var span = botY - topY;
+    if (span < 20) return;
+
+    var iz = cfg.inhaleZone || { cell: 2, width: 2 };
+    var ez = cfg.exhaleZone || { cell: 7, width: 2 };
+    var maxScale = Math.max(
+      typeof cfg.burstLimit === 'number' ? cfg.burstLimit : 12,
+      iz.cell + iz.width, ez.cell + ez.width, 1) + 1;
+    function yAt(p) { return botY - (p / maxScale) * span; }
+
+    // 轨道
+    fctx.fillStyle = 'rgba(10,22,17,0.95)';
+    roundRect(fctx, x0, topY, trackW, span, trackW / 2);
+    fctx.fill();
+    fctx.strokeStyle = 'rgba(61,220,151,0.20)';
+    fctx.lineWidth = Math.max(1, d);
+    roundRect(fctx, x0 + 0.5, topY + 0.5, trackW - 1, span - 1, trackW / 2);
+    fctx.stroke();
+
+    // 判定区
+    function zone(z, stroke, fill) {
+      if (!z) return;
+      var yb = yAt(z.cell);
+      var yt = yAt(z.cell + z.width);
+      var hh = Math.max(3 * d, yb - yt);
+      fctx.fillStyle = fill;
+      roundRect(fctx, x0, yt, trackW, hh, Math.min(4 * d, trackW / 2));
+      fctx.fill();
+      fctx.strokeStyle = stroke;
+      fctx.lineWidth = Math.max(1.5, 1.5 * d);
+      roundRect(fctx, x0 + 1, yt + 1, trackW - 2, Math.max(2, hh - 2), Math.min(4 * d, trackW / 2));
+      fctx.stroke();
+    }
+    var holding = false;
+    try { holding = !!(b.isHoldMode && b.isHoldMode()); } catch (e) {}
+    zone(iz, '#4fc3f7', 'rgba(79,195,247,0.24)');
+    if (!holding) zone(ez, '#3ddc97', 'rgba(61,220,151,0.22)');
+
+    // 上下死亡线
+    fctx.strokeStyle = 'rgba(224,90,79,0.85)';
+    fctx.lineWidth = Math.max(1.5, 1.6 * d);
+    var lims = [cfg.burstLimit, cfg.floorLimit];
+    for (var li = 0; li < lims.length; li++) {
+      if (typeof lims[li] !== 'number') continue;
+      var ly = Math.max(topY, Math.min(botY, yAt(lims[li])));
+      fctx.beginPath();
+      fctx.moveTo(x0 - trackW * 0.35, ly);
+      fctx.lineTo(x0 + trackW + trackW * 0.35, ly);
+      fctx.stroke();
+    }
+
+    // 气息光球
+    var pos = typeof b.pos === 'number' ? b.pos : 0;
+    pos = Math.max(0, Math.min(maxScale, pos));
+    var cy = Math.max(topY, Math.min(botY, yAt(pos)));
+    var cx = x0 + trackW / 2;
+    var rr = Math.max(3 * d, trackW * 0.3);
+    var col = b.holding ? '#3ddc97' : '#4fc3f7';
+    var grd = fctx.createRadialGradient(cx, cy, 0, cx, cy, rr * 2.6);
+    grd.addColorStop(0, col);
+    grd.addColorStop(0.45, 'rgba(120,220,255,0.35)');
+    grd.addColorStop(1, 'rgba(0,0,0,0)');
+    fctx.fillStyle = grd;
+    fctx.beginPath();
+    fctx.arc(cx, cy, rr * 2.6, 0, Math.PI * 2);
+    fctx.fill();
+    fctx.fillStyle = '#ffffff';
+    fctx.beginPath();
+    fctx.arc(cx, cy, rr * 0.7, 0, Math.PI * 2);
+    fctx.fill();
+  }
+
+  /** 紊乱值细线：0 时透明，越乱越长，13 起转黄、20 转红。 */
+  function drawDisorder() {
+    var v = 0;
+    try { v = game.disorder ? (game.disorder.value || 0) : 0; } catch (e) { v = 0; }
+    var p = Math.max(0, Math.min(1, v / 20));
+    dline.style.width = (p * 100).toFixed(1) + '%';
+    dline.style.background = v < 13 ? '#3ddc97' : (v < 20 ? '#ffc85a' : '#e05a4f');
+    dline.style.opacity = v <= 0 ? '0' : '1';
+  }
+
+  var tickNo = 0;
+  function tick() {
+    // 尺寸同步每 15 帧一次即可（每帧读 getBoundingClientRect 会触发重排）
+    if (tickNo++ % 15 === 0) { fitGameCanvas(); fitFlow(); }
+    drawFlow();
+    drawDisorder();
+    requestAnimationFrame(tick);
+  }
+  fitGameCanvas();
+  fitFlow();
+  tick();
+  window.addEventListener('resize', function () { fitGameCanvas(); fitFlow(); });
+  if (window.ResizeObserver && flowBox) {
+    new ResizeObserver(function () { fitGameCanvas(); fitFlow(); }).observe(flowBox);
+  }
+
   /* ---------- 自定义面板：排行榜 / 玩法说明 ---------- */
   function mkPanel(id, title, innerHTML) {
     var p = document.createElement('div');
@@ -16849,6 +17065,7 @@
   var scorePanel = mkPanel('dp-scores', '坚持时间排行', '<div class="dp-list" id="dp-score-list"></div>');
   var helpPanel = mkPanel('dp-help', '玩法说明', [
     '<div class="dp-help">',
+    '<p><b>地图</b>：每局随机抽一套人体母版全身图（站姿、马步、白鹤亮翅…），穴位遍布每个部位，且都被可破坏障碍封住，要爆气破开才吃得到。</p>',
     '<p><b>目标</b>：每局随机生成一张图和一套呼吸节奏，没有终点。撞墙/撞障/紊乱失控即结束，比谁坚持更久、身体更长。</p>',
     '<p><b>双线操作</b>：左手走位，右手跟节奏——</p>',
     '<p>　· <b>方向</b>：十字键 / 摇杆 / WASD</p>',

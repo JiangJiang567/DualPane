@@ -94,51 +94,52 @@
   }
 
   /**
-   * 构建一局随机关卡。
-   * 关键：不带 endless 标记 → loadLevel 里 endlessMgr 为 null，没有任何随机负面状态；
-   *       crossTier 传 false（startLevel 内部因无 artLevel 也判 false）。
+   * 构建一局随机关卡 —— 0.1.86 起改成「人体母版大地图」。
+   *
+   * 用 scripts/posegen 打包出来的 window.DPPose（母版 poses.ts + 光栅 raster.ts）：
+   *  - 地形 = 母版剪影：剪影外全是岩壁，剪影内是肉身空地，整张 116×120 全身图；
+   *  - 穴位 = 每个躯体部位各放几个（大部位 2、小部位 1，约 33 个），彼此拉开距离；
+   *  - 每个穴位**必被可破坏障碍封一圈**（8 邻域），想进去只能爆气破障；
+   *  - 其余空地再按随机密度撒可破坏障碍（每局不同）；
+   *  - 终点丢进墙里 → 本局无通关，只比坚持时长与身长。
+   *
+   * 不带 endless 标记 → loadLevel 里 endlessMgr 为 null，没有任何随机负面状态。
    */
-  function buildRandomLevel() {
+  /** 兜底：母版生成器没打包进来时，退回原来的 20×20 随机关（保证一定能开局） */
+  function buildLegacyLevel() {
     if (typeof window.__dpGenSnake !== 'function') return null;
+    var lvl = window.__dpGenSnake({ speed: rnd(3, 5), obstacles: rnd(7, 14), cpCount: rnd(3, 6) });
+    if (!lvl) return null;
+    lvl.end = { x: 0, y: 0 };
+    lvl.endless = false;
+    lvl.mode = 'full';
+    lvl.breath = buildRandomBreath();
+    return lvl;
+  }
 
-    var obs = rnd(7, 14);     // 障碍数量（默认关卡 14，这里放宽）
-    var cps = rnd(3, 6);      // 穴位数量
-    var speed = rnd(3, 5);    // 蛇速（默认 5，放慢一档）
+  function buildRandomLevel() {
+    if (!window.DPPose || typeof window.DPPose.build !== 'function') return buildLegacyLevel();
 
-    var lvl = window.__dpGenSnake({ speed: speed, obstacles: obs, cpCount: cps });
+    var seed = (Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
+    var lvl = window.DPPose.build({
+      seed: seed,
+      speed: rnd(3, 5),
+      acupointsPerPart: 2
+    });
     if (!lvl) return null;
 
-    // ① 终点挪到墙内 → 蛇永远到不了，本局只比坚持时长，不会通关
-    lvl.end = { x: 0, y: 0 };
-    // ② 明确不是无尽关（防御性写法，生成器本身不带该字段）
-    lvl.endless = false;
-    // ③ full 模式：方向 + 呼吸双线都要生效（生成器默认 snake，会跳过呼吸判定）
-    lvl.mode = 'full';
-    lvl.name = '随机关 · 气贯长蛇';
-    // ④ 本局呼吸节奏
+    // 呼吸节奏每局随机（方向 + 呼吸双线都要生效）
     lvl.breath = buildRandomBreath();
-
-    // ⑤ 随机出生点：自身与右侧两格必须是空地（蛇初始朝右）
-    var blocked = {};
-    var lists = [lvl.permanent || [], lvl.destructible || [], lvl.connectionPoints || []];
-    for (var li = 0; li < lists.length; li++) {
-      for (var k = 0; k < lists[li].length; k++) {
-        var p = lists[li][k];
-        blocked[p.x + ',' + p.y] = 1;
-      }
-    }
-    var cands = [];
-    for (var y = 2; y <= ROWS - 3; y++) {
-      for (var x = 2; x <= COLS - 4; x++) {
-        if (blocked[x + ',' + y]) continue;
-        if (blocked[(x + 1) + ',' + y]) continue;
-        if (blocked[(x + 2) + ',' + y]) continue;
-        cands.push({ x: x, y: y });
-      }
-    }
-    lvl.start = cands.length ? pick(cands) : { x: 2, y: 10 };
-
-    lvl.__meta = { obstacles: obs, acupoints: cps, speed: speed, breathGroups: lvl.breath.groups.length };
+    lvl.mode = 'full';
+    lvl.endless = false;
+    lvl.__meta = {
+      obstacles: (lvl.destructible || []).length,
+      acupoints: (lvl.connectionPoints || []).length,
+      speed: lvl.snakeSpeed,
+      breathGroups: lvl.breath.groups.length,
+      pose: lvl.stats ? lvl.stats.poseName : '',
+      rate: lvl.stats ? lvl.stats.rate : 0
+    };
     return lvl;
   }
 
@@ -175,6 +176,213 @@
   ].join('');
   document.head.appendChild(style);
 
+  /* ============================================================
+   * 0.1.86 界面重做：全屏母版大地图 + 体温计式呼吸细条
+   *
+   * 只改「显示」，不碰任何判定：
+   *  1) 顶部 HUD 整条隐藏（计时/紊乱/长度/返回/静音的文字与按钮全不要），
+   *     只在屏幕最上沿留一条 3px 高的紊乱值细线（绿→黄→红），不占版面；
+   *  2) 底部原生控制区（十字 / 爆气 / 疾行 / 加减速）与触屏爆气层全部隐藏，
+   *     方向与 A/B/X 由 App 虚拟键经 DP.press() 接管；
+   *  3) 左窗从 320×320 呼吸盘压成 40px 竖条：只画轨道、吸气/呼气判定区、
+   *     上下死亡线、呼吸光球，一个字都不写；
+   *  4) 右窗画布按显示尺寸改 backing size 铺满，否则 600×600 被 CSS 拉伸会把格子压歪。
+   * ============================================================ */
+  var style2 = document.createElement('style');
+  style2.textContent = [
+    'html,body{height:100%!important;margin:0!important;overflow:hidden!important;}',
+    '#app{height:100%!important;padding:0!important;margin:0!important;gap:0!important;',
+    ' display:flex!important;flex-direction:column!important;}',
+    /* 顶部 HUD 整条去掉 */
+    '#hud{display:none!important;}',
+    /* 原生控制区 / 触屏爆气层 / 编辑器工具条：App 虚拟键接管 */
+    '#controls,#touch-layer,#editor-tools{display:none!important;}',
+    /* 原呼吸盘 / 呼吸按钮 / 呼吸提示：换自绘细条 */
+    '#breath-canvas,#btn-breath,#breath-tip{display:none!important;}',
+    '#stage{flex:1 1 auto!important;display:flex!important;flex-direction:row!important;',
+    ' gap:0!important;padding:0!important;margin:0!important;min-height:0!important;',
+    ' align-items:stretch!important;}',
+    '#left{flex:0 0 40px!important;width:40px!important;max-width:40px!important;min-width:40px!important;',
+    ' padding:0!important;margin:0!important;position:relative!important;display:block!important;',
+    ' background:#08120e!important;border:0!important;}',
+    '#right{flex:1 1 auto!important;min-width:0!important;padding:0!important;',
+    ' margin:0!important;position:relative!important;display:block!important;}',
+    '#game-canvas{width:100%!important;height:100%!important;max-width:none!important;',
+    ' max-height:none!important;display:block!important;border-radius:0!important;}',
+    '#dp-flow{position:absolute!important;left:0!important;top:0!important;',
+    ' width:100%!important;height:100%!important;display:block!important;}',
+    '#dp-disorder-line{position:fixed;left:0;top:0;height:3px;width:0;z-index:9000;',
+    ' pointer-events:none;background:#3ddc97;opacity:0;',
+    ' transition:width .18s linear,background .3s linear,opacity .3s linear;}'
+  ].join('');
+  document.head.appendChild(style2);
+
+  var flowBox = document.getElementById('left');
+  var flowCv = document.createElement('canvas');
+  flowCv.id = 'dp-flow';
+  if (flowBox) flowBox.appendChild(flowCv);
+  var fctx = flowCv.getContext('2d');
+
+  var dline = document.createElement('div');
+  dline.id = 'dp-disorder-line';
+  document.body.appendChild(dline);
+
+  function dpr() { return Math.min(2, window.devicePixelRatio || 1); }
+
+  /** 右窗画布：backing size 跟随显示尺寸。渲染器按 canvas.width 算格子，必须自己同步。 */
+  function fitGameCanvas() {
+    var right = document.getElementById('right');
+    var c = document.getElementById('game-canvas');
+    if (!right || !c) return;
+    var r = right.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) return;
+    // 母版大地图每帧要遍历上万格墙，画布分辨率封顶 1.5 倍，够清晰又不掉帧
+    var d = Math.min(1.5, dpr());
+    var w = Math.max(1, Math.round(r.width * d));
+    var h = Math.max(1, Math.round(r.height * d));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  }
+
+  function fitFlow() {
+    if (!flowBox) return;
+    var r = flowBox.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return;
+    var d = dpr();
+    var w = Math.max(1, Math.round(r.width * d));
+    var h = Math.max(1, Math.round(r.height * d));
+    if (flowCv.width !== w || flowCv.height !== h) { flowCv.width = w; flowCv.height = h; }
+  }
+
+  function roundRect(c, x, y, w, h, r) {
+    var rr = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.lineTo(x + w - rr, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + rr);
+    c.lineTo(x + w, y + h - rr);
+    c.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    c.lineTo(x + rr, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - rr);
+    c.lineTo(x, y + rr);
+    c.quadraticCurveTo(x, y, x + rr, y);
+    c.closePath();
+  }
+
+  /**
+   * 呼吸细条：只有四层信息 —— 轨道、吸气判定区（青）、呼气判定区（绿）、
+   * 上下死亡线（红）、当前气息光球。判定逻辑仍在原游戏里，这里只读 breath 状态。
+   */
+  function drawFlow() {
+    var b = game && game.breath;
+    if (!fctx || !b || !b.config) return;
+    var W = flowCv.width, H = flowCv.height;
+    if (W < 4 || H < 4) return;
+    var d = dpr();
+    fctx.clearRect(0, 0, W, H);
+
+    var cfg = b.config;
+    var trackW = Math.max(6 * d, W * 0.5);
+    var x0 = (W - trackW) / 2;
+    var topY = 6 * d;
+    var botY = H - 6 * d;
+    var span = botY - topY;
+    if (span < 20) return;
+
+    var iz = cfg.inhaleZone || { cell: 2, width: 2 };
+    var ez = cfg.exhaleZone || { cell: 7, width: 2 };
+    var maxScale = Math.max(
+      typeof cfg.burstLimit === 'number' ? cfg.burstLimit : 12,
+      iz.cell + iz.width, ez.cell + ez.width, 1) + 1;
+    function yAt(p) { return botY - (p / maxScale) * span; }
+
+    // 轨道
+    fctx.fillStyle = 'rgba(10,22,17,0.95)';
+    roundRect(fctx, x0, topY, trackW, span, trackW / 2);
+    fctx.fill();
+    fctx.strokeStyle = 'rgba(61,220,151,0.20)';
+    fctx.lineWidth = Math.max(1, d);
+    roundRect(fctx, x0 + 0.5, topY + 0.5, trackW - 1, span - 1, trackW / 2);
+    fctx.stroke();
+
+    // 判定区
+    function zone(z, stroke, fill) {
+      if (!z) return;
+      var yb = yAt(z.cell);
+      var yt = yAt(z.cell + z.width);
+      var hh = Math.max(3 * d, yb - yt);
+      fctx.fillStyle = fill;
+      roundRect(fctx, x0, yt, trackW, hh, Math.min(4 * d, trackW / 2));
+      fctx.fill();
+      fctx.strokeStyle = stroke;
+      fctx.lineWidth = Math.max(1.5, 1.5 * d);
+      roundRect(fctx, x0 + 1, yt + 1, trackW - 2, Math.max(2, hh - 2), Math.min(4 * d, trackW / 2));
+      fctx.stroke();
+    }
+    var holding = false;
+    try { holding = !!(b.isHoldMode && b.isHoldMode()); } catch (e) {}
+    zone(iz, '#4fc3f7', 'rgba(79,195,247,0.24)');
+    if (!holding) zone(ez, '#3ddc97', 'rgba(61,220,151,0.22)');
+
+    // 上下死亡线
+    fctx.strokeStyle = 'rgba(224,90,79,0.85)';
+    fctx.lineWidth = Math.max(1.5, 1.6 * d);
+    var lims = [cfg.burstLimit, cfg.floorLimit];
+    for (var li = 0; li < lims.length; li++) {
+      if (typeof lims[li] !== 'number') continue;
+      var ly = Math.max(topY, Math.min(botY, yAt(lims[li])));
+      fctx.beginPath();
+      fctx.moveTo(x0 - trackW * 0.35, ly);
+      fctx.lineTo(x0 + trackW + trackW * 0.35, ly);
+      fctx.stroke();
+    }
+
+    // 气息光球
+    var pos = typeof b.pos === 'number' ? b.pos : 0;
+    pos = Math.max(0, Math.min(maxScale, pos));
+    var cy = Math.max(topY, Math.min(botY, yAt(pos)));
+    var cx = x0 + trackW / 2;
+    var rr = Math.max(3 * d, trackW * 0.3);
+    var col = b.holding ? '#3ddc97' : '#4fc3f7';
+    var grd = fctx.createRadialGradient(cx, cy, 0, cx, cy, rr * 2.6);
+    grd.addColorStop(0, col);
+    grd.addColorStop(0.45, 'rgba(120,220,255,0.35)');
+    grd.addColorStop(1, 'rgba(0,0,0,0)');
+    fctx.fillStyle = grd;
+    fctx.beginPath();
+    fctx.arc(cx, cy, rr * 2.6, 0, Math.PI * 2);
+    fctx.fill();
+    fctx.fillStyle = '#ffffff';
+    fctx.beginPath();
+    fctx.arc(cx, cy, rr * 0.7, 0, Math.PI * 2);
+    fctx.fill();
+  }
+
+  /** 紊乱值细线：0 时透明，越乱越长，13 起转黄、20 转红。 */
+  function drawDisorder() {
+    var v = 0;
+    try { v = game.disorder ? (game.disorder.value || 0) : 0; } catch (e) { v = 0; }
+    var p = Math.max(0, Math.min(1, v / 20));
+    dline.style.width = (p * 100).toFixed(1) + '%';
+    dline.style.background = v < 13 ? '#3ddc97' : (v < 20 ? '#ffc85a' : '#e05a4f');
+    dline.style.opacity = v <= 0 ? '0' : '1';
+  }
+
+  var tickNo = 0;
+  function tick() {
+    // 尺寸同步每 15 帧一次即可（每帧读 getBoundingClientRect 会触发重排）
+    if (tickNo++ % 15 === 0) { fitGameCanvas(); fitFlow(); }
+    drawFlow();
+    drawDisorder();
+    requestAnimationFrame(tick);
+  }
+  fitGameCanvas();
+  fitFlow();
+  tick();
+  window.addEventListener('resize', function () { fitGameCanvas(); fitFlow(); });
+  if (window.ResizeObserver && flowBox) {
+    new ResizeObserver(function () { fitGameCanvas(); fitFlow(); }).observe(flowBox);
+  }
+
   /* ---------- 自定义面板：排行榜 / 玩法说明 ---------- */
   function mkPanel(id, title, innerHTML) {
     var p = document.createElement('div');
@@ -197,6 +405,7 @@
   var scorePanel = mkPanel('dp-scores', '坚持时间排行', '<div class="dp-list" id="dp-score-list"></div>');
   var helpPanel = mkPanel('dp-help', '玩法说明', [
     '<div class="dp-help">',
+    '<p><b>地图</b>：每局随机抽一套人体母版全身图（站姿、马步、白鹤亮翅…），穴位遍布每个部位，且都被可破坏障碍封住，要爆气破开才吃得到。</p>',
     '<p><b>目标</b>：每局随机生成一张图和一套呼吸节奏，没有终点。撞墙/撞障/紊乱失控即结束，比谁坚持更久、身体更长。</p>',
     '<p><b>双线操作</b>：左手走位，右手跟节奏——</p>',
     '<p>　· <b>方向</b>：十字键 / 摇杆 / WASD</p>',
