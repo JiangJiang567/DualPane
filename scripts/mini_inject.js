@@ -1,9 +1,14 @@
 /* ============================================================
  * DualPane 彩蛋小游戏精简包装（注入到旧单文件 game.html 末尾）
- * 原则：不改原游戏任何逻辑，只做四件事：
+ * 原则：不改原游戏任何玩法逻辑，只做四件事：
  *   1) 开始界面只留「开始游戏」+「成绩排行」+「玩法说明」
- *   2) 点开始 → 直接进无尽模式（随机关卡、无通关、只统计坚持时长+长度）
- *   3) game:lose 时把成绩写入本地排行榜，并通知 Android（DP.onResult）
+ *   2) 每局随机生成普通关（非无尽）：
+ *      · 呼吸节奏随机（组数 / 宽度 / 屏息 / 每格秒数）
+ *      · 障碍与穴位数量、位置随机
+ *      · 出生点随机（保证右侧有通路）
+ *      · 终点放在墙内（不可达）→ 永不通关，只比坚持时长 + 长度
+ *      · 不带 endless 标记 → 不创建 EndlessManager，无随机负面状态
+ *   3) status === 'lost' 时把成绩写入本地排行榜，并通知 Android（DP.onResult）
  *   4) 暴露 window.DP 桥：start/pause/dir/breath/burst/boost/getState/getScores
  * 虚拟键与实体手柄的映射由 Android 侧调用这些桥方法完成。
  * ============================================================ */
@@ -38,6 +43,103 @@
     arr = arr.slice(0, MAX_SCORES);
     saveScores(arr);
     return arr;
+  }
+
+  /* ============================================================
+   * 随机关卡构建
+   * 生成器 generatePracticeSnake 已负责随机障碍 / 穴位 / 破坏物位置，
+   * 这里再随机化「出生点 / 呼吸节奏」，并把终点挪到不可达处。
+   * ============================================================ */
+  var COLS = 20, ROWS = 20;
+
+  function rnd(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
+  function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+  /** 本局呼吸节奏：1–3 组，组内宽度/重复/屏息随机，吸气与呼气速度随机 */
+  function buildRandomBreath() {
+    var n = rnd(1, 3);
+    var groups = [];
+    var prevCell = 0;
+    for (var i = 0; i < n; i++) {
+      var iw = rnd(1, 2);            // 吸气判定区宽度（2 更宽松）
+      var ew = rnd(1, 2);            // 呼气判定区宽度
+      var lo = 3 + iw;               // exhaleCell 合法下限
+      var hi = 14 - ew;              // 合法上限（MAX_SCALE-1-ew）
+      var cell = rnd(lo, hi);
+      // 多组时让呼气位置逐组递进，节奏有变化但不会互相压死
+      if (i > 0) cell = Math.max(cell, Math.min(hi, prevCell + rnd(1, 3)));
+      prevCell = cell;
+      groups.push({
+        exhaleCell: cell,
+        cycles: rnd(1, 2),
+        inhaleWidth: iw,
+        exhaleWidth: ew,
+        hold: Math.random() < 0.2,   // 偶尔加一次屏息
+        holdDuration: rnd(2, 3)
+      });
+    }
+    return {
+      // 秒/格：数值越小越快越难。默认 1.0/0.9，这里整体偏慢一些
+      inhaleSecPerCell: rnd(85, 135) / 100,
+      exhaleSecPerCell: rnd(80, 125) / 100,
+      startCell: 2,
+      groups: groups
+    };
+  }
+
+  /** 隐藏原版死亡遮罩（重开/重玩前调用） */
+  function hideGameOverlay() {
+    var ov = document.getElementById('overlay');
+    if (ov) ov.classList.add('hidden');
+  }
+
+  /**
+   * 构建一局随机关卡。
+   * 关键：不带 endless 标记 → loadLevel 里 endlessMgr 为 null，没有任何随机负面状态；
+   *       crossTier 传 false（startLevel 内部因无 artLevel 也判 false）。
+   */
+  function buildRandomLevel() {
+    if (typeof window.__dpGenSnake !== 'function') return null;
+
+    var obs = rnd(7, 14);     // 障碍数量（默认关卡 14，这里放宽）
+    var cps = rnd(3, 6);      // 穴位数量
+    var speed = rnd(3, 5);    // 蛇速（默认 5，放慢一档）
+
+    var lvl = window.__dpGenSnake({ speed: speed, obstacles: obs, cpCount: cps });
+    if (!lvl) return null;
+
+    // ① 终点挪到墙内 → 蛇永远到不了，本局只比坚持时长，不会通关
+    lvl.end = { x: 0, y: 0 };
+    // ② 明确不是无尽关（防御性写法，生成器本身不带该字段）
+    lvl.endless = false;
+    // ③ full 模式：方向 + 呼吸双线都要生效（生成器默认 snake，会跳过呼吸判定）
+    lvl.mode = 'full';
+    lvl.name = '随机关 · 气贯长蛇';
+    // ④ 本局呼吸节奏
+    lvl.breath = buildRandomBreath();
+
+    // ⑤ 随机出生点：自身与右侧两格必须是空地（蛇初始朝右）
+    var blocked = {};
+    var lists = [lvl.permanent || [], lvl.destructible || [], lvl.connectionPoints || []];
+    for (var li = 0; li < lists.length; li++) {
+      for (var k = 0; k < lists[li].length; k++) {
+        var p = lists[li][k];
+        blocked[p.x + ',' + p.y] = 1;
+      }
+    }
+    var cands = [];
+    for (var y = 2; y <= ROWS - 3; y++) {
+      for (var x = 2; x <= COLS - 4; x++) {
+        if (blocked[x + ',' + y]) continue;
+        if (blocked[(x + 1) + ',' + y]) continue;
+        if (blocked[(x + 2) + ',' + y]) continue;
+        cands.push({ x: x, y: y });
+      }
+    }
+    lvl.start = cands.length ? pick(cands) : { x: 2, y: 10 };
+
+    lvl.__meta = { obstacles: obs, acupoints: cps, speed: speed, breathGroups: lvl.breath.groups.length };
+    return lvl;
   }
 
   /* ---------- 注入样式：隐藏无关入口，保证全屏适配 ---------- */
@@ -91,16 +193,17 @@
   var scorePanel = mkPanel('dp-scores', '坚持时间排行', '<div class="dp-list" id="dp-score-list"></div>');
   var helpPanel = mkPanel('dp-help', '玩法说明', [
     '<div class="dp-help">',
-    '<p><b>目标</b>：无尽模式，没有终点。睡着/撞墙/紊乱失控即结束，比谁坚持更久、身体更长。</p>',
-    '<p><b>双线操作</b>：左手控制方向走位，右手按住「呼吸」跟着节奏——</p>',
-    '<p>　· <b>方向</b>：十字键 / 摇杆，也可按方向盘 WASD 或点屏幕方向键</p>',
-    '<p>　· <b>呼吸</b>：按住「呼吸」键，松开要在判定区内；命中降紊乱，失误涨紊乱</p>',
-    '<p>　· <b>爆气</b>：按「爆气」键进入加速窗口，可撞碎可破坏障碍（每格削身长）</p>',
-    '<p>　· <b>疾行</b>：按住「疾行」键以最快速度移动，松开恢复</p>',
+    '<p><b>目标</b>：每局随机生成一张图和一套呼吸节奏，没有终点。撞墙/撞障/紊乱失控即结束，比谁坚持更久、身体更长。</p>',
+    '<p><b>双线操作</b>：左手走位，右手跟节奏——</p>',
+    '<p>　· <b>方向</b>：十字键 / 摇杆 / WASD</p>',
+    '<p>　· <b>呼吸</b>：按住「呼吸」键，在判定区内松开；命中降紊乱，失误涨紊乱</p>',
+    '<p>　· <b>爆气</b>：进入加速窗口，可撞碎可破坏障碍（每格削身长，代价是紊乱 +5）</p>',
+    '<p>　· <b>疾行</b>：按住以最快速度移动，松开恢复</p>',
     '<p>　· <b>暂停</b>：Start 键暂停/继续</p>',
     '<p><b>紊乱</b>：命中呼吸 −1、失误 +1、爆气 +5。越乱蛇速越飘，到 13 会方向全反，到 20 走火入魔。</p>',
-    '<p><b>穴位</b>：身体碰到穴位（发光图标）会激活，刷出大食物，吃到一次 +5 节。</p>',
+    '<p><b>穴位</b>：身体碰到穴位（发光图标）会激活，刷出大食物，吃到一次 +5 节。大食物只从穴位出。</p>',
     '<p><b>道具</b>：场上随机刷新「加速 / 减速 / 免疫」，吃到即时生效。</p>',
+    '<p><b>每局随机</b>：呼吸组数与宽窄、障碍与穴位分布、出生点都会变；没有额外的随机负面状态。</p>',
     '<p class="dp-hint">本作纯属虚构游戏设定，别照着练。累了就停。</p>',
     '</div>'
   ].join(''));
@@ -157,7 +260,7 @@
   var t = document.getElementById('start-title');
   if (t) t.textContent = '气贯长蛇 · 彩蛋';
 
-  /* ---------- 死亡结算：轮询 status（bus/endlessLevel 是闭包私有变量，拿不到） ---------- */
+  /* ---------- 死亡结算：轮询 status（bus/startLevel 都是闭包私有变量，拿不到） ---------- */
   function onGameLost() {
     if (!running) return;
     running = false;
@@ -177,13 +280,30 @@
 
   /* ---------- Android 桥接对象 ---------- */
   var DP = {
-    version: '1.0',
+    version: '1.1',
     start: function () {
-      // 关闭可能开着的面板
+      // 关闭可能开着的面板与上一局的失败遮罩
       scorePanel.classList.remove('show');
       helpPanel.classList.remove('show');
+      hideGameOverlay();
       running = true;
-      // 直接 click 无尽按钮（startLevel/endlessLevel 是闭包私有，click 会触发原绑定，最可靠）
+
+      var lvl = null;
+      try { lvl = buildRandomLevel(); } catch (e) { console.warn('[DP] 随机关卡构建失败', e); }
+
+      if (lvl && typeof window.__dpStartLevel === 'function') {
+        try {
+          // skipManual：跳过秘籍手册；内部会 loadLevel(..., crossTier=false) + setMode('playing')
+          window.__dpStartLevel(lvl, void 0, { skipManual: true });
+          var m = lvl.__meta;
+          if (m) showPop('本局：障碍 ' + m.obstacles + ' · 穴位 ' + m.acupoints + ' · 呼吸 ' + m.breathGroups + ' 组');
+          return 'ok';
+        } catch (e) {
+          console.warn('[DP] startLevel 失败', e);
+        }
+      }
+
+      // 兜底：未导出生成器时退回原有无尽入口（不该走到这里）
       var btn = document.getElementById('start-endless');
       if (btn) btn.click();
       return 'ok';
@@ -199,7 +319,9 @@
       return 'ok';
     },
     breathDown: function () {
-      game.beginRun(false);
+      // 倒计时阶段不抢跑；开始后第一次呼吸也要启动计时（否则只按呼吸不按方向会没成绩）
+      if (game.phase === 'countdown') return 'wait';
+      game.beginRun(true);
       game.breath.press();
       return 'ok';
     },
@@ -216,7 +338,9 @@
         timeMs: Math.floor(game.timeMs || 0),
         length: (game.snake && game.snake.length) || 0,
         disorder: game.disorder ? game.disorder.value : 0,
-        phase: game.phase || ''
+        phase: game.phase || '',
+        status: game.status || '',
+        endless: !!game.endless
       });
     },
     getScores: function () { return JSON.stringify(loadScores()); },
@@ -232,6 +356,15 @@
   window.DP = DP;
   document.documentElement.dataset.dpReady = '1';
 
-  // 暴露内部函数给 DP（旧单文件里 startLevel/endlessLevel 是闭包内变量，需在原脚本尾部导出）
-  // 若原脚本未导出，则 start() 走 btn.click() 兜底。
+  // 原版「重新开始」按钮会重开同一张图，这里换成重新随机一局。
+  // cloneNode 替换可清掉原有 addEventListener 监听。
+  var ovRestart = document.getElementById('overlay-restart');
+  if (ovRestart && ovRestart.parentNode) {
+    var fresh = ovRestart.cloneNode(true);
+    fresh.addEventListener('click', function (e) {
+      e.preventDefault();
+      DP.start();
+    });
+    ovRestart.parentNode.replaceChild(fresh, ovRestart);
+  }
 })();
