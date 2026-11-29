@@ -146,6 +146,10 @@
   var style = document.createElement('style');
   style.textContent = [
     '#start-practice,#start-secondary,#start-notice{display:none!important;}',
+    /* 原游戏的「练功房」按钮：本作只留自己的一套入口，彻底屏蔽 */
+    '#start-play{display:none!important;}',
+    /* 秘籍手册 / 路线页的按钮一并屏蔽（开局直接 skipManual） */
+    '#mb-actions{display:none!important;}',
     '#overlay-next{display:none!important;}',
     '#rotate-overlay{display:none!important;}',
     '#start-main{margin:24px 0 8px!important;}',
@@ -321,23 +325,28 @@
     document.getElementById('dp-score-list').innerHTML = html;
   }
 
-  /* ---------- 开始界面精简：只留开始 / 成绩 / 说明 ---------- */
+  /* ---------- 开始界面精简：屏蔽原游戏全部入口（含「练功房」），只挂自己的三个按钮 ---------- */
   var startPlay = document.getElementById('start-play');
   if (startPlay) {
-    startPlay.textContent = '开始游戏';
-    startPlay.onclick = function () { DP.start(); };
+    // 原「练功房」按钮：CSS 已隐藏，这里再把点击也断掉，双保险
+    startPlay.style.display = 'none';
+    startPlay.onclick = function (e) {
+      if (e && e.preventDefault) e.preventDefault();
+      return false;
+    };
   }
-  // 追加两个入口按钮到主按钮区
+  // 追加自己的入口按钮到主按钮区
   var startMain = document.getElementById('start-main');
   if (startMain) {
     var bar = document.createElement('div');
     bar.style.cssText = 'display:flex;gap:14px;justify-content:center;margin-top:10px;';
-    [['成绩排行', scorePanel], ['玩法说明', helpPanel]].forEach(function (pair) {
+    [['开始游戏', null], ['成绩排行', scorePanel], ['玩法说明', helpPanel]].forEach(function (pair) {
       var b = document.createElement('button');
       b.textContent = pair[0];
       b.className = 'dp-mini-btn';
       b.style.cssText = 'font-size:15px;padding:9px 22px;background:#1f4e79;';
       b.addEventListener('click', function () {
+        if (!pair[1]) { DP.start(); return; }
         if (pair[1] === scorePanel) renderScores();
         pair[1].classList.add('show');
       });

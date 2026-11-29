@@ -49,6 +49,7 @@ public class QualityLabActivity extends Activity {
 
     private TextView resultText;
     private TextView npuText;
+    private TextView selfCheckText;
     private LinearLayout abRow;
     private Button btnSample, btnRun, btnNpu, btnExport;
     private Button[] sampleBtns;
@@ -137,6 +138,17 @@ public class QualityLabActivity extends Activity {
         btnRun.setBackgroundColor(Color.rgb(46, 104, 168));
         root.addView(btnRun, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 自检行：进页面就跑一次离屏 GL，把「能不能跑」直接写在按钮下面，
+        // 以后不用猜「点了没反应」到底是没触发还是卡住了。
+        selfCheckText = new TextView(this);
+        selfCheckText.setTextSize(11);
+        selfCheckText.setTextColor(Color.rgb(140, 190, 160));
+        selfCheckText.setPadding(dp(14), dp(2), dp(14), dp(2));
+        selfCheckText.setText("自检：正在检查离屏 GL…");
+        root.addView(selfCheckText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        runSelfCheck();
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout panel = new LinearLayout(this);
@@ -303,6 +315,32 @@ public class QualityLabActivity extends Activity {
 
     private void loadSampleIntoRenderer() {
         renderer.setPreview(testPattern(sampleIndex));
+    }
+
+    /** 进页面即自检：离屏 GL 能不能建起来 + GLES 版本/渲染器，直接写在按钮下面。 */
+    private void runSelfCheck() {
+        new Thread(() -> {
+            OffscreenGl gl = new OffscreenGl();
+            String msg;
+            try {
+                if (!gl.init()) {
+                    msg = "✗ 离屏 GL 不可用：" + gl.error;
+                } else {
+                    String ver = GLES30.glGetString(GLES30.GL_VERSION);
+                    String ren = GLES30.glGetString(GLES30.GL_RENDERER);
+                    msg = "✓ 离屏 GL 可用  " + ver + " / " + ren;
+                }
+            } catch (Throwable t) {
+                msg = "✗ 自检异常：" + t;
+            } finally {
+                gl.release();
+            }
+            final String m = msg;
+            Log.i(TAG, "self check: " + m);
+            ui.post(() -> {
+                if (selfCheckText != null) selfCheckText.setText("自检：" + m);
+            });
+        }, "lab-selfcheck").start();
     }
 
     /**

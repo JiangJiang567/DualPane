@@ -50,6 +50,8 @@ public class MainActivity extends Activity {
     private String pendingExportText;
 
     private MjpegServer server;
+    /** 上屏小游戏的副屏帧源（懒创建；退出游戏时回落到它） */
+    private MiniGameCore miniCore;
     private Throwable bootError;
     private Button autoLoadBtn;
     private Button qualityBtn;
@@ -509,6 +511,9 @@ public class MainActivity extends Activity {
             if (bootError == null) bootError = e;
         }
 
+        // 服务已在跑，这时候才拿得到 MjpegServer 实例 → 把小游戏挂成副屏帧源
+        attachMiniGameSource();
+
         // 3DS 内部渲染倍率读回上次设定，同时给按钮刷文案
         Emulator3DS.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("q3ds", 2));
         Emulator3DS.setAA(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("aa3ds", 0));
@@ -711,19 +716,32 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new GameBridge(), "DPBridge");
         web.loadUrl("file:///android_asset/minigame/game.html");
 
-        // 副屏：上屏帧源换成小游戏画面
+        // 副屏：上屏帧源换成小游戏画面。
+        // 注意：这里**不能**直接 attach —— server.start() 还没调用，MjpegServer.current() 是 null。
+        // 真正的挂载在 server.start() 之后由 attachMiniGameSource() 完成。
         try {
-            MjpegServer srv = MjpegServer.current();
-            if (srv != null) {
-                srv.attachEmulator(new MiniGameCore(web));
-                srv.setKernelInfo("彩蛋小游戏", "气贯长蛇 · 随机关");
-            }
             RemoteProfile rp = RemoteProfile.get();
             rp.setFromHost(() -> rp.sid = RemoteProfile.SID_TOP);
         } catch (Throwable e) {
             CrashLog.note("minigame-core", e);
         }
         return web;
+    }
+
+    /**
+     * 把上屏小游戏注册成副屏的帧源。
+     * 必须在对 server.start() 之后调用：MjpegServer.current() 的实例是 start() 里才赋值的，
+     * 0.1.81 把 attach 放在 start 之前，导致副屏一直只拿到 {"sid":"test"} 的兜底测试图案。
+     */
+    private void attachMiniGameSource() {
+        if (server == null || gameWeb == null) return;
+        try {
+            if (miniCore == null) miniCore = new MiniGameCore(gameWeb);
+            server.attachEmulator(miniCore);
+            server.setKernelInfo("彩蛋小游戏", "气贯长蛇 · 随机关");
+        } catch (Throwable e) {
+            CrashLog.note("minigame-attach", e);
+        }
     }
 
     /** 屏幕摆位：左右各留一段黑边给按键，屏幕按画幅等比居中 */
@@ -2231,9 +2249,13 @@ public class MainActivity extends Activity {
         audio.stop();
         StickTuning.reset();
         if (emulator != null) {
-            server.attachEmulator(null);
             emulator.release();
             emulator = null;
+            // 退出游戏回到掌机界面：帧源还原成上屏小游戏，副屏不会停留在测试图案
+            if (server != null) {
+                if (miniCore != null) attachMiniGameSource();
+                else server.attachEmulator(null);
+            }
         }
         EmulatorCoreHolder.set(null);
     }

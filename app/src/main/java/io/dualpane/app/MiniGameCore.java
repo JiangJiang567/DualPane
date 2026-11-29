@@ -19,30 +19,47 @@ final class MiniGameCore implements CoreSource {
     private volatile Bitmap frame;
     private volatile int frameIdx;
     private volatile boolean closed;
+    /** 当前是否已切到软件渲染层（只有软件层能 web.draw() 抓到像素） */
+    private volatile boolean softwareMode;
 
     MiniGameCore(WebView web) {
         this.web = web;
-        // WebView 默认硬件加速时 draw() 会得到空白；软件层保证能抓到帧（彩蛋帧率够用）
-        web.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        // 注意：不在这里直接 setLayerType(SOFTWARE)。
+        // 软件层会让本机上的小游戏掉帧，所以只在「有副屏在看」时才切，见 captureLoop()。
         captureLoop();
     }
 
     private void captureLoop() {
         ui.postDelayed(() -> {
             if (closed) return;
+            boolean want = false;
             try {
-                int w = web.getWidth(), h = web.getHeight();
-                if (w > 0 && h > 0) {
-                    Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
-                    android.graphics.Canvas canvas = new android.graphics.Canvas(b);
-                    web.draw(canvas);
-                    frame = b;
-                    frameIdx++;
-                }
+                MjpegServer srv = MjpegServer.current();
+                want = srv != null && srv.clientCount() > 0;
             } catch (Throwable ignored) {
             }
+            if (want != softwareMode) {
+                softwareMode = want;
+                web.setLayerType(want ? View.LAYER_TYPE_SOFTWARE : View.LAYER_TYPE_HARDWARE, null);
+                if (!want) frame = null;
+                captureLoop();   // 层切换生效后再抓，避免抓到空白帧
+                return;
+            }
+            if (want) {
+                try {
+                    int w = web.getWidth(), h = web.getHeight();
+                    if (w > 0 && h > 0) {
+                        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
+                        android.graphics.Canvas canvas = new android.graphics.Canvas(b);
+                        web.draw(canvas);
+                        frame = b;
+                        frameIdx++;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
             captureLoop();
-        }, 100); // 10 fps，副屏看彩蛋够用，避免抓帧拖慢游戏
+        }, 120); // 有副屏看时约 8fps，没副屏看时空转，不抓帧
     }
 
     void close() {
@@ -50,11 +67,14 @@ final class MiniGameCore implements CoreSource {
         frame = null;
     }
 
-    @Override public boolean isReady() { return !closed && frame != null; }
+    // isReady 只表示「这块帧源可用」。不能拿 frame==null 当未就绪：
+    // screensJson() 一旦判定未就绪就返回 {"sid":"test"} 兜底测试图案，
+    // 副屏会锁死在 test 上，形成「没人看→不算就绪→只给测试图→更没人看」的死循环。
+    @Override public boolean isReady() { return !closed; }
     @Override public int stepFrame() { return frameIdx; }
     @Override public String[] sids() { return new String[]{SID}; }
-    @Override public int widthOf(String sid) { return frame == null ? 400 : frame.getWidth(); }
-    @Override public int heightOf(String sid) { return frame == null ? 240 : frame.getHeight(); }
+    @Override public int widthOf(String sid) { return web.getWidth() > 0 ? web.getWidth() : 400; }
+    @Override public int heightOf(String sid) { return web.getHeight() > 0 ? web.getHeight() : 240; }
     @Override public boolean touchable(String sid) { return false; }
     @Override public Bitmap frame(String sid) { return frame; }
     @Override public Bitmap top() { return frame; }
