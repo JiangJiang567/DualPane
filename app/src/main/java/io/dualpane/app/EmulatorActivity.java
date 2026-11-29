@@ -83,6 +83,17 @@ public class EmulatorActivity extends Activity {
     private TextView modeBtn;
     /** 游戏里的布局切换按钮（横屏/竖屏/单上屏/单下屏） */
     private TextView layoutBtn;
+    // ---- 0.1.84 单按钮收纳 ----
+    /** 画面中间上部那颗半透明「⚙」：收起态 alpha 0.35，点一下展开设置清单 */
+    private TextView quickBtn;
+    /** 展开后的设置清单（像素缩放 / 布局 / 布局调整 / 布局模式 / 画幅 / 收起） */
+    private LinearLayout quickPanel;
+    private boolean quickOpen;
+    /** 清单里的「布局：xxx」行，展开时回填当前布局名 */
+    private TextView quickLayoutRow;
+    /** 画幅开关：true = 把内核压成竖条的帧反向拉伸还原成 5:3（默认） */
+    private boolean unsqueeze = true;
+    private TextView aspectBtn;
     /** 当前按下的按键位掩码（NDS 与 3DS 的 0-11 位序一致） */
     private int keyMask = 0;
 
@@ -252,7 +263,7 @@ public class EmulatorActivity extends Activity {
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         modeLp.gravity = Gravity.START | Gravity.TOP;
         modeLp.setMargins(dp(48), dp(8), 0, 0);
-        root.addView(modeBtn, modeLp);
+        // 0.1.84：三颗常驻按钮收进「⚙」面板，不再直接压在画面上
 
         // 布局调整（0.1.62）：点开三级面板 —— 布局 → 选屏 → 长宽/方向/镜像 + 拖动摆放
         layoutBtn = new TextView(this);
@@ -283,12 +294,14 @@ public class EmulatorActivity extends Activity {
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         lmLp.gravity = Gravity.START | Gravity.TOP;
         lmLp.setMargins(dp(48), dp(64), 0, 0);
-        root.addView(layoutModeBtn, lmLp);
         FrameLayout.LayoutParams layoutLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         layoutLp.gravity = Gravity.START | Gravity.TOP;
         layoutLp.setMargins(dp(48), dp(36), 0, 0);
-        root.addView(layoutBtn, layoutLp);
+
+        // 0.1.84：一颗半透明的「⚙」按钮放在画面中间上部，点开才是那三颗 + 布局/画幅开关。
+        // 收起态刻意压到 alpha 0.35：看得见、但不挡画面，也不跟摇杆/十字抢位置。
+        buildQuickMenu();
 
         // 关闭按钮
         TextView close = new TextView(this);
@@ -318,6 +331,9 @@ public class EmulatorActivity extends Activity {
         noClip(root);
         keyLayer.bringToFront();
         dirLabels.bringToFront();
+        // 0.1.84：设置清单 → ⚙ → 三级面板 → 提示行，层级从上到下就是你看到的顺序
+        if (quickPanel != null) quickPanel.bringToFront();
+        if (quickBtn != null) quickBtn.bringToFront();
         adjustPanel.bringToFront();
         hint.bringToFront();
         layoutSpec = LayoutSpec.load(this);
@@ -356,57 +372,28 @@ public class EmulatorActivity extends Activity {
      * 左拇指区 = 十字键 + CirclePad，右拇指区 = ABXY 菱形（A 在右），
      * L/R 在左上/右上，Start/Select 在下方居中。全部正立，baseRot=0。
      */
+    /**
+     * 0.1.84：按键改成「左右两列竖排」，不再各自钉在四角。
+     *
+     * 之前摇杆 topMargin=-84dp 直接顶到左上角、正好压住三颗布局按钮，切屏键躺在十字键上，
+     * Select/Start 又跟画面底边和自检行叠在一起（截图里全是被挡住的）。
+     * 现在一列只管一侧，列内自上而下排，彼此不可能重叠：
+     *   左列：L → 摇杆 → 切屏 → 十字；
+     *   右列：R → Select/Start → ABXY。
+     * 两列都贴边，中间整块留给画面。
+     */
     private FrameLayout buildLandscapeKeys() {
         FrameLayout layer = new FrameLayout(this);
 
-        GridLayout d = dpad(30, "dpadP");
-        reg("dpadP", d, 0f);
-        FrameLayout.LayoutParams dLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dLp.gravity = Gravity.START | Gravity.BOTTOM;
-        dLp.setMargins(dp(10), 0, 0, dp(12));
-        layer.addView(d, dLp);
-
-        GridLayout a = abxy(30, "abxyP");
-        reg("abxyP", a, 0f);
-        FrameLayout.LayoutParams aLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        aLp.gravity = Gravity.END | Gravity.BOTTOM;
-        aLp.setMargins(0, 0, dp(10), dp(12));
-        layer.addView(a, aLp);
-
-        LinearLayout sys = new LinearLayout(this);
-        sys.setOrientation(LinearLayout.HORIZONTAL);
-        sys.addView(reg("selectP", makeKey("Select", SELECT, 34, 30, true), 0f));
-        sys.addView(reg("startP", makeKey("Start", START, 34, 30, true), 0f));
-        FrameLayout.LayoutParams sysLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sysLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        sysLp.setMargins(0, 0, 0, dp(10));
-        layer.addView(sys, sysLp);
-
-        FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        llp.gravity = Gravity.START | Gravity.TOP;
-        llp.setMargins(dp(10), dp(8), 0, 0);
-        layer.addView(reg("LP", makeKey("L", L, 30, 28, true), 0f), llp);
-
-        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.gravity = Gravity.END | Gravity.TOP;
-        rlp.setMargins(0, dp(8), dp(10), 0);
-        layer.addView(reg("RP", makeKey("R", R, 30, 28, true), 0f), rlp);
-
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        leftCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        leftCol.addView(reg("LP", makeKey("L", L, 30, 28, true), 0f), colLp(0, 0));
         if (core instanceof Emulator3DS) {
             StickView s = new StickView(this);
             sticks.add(s);
             reg("stickP", s, 0f);
-            FrameLayout.LayoutParams stickLp = new FrameLayout.LayoutParams(dp(92), dp(92));
-            // 3DS 布局：左黑边自上而下 = 摇杆、十字键
-            stickLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
-            stickLp.setMargins(dp(10), 0, 0, 0);
-            stickLp.topMargin = -dp(84);
-            layer.addView(s, stickLp);
+            leftCol.addView(s, colLp(dp(92), dp(92)));
         }
         // 掌机模式：切换上/下屏
         android.widget.Button swap = new android.widget.Button(this);
@@ -414,15 +401,45 @@ public class EmulatorActivity extends Activity {
         swap.setTextSize(10f);
         swap.setAllCaps(false);
         swap.setTextColor(0xFFDCEFE2);
-        FrameLayout.LayoutParams swLp = new FrameLayout.LayoutParams(dp(52), dp(26));
-        swLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
-        swLp.setMargins(dp(10), dp(120), 0, 0);
         swap.setOnClickListener(v -> togglePocketScreen());
-        layer.addView(swap, swLp);
+        leftCol.addView(reg("swapP", swap, 0f), colLp(dp(54), dp(26)));
+        leftCol.addView(reg("dpadP", dpad(30, "dpadP"), 0f), colLp(0, 0));
+        FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        leftLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        leftLp.setMargins(dp(8), 0, 0, 0);
+        layer.addView(leftCol, leftLp);
+
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        rightCol.addView(reg("RP", makeKey("R", R, 30, 28, true), 0f), colLp(0, 0));
+        LinearLayout sys = new LinearLayout(this);
+        sys.setOrientation(LinearLayout.HORIZONTAL);
+        sys.setGravity(Gravity.CENTER);
+        sys.addView(reg("selectP", makeKey("Select", SELECT, 34, 30, true), 0f), colLp(0, 0));
+        sys.addView(reg("startP", makeKey("Start", START, 34, 30, true), 0f), colLp(0, 0));
+        rightCol.addView(sys, colLp(0, 0));
+        rightCol.addView(reg("abxyP", abxy(30, "abxyP"), 0f), colLp(0, 0));
+        FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rightLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        rightLp.setMargins(0, 0, dp(8), 0);
+        layer.addView(rightCol, rightLp);
 
         noClip(layer);
         return layer;
     }
+
+    /** 列内一行：宽高给 0 表示「按内容」，否则固定尺寸，行间留 6dp */
+    private LinearLayout.LayoutParams colLp(int w, int h) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                w <= 0 ? ViewGroup.LayoutParams.WRAP_CONTENT : w,
+                h <= 0 ? ViewGroup.LayoutParams.WRAP_CONTENT : h);
+        lp.topMargin = dp(6);
+        return lp;
+    }
+
 
     /** 掌机模式：切换显示上屏 / 下屏，并持久化（载入后继承） */
     private void togglePocketScreen() {
@@ -549,6 +566,7 @@ public class EmulatorActivity extends Activity {
                     Math.max(1, Math.round(lw * sx)), Math.max(1, Math.round(lh * sy)));
         }
         lastGeomSig = geomSignature();
+        positionQuickMenu();
     }
 
     private static float aspectValue(int a) {
@@ -692,6 +710,8 @@ public class EmulatorActivity extends Activity {
         boolean highlight;
         /** 位图尚未就绪时的默认画幅（上屏 400:240 / 下屏 320:240，DS 为 4:3） */
         private float defaultAr = 4f / 3f;
+        /** 0.1.84：是否需要把「被压成竖条」的帧反向拉伸回硬件画幅（false = 用户选「画幅：原样」） */
+        private boolean unsqueeze = true;
 
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private final Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -726,6 +746,25 @@ public class EmulatorActivity extends Activity {
             invalidate();
         }
 
+        /** 0.1.84：画幅还原开关。关掉就按位图原样（竖条）摆，开着按硬件横画幅摆并反向拉伸。 */
+        void setUnsqueeze(boolean v) {
+            if (unsqueeze == v) return;
+            unsqueeze = v;
+            matrixDirty = true;
+            invalidate();
+        }
+
+        /**
+         * 0.1.84：内核抓帧把 400×240 的横屏画面**压进**了 240×400 的竖条（截图为证：
+         * 字形被纵向拉长、背景圆点变竖椭圆）。判断依据就是位图本身是竖的。
+         * 这种帧不能再按 240:400 摆框（屏幕上就是一根竖条），要按硬件画幅摆、绘制时反向拉开。
+         */
+        boolean transposed() {
+            return unsqueeze && bmp != null && bmp.getWidth() > 0
+                    && bmp.getHeight() > bmp.getWidth() * 1.02f
+                    && (extraRot == 0 || extraRot == 180);
+        }
+
         /** 每屏自己的方向与镜像（0.1.62）：叠加在内核给的基准朝向上 */
         void setManual(int rotDeg, boolean flip) {
             if (extraRot == rotDeg && flipH == flip) return;
@@ -746,7 +785,10 @@ public class EmulatorActivity extends Activity {
             if (bmp == null || bmp.getWidth() == 0) return defaultAr;
             float w = bmp.getWidth();
             float h = bmp.getHeight();
-            return (extraRot == 90 || extraRot == 270) ? h / w : w / h;
+            float ar = (extraRot == 90 || extraRot == 270) ? h / w : w / h;
+            // 0.1.84：竖条帧当成「被压扁的横屏画面」，画幅取倒数 → 上屏 5:3、下屏 4:3
+            if (transposed()) ar = 1f / ar;
+            return ar;
         }
 
         void setDefaultAspect(float ar) {
@@ -766,7 +808,9 @@ public class EmulatorActivity extends Activity {
             // 只有用户显式选了「Stretch（拉伸）」（aspect == 5）才允许宽高各自吃满。
             float sx = box.width() / rw;
             float sy = box.height() / rh;
-            if (AdjustBus.aspect != 5) {
+            if (AdjustBus.aspect != 5 && !transposed()) {
+                // 0.1.84：竖条帧的框是按「倒数画幅」算的，这里必须按框铺满——
+                // 宽高各自吃满正好等于把内核压扁的那一下反向抵消，画面才不变形。
                 float s = Math.min(sx, sy);
                 sx = s;
                 sy = s;
@@ -1133,6 +1177,149 @@ public class EmulatorActivity extends Activity {
     private void updateLayoutBtnText() {
         if (layoutBtn == null) return;
         layoutBtn.setText("布局调整");
+    }
+
+    // ================= 0.1.84 单按钮收纳 =================
+
+    /**
+     * 原本「像素缩放 / 布局调整 / 布局模式」三颗按钮常驻左上角，正好压在摇杆上。
+     * 现在收成画面中间上部一颗半透明「⚙」：收起态不挡视野、不跟任何按键抢位置，
+     * 点一下才展开清单，再点「收起」或按钮本身收回去。
+     */
+    private void buildQuickMenu() {
+        SharedPreferences pref = getSharedPreferences("dp_pref", MODE_PRIVATE);
+        unsqueeze = pref.getBoolean("unsqueeze", true);
+
+        quickBtn = new TextView(this);
+        quickBtn.setText("⚙");
+        quickBtn.setTextSize(15f);
+        quickBtn.setTextColor(Color.parseColor("#EEFFFFFF"));
+        quickBtn.setGravity(Gravity.CENTER);
+        GradientDrawable gearBg = new GradientDrawable();
+        gearBg.setShape(GradientDrawable.OVAL);
+        gearBg.setColor(Color.parseColor("#40101318"));
+        gearBg.setStroke(dp(1), Color.parseColor("#55FFFFFF"));
+        quickBtn.setBackground(gearBg);
+        quickBtn.setAlpha(0.35f);
+        quickBtn.setOnClickListener(v -> toggleQuickMenu());
+        FrameLayout.LayoutParams gearLp = new FrameLayout.LayoutParams(dp(36), dp(36));
+        gearLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        gearLp.topMargin = dp(6);
+        root.addView(quickBtn, gearLp);
+
+        quickPanel = new LinearLayout(this);
+        quickPanel.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable panelBg = new GradientDrawable();
+        panelBg.setCornerRadius(dp(10));
+        panelBg.setColor(Color.parseColor("#E6101318"));
+        panelBg.setStroke(dp(1), Color.parseColor("#553A4A56"));
+        quickPanel.setBackground(panelBg);
+        quickPanel.setPadding(dp(8), dp(8), dp(8), dp(8));
+        quickPanel.setOnClickListener(v -> { /* 吞掉，点在清单上不关闭 */ });
+
+        // 像素缩放 / 走布局下一档 / 进三级布局面板 / 布局模式 / 画幅还原
+        addQuickRow(modeBtn);
+        TextView layoutNext = quickText("布局：" + DisplayProfile.name(
+                layoutSpec == null ? DisplayProfile.MODE_POCKET : layoutSpec.mode));
+        layoutNext.setOnClickListener(v -> {
+            cycleLayout();
+            layoutNext.setText("布局：" + DisplayProfile.name(
+                    layoutSpec == null ? DisplayProfile.MODE_POCKET : layoutSpec.mode));
+        });
+        quickLayoutRow = layoutNext;
+        addQuickRow(layoutNext);
+        addQuickRow(layoutBtn);
+        addQuickRow(layoutModeBtn);
+        aspectBtn = quickText(unsqueeze ? "画幅：还原 5:3" : "画幅：原样");
+        aspectBtn.setOnClickListener(v -> {
+            unsqueeze = !unsqueeze;
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                    .putBoolean("unsqueeze", unsqueeze).apply();
+            topView.setUnsqueeze(unsqueeze);
+            bottomView.setUnsqueeze(unsqueeze);
+            aspectBtn.setText(unsqueeze ? "画幅：还原 5:3" : "画幅：原样");
+            // 画幅一变就要重排：旧矩形是按另一种画幅算的
+            seedLayout(appliedLayoutMode < 0 ? DisplayProfile.MODE_POCKET : appliedLayoutMode);
+            layoutScreens();
+        });
+        addQuickRow(aspectBtn);
+        TextView collapse = quickText("收起");
+        collapse.setOnClickListener(v -> toggleQuickMenu());
+        addQuickRow(collapse);
+
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        panelLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        panelLp.topMargin = dp(46);
+        root.addView(quickPanel, panelLp);
+        quickPanel.setVisibility(View.GONE);
+
+        topView.setUnsqueeze(unsqueeze);
+        bottomView.setUnsqueeze(unsqueeze);
+    }
+
+    /** 清单里一行：统一宽度，避免每行长短不一把面板撑成锯齿 */
+    private void addQuickRow(TextView v) {
+        if (v == null || quickPanel == null) return;
+        v.setTextSize(12f);
+        v.setPadding(dp(10), dp(6), dp(10), dp(6));
+        v.setSingleLine(true);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        if (v.getParent() != null) ((android.view.ViewGroup) v.getParent()).removeView(v);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(150),
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(4);
+        quickPanel.addView(v, lp);
+    }
+
+    private TextView quickText(String t) {
+        TextView v = new TextView(this);
+        v.setText(t);
+        v.setTextColor(Color.parseColor("#E6FFFFFF"));
+        v.setTextSize(12f);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(8));
+        bg.setColor(Color.parseColor("#33171C22"));
+        bg.setStroke(dp(1), Color.parseColor("#553A4A56"));
+        v.setBackground(bg);
+        v.setOnClickListener(null);
+        return v;
+    }
+
+    private void toggleQuickMenu() {
+        if (quickPanel == null || quickBtn == null) return;
+        quickOpen = !quickOpen;
+        quickPanel.setVisibility(quickOpen ? View.VISIBLE : View.GONE);
+        quickBtn.setAlpha(quickOpen ? 1f : 0.35f);
+        if (quickOpen) {
+            if (quickLayoutRow != null && layoutSpec != null) {
+                quickLayoutRow.setText("布局：" + DisplayProfile.name(layoutSpec.mode));
+            }
+            quickPanel.bringToFront();
+            quickBtn.bringToFront();
+        }
+    }
+
+    /** 「⚙」跟着上屏矩形的顶部居中走：竖条画面时它在画面正上方，双屏时贴在上屏顶上 */
+    private void positionQuickMenu() {
+        if (quickBtn == null || root == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) quickBtn.getLayoutParams();
+        int top = dp(6);
+        if (topView != null && topView.getWidth() > 0 && topView.getVisibility() == View.VISIBLE) {
+            top = Math.max(dp(4), topView.getTop() - dp(2));
+        }
+        if (lp.topMargin != top) {
+            lp.topMargin = top;
+            quickBtn.setLayoutParams(lp);
+        }
+        if (quickPanel != null) {
+            FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) quickPanel.getLayoutParams();
+            int pt = top + dp(40);
+            if (plp.topMargin != pt) {
+                plp.topMargin = pt;
+                quickPanel.setLayoutParams(plp);
+            }
+        }
     }
 
     /**

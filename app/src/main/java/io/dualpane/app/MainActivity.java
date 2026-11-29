@@ -452,6 +452,8 @@ public class MainActivity extends Activity {
         topInner.addView(gameWeb, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        // 0.1.84：原生菜单/说明/排行浮层，压在上屏画面之上
+        buildMgUi();
         topScreen.addView(topInner, new android.widget.FrameLayout.LayoutParams(0, 0));
 
         screenHost = new android.widget.FrameLayout(this);
@@ -709,6 +711,11 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(android.webkit.WebView v, String url) {
                 gameReady = true;
+                // 0.1.84：网页里的菜单/排行/说明改成原生浮层了，这里把网页那三块藏掉，
+                // 免得出现两套菜单（原生一套 + 网页一套）互相打架
+                js("var s=document.createElement('style');"
+                        + "s.textContent='#dp-menu,#dp-scores,#dp-help{display:none!important}';"
+                        + "document.head.appendChild(s);");
                 // 页面里 DP 就绪后自动开局（不要求用户去点）
                 handler.postDelayed(() -> js("window.DP&&DP.start()"), 1200);
             }
@@ -937,6 +944,8 @@ public class MainActivity extends Activity {
     /** 按键动作 → 小游戏 JS 桥（A/B/X/Start 走统一入口，菜单打开时语义自动切换） */
     private void firePad(String action, boolean down) {
         if (action == null) return;
+        // 0.1.84：原生菜单/面板开着时，按键先给原生 UI，不再往网页里递
+        if (mgUi != null && mgUi.getVisibility() == View.VISIBLE && mgKey(action, down)) return;
         switch (action) {
             case "breath":
                 js("window.DP&&DP.press('A'," + down + ")");
@@ -948,7 +957,8 @@ public class MainActivity extends Activity {
                 js("window.DP&&DP.press('X'," + down + ")");
                 break;
             case "pause":
-                js("window.DP&&DP.press('start'," + down + ")");
+                // 0.1.84：Start 不再交给网页，改成开/关原生菜单
+                if (down) toggleMgMenu();
                 break;
             case "switch":
                 if (down) switchScreen();
@@ -975,6 +985,270 @@ public class MainActivity extends Activity {
                     "(function(){try{" + expr + "}catch(e){}})()", null);
         } catch (Throwable ignored) {
         }
+    }
+
+    /** 要拿返回值的 JS 调用（读排行榜用）：expr 必须是一个表达式 */
+    private void jsValue(String expr, android.webkit.ValueCallback<String> cb) {
+        if (gameWeb == null) {
+            if (cb != null) cb.onReceiveValue("null");
+            return;
+        }
+        try {
+            gameWeb.evaluateJavascript(
+                    "(function(){try{return " + expr + "}catch(e){return null}})()", cb);
+        } catch (Throwable t) {
+            if (cb != null) cb.onReceiveValue("null");
+        }
+    }
+
+    // ============================================================
+    // 0.1.84 小游戏 UI（A 方案）：菜单 / 玩法说明 / 成绩排行改成原生浮层
+    // 网页里的 #dp-menu / #dp-scores / #dp-help 已用注入的 CSS 隐藏，不再出现两套菜单。
+    // ============================================================
+    private android.widget.FrameLayout mgUi;
+    private LinearLayout mgMenuCard;
+    private LinearLayout mgInfoCard;
+    private TextView mgInfoTitle;
+    private TextView mgInfoBody;
+    private final TextView[] mgRows = new TextView[3];
+    private static final String[] MG_ITEMS = {"继续游戏", "玩法说明", "成绩排行"};
+    private int mgCursor;
+    private boolean mgMenuOpen;
+    private boolean mgCardOpen;
+    /** 原生菜单开的时候顺手把游戏暂停，关的时候恢复，免得看排行被撞死 */
+    private boolean mgPaused;
+
+    private static final String MG_HELP =
+            "目标：每局随机生成一张图和一套呼吸节奏，没有终点。撞墙 / 撞障 / 紊乱失控即结束，"
+                    + "比谁坚持更久、身体更长。\n\n"
+                    + "方向：十字键 / 左摇杆\n"
+                    + "呼吸（A）：按住，在判定区内松开；命中降紊乱，失误涨紊乱\n"
+                    + "爆气（B）：进入加速窗口，可撞碎障碍；每格削身长，紊乱 +5\n"
+                    + "疾行（X）：按住以最快速度移动，松开恢复\n"
+                    + "菜单（Start）：十字移动光标、A 确定、B 返回\n\n"
+                    + "紊乱：命中 −1、失误 +1、爆气 +5。越乱蛇速越飘，到 13 方向全反，到 20 走火入魔。\n"
+                    + "穴位：身体碰到发光穴位会激活，刷出大食物，吃到一次 +5 节。\n"
+                    + "道具：场上随机刷新「加速 / 减速 / 免疫」，吃到即时生效。\n\n"
+                    + "本作纯属虚构游戏设定，别照着练。累了就停。";
+
+    /** 上屏原生浮层：一张菜单卡 + 一张信息卡，居中压在画面上 */
+    private void buildMgUi() {
+        if (topInner == null) return;
+        mgUi = new android.widget.FrameLayout(this);
+        mgUi.setBackgroundColor(Color.parseColor("#66000000"));
+        mgUi.setVisibility(View.GONE);
+
+        mgMenuCard = mgCard();
+        mgMenuCard.addView(mgTitle("游戏菜单"));
+        for (int i = 0; i < MG_ITEMS.length; i++) {
+            final int idx = i;
+            TextView row = new TextView(this);
+            row.setTextSize(15f);
+            row.setTextColor(Color.parseColor("#CFE8DB"));
+            row.setPadding(dp(14), dp(9), dp(14), dp(9));
+            row.setOnClickListener(v -> {
+                mgCursor = idx;
+                renderMgMenu();
+                mgConfirm();
+            });
+            mgRows[i] = row;
+            mgMenuCard.addView(row, mgRowLp());
+        }
+        mgMenuCard.addView(mgHint("十字移动 · A 确定 · B 返回 · Start 关闭"));
+
+        mgInfoCard = mgCard();
+        mgInfoTitle = mgTitle("");
+        mgInfoCard.addView(mgInfoTitle);
+        mgInfoBody = new TextView(this);
+        mgInfoBody.setTextSize(12.5f);
+        mgInfoBody.setTextColor(Color.parseColor("#CFE8DB"));
+        mgInfoBody.setLineSpacing(dp(3), 1f);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(mgInfoBody, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
+        sv.setLayoutParams(new LinearLayout.LayoutParams(dp(310), dp(200)));
+        mgInfoCard.addView(sv);
+        mgInfoCard.addView(mgHint("A / B 返回"));
+
+        android.widget.FrameLayout.LayoutParams inLp = new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        inLp.gravity = Gravity.CENTER;
+        mgUi.addView(mgMenuCard, inLp);
+        android.widget.FrameLayout.LayoutParams inLp2 = new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        inLp2.gravity = Gravity.CENTER;
+        mgUi.addView(mgInfoCard, inLp2);
+        mgInfoCard.setVisibility(View.GONE);
+
+        topInner.addView(mgUi, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        renderMgMenu();
+    }
+
+    private LinearLayout mgCard() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(dp(12));
+        bg.setColor(Color.parseColor("#F2101216"));
+        bg.setStroke(dp(1), Color.parseColor("#553A4A56"));
+        c.setBackground(bg);
+        c.setPadding(dp(10), dp(10), dp(10), dp(10));
+        return c;
+    }
+
+    private TextView mgTitle(String t) {
+        TextView v = new TextView(this);
+        v.setText(t);
+        v.setTextSize(16f);
+        v.setTextColor(Color.parseColor("#F0C060"));
+        v.setPadding(dp(6), 0, dp(6), dp(6));
+        return v;
+    }
+
+    private TextView mgHint(String t) {
+        TextView v = new TextView(this);
+        v.setText(t);
+        v.setTextSize(10.5f);
+        v.setTextColor(Color.parseColor("#99FFFFFF"));
+        v.setPadding(dp(6), dp(6), dp(6), 0);
+        return v;
+    }
+
+    private LinearLayout.LayoutParams mgRowLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(4);
+        return lp;
+    }
+
+    private void renderMgMenu() {
+        for (int i = 0; i < mgRows.length; i++) {
+            TextView row = mgRows[i];
+            if (row == null) continue;
+            boolean on = i == mgCursor;
+            row.setText((on ? "▶ " : "　 ") + MG_ITEMS[i]);
+            row.setTextColor(on ? Color.parseColor("#F0C060") : Color.parseColor("#CFE8DB"));
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setCornerRadius(dp(8));
+            bg.setColor(on ? Color.parseColor("#FF20362A") : Color.parseColor("#22171C22"));
+            bg.setStroke(dp(1), on ? Color.parseColor("#FFF0C060") : Color.parseColor("#333A4A56"));
+            row.setBackground(bg);
+        }
+    }
+
+    private void toggleMgMenu() {
+        if (mgUi == null) return;
+        if (mgMenuOpen || mgCardOpen) { closeMgAll(); return; }
+        mgMenuOpen = true;
+        mgCardOpen = false;
+        mgCursor = 0;
+        renderMgMenu();
+        mgMenuCard.setVisibility(View.VISIBLE);
+        mgInfoCard.setVisibility(View.GONE);
+        mgUi.setVisibility(View.VISIBLE);
+        mgUi.bringToFront();
+        if (!mgPaused) {
+            js("window.DP&&DP.pause()");
+            mgPaused = true;
+        }
+    }
+
+    private void closeMgAll() {
+        mgMenuOpen = false;
+        mgCardOpen = false;
+        if (mgUi != null) mgUi.setVisibility(View.GONE);
+        if (mgPaused) {
+            js("window.DP&&DP.pause()");
+            mgPaused = false;
+        }
+    }
+
+    /** 原生菜单开着时接收按键：返回 true 表示已消费，不再转发给网页 */
+    private boolean mgKey(String action, boolean down) {
+        if (!down) return true;
+        if (mgCardOpen) {
+            if ("breath".equals(action) || "burst".equals(action) || "pause".equals(action)) {
+                mgCardOpen = false;
+                mgInfoCard.setVisibility(View.GONE);
+                mgMenuCard.setVisibility(View.VISIBLE);
+            }
+            return true;
+        }
+        switch (action) {
+            case "up":
+                mgCursor = (mgCursor + MG_ITEMS.length - 1) % MG_ITEMS.length;
+                renderMgMenu();
+                return true;
+            case "down":
+                mgCursor = (mgCursor + 1) % MG_ITEMS.length;
+                renderMgMenu();
+                return true;
+            case "breath":
+                mgConfirm();
+                return true;
+            case "burst":
+            case "pause":
+                closeMgAll();
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private void mgConfirm() {
+        switch (mgCursor) {
+            case 1:
+                showMgInfo("玩法说明", MG_HELP);
+                break;
+            case 2:
+                showMgScores();
+                break;
+            default:
+                closeMgAll();
+                break;
+        }
+    }
+
+    private void showMgInfo(String title, String body) {
+        mgMenuOpen = false;
+        mgCardOpen = true;
+        mgInfoTitle.setText(title);
+        mgInfoBody.setText(body);
+        mgMenuCard.setVisibility(View.GONE);
+        mgInfoCard.setVisibility(View.VISIBLE);
+    }
+
+    /** 排行从网页的 localStorage 读（成绩一直是网页在记，原生只负责展示） */
+    private void showMgScores() {
+        jsValue("localStorage.getItem('dualpane_minigame_scores_v1')",
+                value -> {
+                    StringBuilder sb = new StringBuilder();
+                    try {
+                        String raw = value == null ? "" : value;
+                        if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length() >= 2) {
+                            raw = raw.substring(1, raw.length() - 1);
+                        }
+                        raw = raw.replace("\\\"", "\"").replace("\\\\", "\\");
+                        org.json.JSONArray arr = new org.json.JSONArray(raw);
+                        for (int i = 0; i < Math.min(arr.length(), 10); i++) {
+                            org.json.JSONObject o = arr.getJSONObject(i);
+                            int ms = o.optInt("t", 0);
+                            int len = o.optInt("l", 0);
+                            int s = ms / 1000;
+                            String t = (s >= 60 ? (s / 60) + "分" : "") + (s % 60) + "秒";
+                            sb.append(i + 1).append(".  坚持 ").append(t)
+                              .append(" · 长度 ").append(len).append(" 节\n");
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (sb.length() == 0) sb.append("还没有成绩。\n开局玩一局，死一次就会记进来。");
+                    showMgInfo("坚持时间排行", sb.toString());
+                });
     }
 
     /** 网页回传成绩（HTML 已自行写 localStorage，这里只记一笔） */
