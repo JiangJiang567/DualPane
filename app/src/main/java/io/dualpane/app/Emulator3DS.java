@@ -246,6 +246,8 @@ public final class Emulator3DS implements CoreSource {
     @Override
     public synchronized int stepFrame() {
         if (!ready) return -1;
+        PerfProbe.tick();
+        long t0 = System.nanoTime();
         // 0.1.96：native 返回非 0 表示内核已进致命状态（异常/关机）。
         // 以前不检查，异常后继续跑同一段坏代码 → 42500 次异常刷屏、日志 100MB、UI 卡死。
         if (nativeRunFrame() != 0) {
@@ -255,6 +257,7 @@ public final class Emulator3DS implements CoreSource {
             CrashLog.note("3ds-fatal", new RuntimeException(errorText));
             return -1;
         }
+        long t1 = System.nanoTime();
         if (!syncSize(0) || !syncSize(1)) return -1;
         if (nativeFrameCopy(0, topBuf, dims) <= 0) return -1;
         nativeFrameCopy(1, bottomBuf, dims);
@@ -262,6 +265,10 @@ public final class Emulator3DS implements CoreSource {
         bottomBuf.rewind();
         topBitmap.copyPixelsFromBuffer(topBuf);
         bottomBitmap.copyPixelsFromBuffer(bottomBuf);
+        long t2 = System.nanoTime();
+        PerfProbe.add(PerfProbe.CH_CORE, (t1 - t0) / 1000L);
+        PerfProbe.add(PerfProbe.CH_COPY, (t2 - t1) / 1000L);
+        PerfProbe.maybeReport();
         return ++frameCount;
     }
 
