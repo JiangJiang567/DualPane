@@ -473,6 +473,51 @@ public final class Emulator3DS implements CoreSource {
 
     private static native String nativeLastError();
 
+    // ---- CIA 安装（更新包 / DLC）----
+    //
+    // 内核早就有 Service::AM::InstallCIA 的完整实现，但 App 一直没有入口：之前只能把 .cia
+    // 当 ROM 直接载入，而更新包和 DLC 没有可执行程序，必然失败。这里把安装能力接出来。
+
+    /** 安装进度回调（在安装线程上调用，UI 需要自己切回主线程） */
+    public interface InstallProgress {
+        void onProgress(long done, long total);
+    }
+
+    /**
+     * 安装 .cia 到内核的 SD 目录。更新包写 0004000E-xxxx、DLC 写 0004008C-xxxx。
+     * 返回 0 表示成功，其余用 {@link #installStatusText(int)} 转中文。
+     */
+    public static int installCia(String path, InstallProgress cb) {
+        // 库是延迟加载的（第一次载入 ROM 时才 dlopen）。主页从没载入过游戏，
+        // 直接调 native 会 UnsatisfiedLinkError，所以这里先确保库起来了。
+        if (!ensureLibrary()) {
+            return -4;
+        }
+        // 存档目录一起传下去：没载入过 ROM 时内核的 user path 仍是空的，
+        // Init 里 NEWS 等系统服务会拿着非法 NAND 路径直接崩。
+        return nativeInstallCia(path, saveDir, cb);
+    }
+
+    /** 安装结果码 → 中文说明 */
+    public static String installStatusText(int s) {
+        switch (s) {
+            case 0: return "安装成功";
+            case 1: return "打不开文件";
+            case 2: return "文件不存在";
+            case 3: return "安装中断（写入失败）";
+            case 4: return "不是有效的 CIA 文件";
+            case 5: return "CIA 内容已加密：这是「实机用」版本，模拟器只能装未加密的版本";
+            case 6: return "BCIA 包校验失败";
+            case -4: return "内核库加载失败：" + libraryError();
+            default:
+                if (!ensureLibrary()) return "内核库加载失败：" + libraryError();
+                String e = nativeLastError();
+                return (e == null || e.isEmpty()) ? ("未知错误（" + s + "）") : e;
+        }
+    }
+
+    private static native int nativeInstallCia(String path, String saveDir, Object cb);
+
     /** 返回 0=正常，1=内核致命（已停帧），-1=未载入。 */
     private static native int nativeRunFrame();
 

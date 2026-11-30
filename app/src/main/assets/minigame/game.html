@@ -1442,6 +1442,8 @@
           <button id="start-my-levels">我的关卡</button>
           <button id="start-editor">自创功法</button>
           <button id="start-howto">玩法说明</button>
+          <button id="start-keymap">键位</button>
+          <button id="start-scores">排行</button>
           <button id="btn-achievements">成就</button>
           <button id="start-endless">走火入魔（无尽）</button>
           <button id="start-settings">设置</button>
@@ -16482,6 +16484,24 @@
   document.getElementById("start-endless").addEventListener("click", () => startLevel(endlessLevel, void 0, { skipManual: true }));
   document.getElementById("start-howto").addEventListener("click", () => {
     document.getElementById("howto-panel").classList.remove("hidden");
+  });
+  // 0.1.101：键位与排行从游戏内挪到主页（游戏内只留操作键，当手柄用）
+  document.getElementById("start-keymap").addEventListener("click", () => {
+    if (window.DPBridge && DPBridge.openKeyMap) DPBridge.openKeyMap();
+    else alert("键位设置需要在 App 内调整");
+  });
+  document.getElementById("start-scores").addEventListener("click", () => {
+    try {
+      var _sc = JSON.parse(DP.getScores());
+      var _txt = "坚持时间排行\n";
+      if (!_sc.length) _txt += "暂无成绩";
+      else _sc.forEach(function (r, i) {
+        _txt += (i + 1) + ". " + Math.floor(r.t / 1000) + "秒 / " + r.l + "节\n";
+      });
+      alert(_txt);
+    } catch (e) {
+      alert("暂无成绩");
+    }
   });
   document.getElementById("howto-close").addEventListener("click", () => {
     document.getElementById("howto-panel").classList.add("hidden");

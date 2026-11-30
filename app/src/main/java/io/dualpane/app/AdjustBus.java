@@ -213,8 +213,10 @@ final class AdjustBus {
     // ---- 落盘 ----
 
     private static final String P = "dp_adjust";
-    /** 参数版本：5 = 掌机布局重构（清掉 0.1.80 及以前存下的错误矩形与旧按键位置） */
-    private static final int FMT = 5;
+    /** 参数版本：5 = 掌机布局重构（清掉 0.1.80 及以前存下的错误矩形与旧按键位置）
+     *  6 = 修按键数据读法的翻倍 bug（0.1.102 及以前每次保存都会把 k.<名>.y/.r 当成新按键，
+     *      条目数按 3 的幂膨胀，旧数据已不可用，直接清空重来） */
+    private static final int FMT = 6;
 
     static void load(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(P, Context.MODE_PRIVATE);
@@ -241,6 +243,11 @@ final class AdjustBus {
             for (Map.Entry<String, ?> e : p.getAll().entrySet()) {
                 String n = e.getKey();
                 if (!n.startsWith("k.")) continue;
+                // 保存时一个按键会写成 k.<名> / k.<名>.y / k.<名>.r 三个键。
+                // 只有「三个都在」的那一项才是按键名 —— 不能简单按 .y/.r 后缀过滤，
+                // 因为 dpadP.y 这种名字本身就带 .y。旧版就是漏了这层判断，把后缀项
+                // 也当成按键名，于是每存一次条目就翻三倍。
+                if (!p.contains(n + ".y") || !p.contains(n + ".r")) continue;
                 float a = p.getFloat(n, 0f);
                 float b = p.getFloat(n + ".y", 0f);
                 float c = p.getFloat(n + ".r", 0f);

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -17,6 +18,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.GridLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -34,9 +36,14 @@ public final class MiniGameActivity extends Activity {
     private WebView web;
     private MiniGameMapping mapping;
     private final Set<Integer> heldPhysical = new CopyOnWriteArraySet<>();
-    private TextView statusText;
     private MiniGameCore miniCore;
     private CoreSource savedCore;
+
+    /** 0.1.101：虚拟键改叠层，布局/拖动/落盘与模拟器共用 KeyPadLayout */
+    private KeyPadLayout keyPad;
+    private FrameLayout keyLayer;
+    private TextView layoutBtn;
+    private boolean layoutMode;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -46,8 +53,12 @@ public final class MiniGameActivity extends Activity {
 
         mapping = MiniGameMapping.load(this);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        // 0.1.101：叠层结构，和模拟器一致——画面铺满，虚拟键左右贴边压在画面上。
+        // 位置/旋转数据走 AdjustBus（与模拟器同一份），方向键与 Start 同名同步。
+        AdjustBus.load(this);
+        keyPad = new KeyPadLayout(this, msg -> KeyPadLayout.shortToast(this, msg));
+
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(8, 16, 12));
 
         // ---- 上：游戏 WebView ----
@@ -63,8 +74,8 @@ public final class MiniGameActivity extends Activity {
         web.setWebViewClient(new WebViewClient());
         web.addJavascriptInterface(new JsBridge(), "DPBridge");
         web.loadUrl("file:///android_asset/minigame/game.html");
-        root.addView(web, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(web, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // ---- 副屏接入：把 WebView 画面注册成"上屏"帧源，复用现有推流链路 ----
         try {
@@ -83,123 +94,182 @@ public final class MiniGameActivity extends Activity {
             android.util.Log.w("DualPaneMini", "副屏帧源注册失败: " + e);
         }
 
-        // ---- 状态条 ----
-        statusText = new TextView(this);
-        statusText.setTextColor(Color.rgb(200, 225, 210));
-        statusText.setTextSize(12);
-        statusText.setGravity(Gravity.CENTER);
-        statusText.setPadding(8, 4, 8, 4);
-        statusText.setBackgroundColor(Color.rgb(18, 32, 25));
-        statusText.setText("方向=十字键/WASD · 呼吸=A/Space · 爆气=B/X · 疾行=Shift · 暂停=Esc/Start（可在下方「键位」改）");
-        root.addView(statusText, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 0.1.101：顶部操作提示条去掉（用户要求）。进游戏时的「玩法说明」面板里仍有一份，
+        // 不需要常驻占掉画面高度。
 
-        // ---- 下：虚拟键区 ----
-        root.addView(buildControls(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // ---- 虚拟键层：左右贴边叠在画面上 ----
+        keyLayer = buildKeyLayer();
+        root.addView(keyLayer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // 空白区域的触摸要能穿透到 WebView，否则游戏手势全被这层吃掉；
+        // 只有布局模式下才拦截（拖按键时不该误触游戏）
+        keyLayer.setClickable(false);
+        keyLayer.setOnTouchListener((v, ev) -> layoutMode);
+
+        buildLayoutToggle(root);
+        keyPad.apply();
 
         setContentView(root);
     }
 
-    /** 虚拟键区：左方向十字 + 右三键（呼吸/爆气/疾行）+ Start 暂停 + 三个功能键 */
-    private View buildControls() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setPadding(dp(8), dp(6), dp(8), dp(10));
-        bar.setBackgroundColor(Color.rgb(14, 26, 20));
+    // ---- 虚拟键层：外观与位置逻辑与模拟器完全共用（0.1.101） ----
+
+    /**
+     * 左右两列贴边：左方向十字，右呼吸 / 爆气 / 疾行 + 暂停 / 退出。
+     * 名字与模拟器一致的方向键（dpadP.*）和 Start（startP）会共用位置数据，
+     * 所以任一边调完布局，另一边进来就是同步的。
+     */
+    private FrameLayout buildKeyLayer() {
+        FrameLayout layer = new FrameLayout(this);
 
         // 左：方向十字
-        LinearLayout dpad = new LinearLayout(this);
-        dpad.setOrientation(LinearLayout.VERTICAL);
-        dpad.setGravity(Gravity.CENTER);
-        LinearLayout rowU = row();
-        rowU.addView(space());
-        rowU.addView(holdBtn("▲", 52, v -> js("DP.dir('up')")));
-        rowU.addView(space());
-        LinearLayout rowM = row();
-        rowM.addView(holdBtn("◀", 52, v -> js("DP.dir('left')")));
-        rowM.addView(space(14));
-        rowM.addView(holdBtn("▶", 52, v -> js("DP.dir('right')")));
-        LinearLayout rowD = row();
-        rowD.addView(space());
-        rowD.addView(holdBtn("▼", 52, v -> js("DP.dir('down')")));
-        rowD.addView(space());
-        dpad.addView(rowU); dpad.addView(rowM); dpad.addView(rowD);
-        bar.addView(dpad, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        leftCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        leftCol.addView(reg("dpadP", dpadGrid(56, "dpadP"), 0f), colLp());
+        FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        leftLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        leftLp.setMargins(dp(8), 0, 0, 0);
+        layer.addView(leftCol, leftLp);
 
-        // 右：呼吸 / 爆气 / 疾行（用户定稿三键）+ Start
-        LinearLayout right = new LinearLayout(this);
-        right.setOrientation(LinearLayout.VERTICAL);
-        right.setGravity(Gravity.CENTER);
-        LinearLayout keys = row();
-        keys.setGravity(Gravity.CENTER);
-        keys.addView(holdBtn("呼吸", 74,
-                v -> js("DP.breathDown()"), v -> js("DP.breathUp()")));
-        keys.addView(tapBtn("爆气", 68, v -> js("DP.burst()")));
-        keys.addView(holdBtn("疾行", 68,
-                v -> js("DP.boost(true)"), v -> js("DP.boost(false)")));
-        right.addView(keys);
-        LinearLayout keys2 = row();
-        keys2.setGravity(Gravity.CENTER);
-        keys2.addView(tapBtn("Start", 62, v -> js("DP.pause()")));
-        keys2.addView(tapBtn("键位", 62, v -> showKeyMap()));
-        keys2.addView(tapBtn("说明", 62, v -> js("DP.showHelp()")));
-        keys2.addView(tapBtn("排行", 62, v -> showScores()));
-        keys2.addView(tapBtn("退出", 62, v -> finish()));
-        right.addView(keys2);
-        bar.addView(right, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 2f));
-        return bar;
+        // 右：主操作三键 + 系统键
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        rightCol.addView(reg("mg.breath", padKey("呼吸", 66, 42, true,
+                () -> js("DP.breathDown()"), () -> js("DP.breathUp()")), 0f), colLp());
+        rightCol.addView(reg("mg.burst", padKey("爆气", 66, 42, true,
+                () -> js("DP.burst()"), null), 0f), colLp());
+        rightCol.addView(reg("mg.boost", padKey("疾行", 66, 42, true,
+                () -> js("DP.boost(true)"), () -> js("DP.boost(false)")), 0f), colLp());
+
+        LinearLayout sys = new LinearLayout(this);
+        sys.setOrientation(LinearLayout.HORIZONTAL);
+        sys.setGravity(Gravity.CENTER);
+        sys.addView(reg("startP", padKey("暂停", 34, 30, true,
+                () -> js("DP.pause()"), null), 0f), colLp());
+        sys.addView(reg("mg.exit", padKey("退出", 34, 30, true,
+                null, this::finish), 0f), colLp());
+        rightCol.addView(sys, colLp());
+
+        FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rightLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        rightLp.setMargins(0, 0, dp(8), 0);
+        layer.addView(rightCol, rightLp);
+
+        noClip(layer);
+        return layer;
     }
 
-    // ---- 按钮工厂 ----
-    private LinearLayout row() {
-        LinearLayout r = new LinearLayout(this);
-        r.setOrientation(LinearLayout.HORIZONTAL);
-        r.setGravity(Gravity.CENTER);
-        return r;
+    private View reg(String name, View v, float baseRot) {
+        return keyPad.reg(name, v, baseRot);
     }
-    private View space() { return space(52); }
-    private View space(int w) {
-        View v = new View(this);
-        v.setLayoutParams(new LinearLayout.LayoutParams(dp(w), dp(52)));
-        return v;
+
+    private GridLayout dpadGrid(int cell, String prefix) {
+        GridLayout g = new GridLayout(this);
+        g.setColumnCount(3);
+        g.setRowCount(3);
+        g.addView(reg(prefix + ".up", padKey("▲", cell, cell, true,
+                () -> js("DP.dir('up')"), null), 0f), cellLp(1, 0, cell));
+        g.addView(reg(prefix + ".left", padKey("◀", cell, cell, true,
+                () -> js("DP.dir('left')"), null), 0f), cellLp(0, 1, cell));
+        g.addView(reg(prefix + ".right", padKey("▶", cell, cell, true,
+                () -> js("DP.dir('right')"), null), 0f), cellLp(2, 1, cell));
+        g.addView(reg(prefix + ".down", padKey("▼", cell, cell, true,
+                () -> js("DP.dir('down')"), null), 0f), cellLp(1, 2, cell));
+        return g;
     }
-    private Button tapBtn(String label, int sizeDp, View.OnClickListener tap) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setTextSize(13);
-        b.setTextColor(Color.rgb(235, 250, 240));
-        b.setBackground(circleDrawable(Color.rgb(38, 78, 110)));
-        int s = dp(sizeDp);
-        b.setLayoutParams(new LinearLayout.LayoutParams(s, dp(48)));
-        b.setOnClickListener(tap);
-        return b;
+
+    private GridLayout.LayoutParams cellLp(int col, int row, int cell) {
+        GridLayout.LayoutParams lp = new GridLayout.LayoutParams(
+                GridLayout.spec(row), GridLayout.spec(col));
+        lp.width = dp(cell);
+        lp.height = dp(cell);
+        lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+        return lp;
     }
-    /** 按住型：down/up 分别触发（呼吸/疾行/方向），松手立刻停 */
-    private Button holdBtn(String label, int sizeDp, View.OnClickListener down) {
-        return holdBtn(label, sizeDp, down, null);
+
+    private LinearLayout.LayoutParams colLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        return lp;
     }
-    private Button holdBtn(String label, int sizeDp, final View.OnClickListener down, final View.OnClickListener up) {
-        Button b = tapBtn(label, sizeDp, null);
+
+    /**
+     * 一颗虚拟键：外观统一走 KeyPadSkin。
+     * down 为空表示只认抬起（退出这类误触代价高的键），up 为空表示只认按下。
+     */
+    private TextView padKey(String label, int wDp, int hDp, boolean round,
+                            Runnable down, Runnable up) {
+        TextView b = KeyPadSkin.make(this, label, wDp, hDp, round);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(wDp), dp(hDp));
+        lp.setMargins(dp(2), 0, dp(2), 0);
+        b.setLayoutParams(lp);
         b.setOnTouchListener((v, ev) -> {
-            int a = ev.getActionMasked();
-            if (a == MotionEvent.ACTION_DOWN) { down.onClick(v); return true; }
-            if ((a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) && up != null) {
-                up.onClick(v); return true;
+            if (layoutMode) return keyPad.onTouch(v, (String) v.getTag(), ev);
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    KeyPadSkin.press(b, true);
+                    if (down != null) down.run();
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    KeyPadSkin.press(b, false);
+                    if (up != null) up.run();
+                    return true;
+                default:
+                    return true;
             }
-            return true;
         });
         return b;
     }
-    private android.graphics.drawable.Drawable circleDrawable(int color) {
-        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
-        d.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        d.setColor(color);
-        d.setStroke(dp(1), Color.rgb(90, 140, 120));
-        return d;
+
+    private void noClip(View v) {
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            g.setClipChildren(false);
+            g.setClipToPadding(false);
+            for (int i = 0; i < g.getChildCount(); i++) noClip(g.getChildAt(i));
+        }
     }
+
+    /** 左上角小按钮：进入/退出布局模式（长按按键可拖动，松手即落盘） */
+    private void buildLayoutToggle(FrameLayout root) {
+        layoutBtn = new TextView(this);
+        layoutBtn.setText("布局");
+        layoutBtn.setTextColor(Color.parseColor("#CCFFFFFF"));
+        layoutBtn.setTextSize(11f);
+        layoutBtn.setGravity(Gravity.CENTER);
+        layoutBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(8));
+        bg.setColor(Color.parseColor("#99000000"));
+        bg.setStroke(Math.max(1, dp(1)), Color.parseColor("#66FFFFFF"));
+        layoutBtn.setBackground(bg);
+        layoutBtn.setOnClickListener(v -> toggleLayoutMode());
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.setMargins(dp(8), dp(6), 0, 0);
+        root.addView(layoutBtn, lp);
+    }
+
+    private void toggleLayoutMode() {
+        layoutMode = !layoutMode;
+        keyPad.setMode(layoutMode);
+        if (layoutBtn != null) {
+            layoutBtn.setText(layoutMode ? "布局 ON" : "布局");
+            layoutBtn.setTextColor(Color.parseColor(layoutMode ? "#FF7CFF9B" : "#CCFFFFFF"));
+        }
+        KeyPadLayout.shortToast(this, layoutMode
+                ? "布局模式：长按按键后拖动，松手保存（与模拟器同步）"
+                : "布局模式已关闭");
+    }
+
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
@@ -328,11 +398,20 @@ public final class MiniGameActivity extends Activity {
                 "s+=(i+1)+'. '+Math.floor(r.t/1000)+'秒 / '+r.l+'节\\n';});alert(s);})()", null);
     }
 
-    /** JS → Android 成绩回执（可选，当前仅日志；主成绩在 localStorage） */
+    /** JS → Android 桥：成绩回执 + 主页的「键位」入口（0.1.101） */
     private final class JsBridge {
         @JavascriptInterface
         public void onResult(String json) {
             android.util.Log.i("DualPaneMini", "result=" + json);
+        }
+
+        /**
+         * 主页「键位」按钮：录物理键 → 小游戏动作。
+         * 这个必须在 Android 侧做（要截获 KeyEvent），所以从 JS 回调过来。
+         */
+        @JavascriptInterface
+        public void openKeyMap() {
+            runOnUiThread(() -> showKeyMap());
         }
     }
 }

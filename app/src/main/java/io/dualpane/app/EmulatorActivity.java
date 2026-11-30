@@ -67,8 +67,11 @@ public class EmulatorActivity extends Activity {
     /** 0 关闭 / 1 一级 / 2 屏参数 / 3 按键设置 */
     private int panelLevel;
     private int panelSid = AdjustBus.TOP;
-    /** 按键注册表：{名字, 视图, 基础旋转}，拖动与旋转都改它 */
-    private final java.util.ArrayList<Object[]> keyViews = new java.util.ArrayList<>();
+    /**
+     * 按键布局层（0.1.101）：登记 / 拖动 / 旋转 / 应用偏移全部交给它。
+     * 与内置小游戏共用同一实现、同一份 AdjustBus 数据，同名按键天然同步。
+     */
+    private KeyPadLayout keyPad;
     private boolean keyEdit;
     private String selKey;
     private DirLabels dirLabels;
@@ -133,8 +136,9 @@ public class EmulatorActivity extends Activity {
     private String hintBase = "";
     private String baseHint = "";
     /** 0.1.72：画面优先，虚拟键半透明压在画面边缘（约 70% 不透明） */
-    private static final String KEY_BG = "#B31B2129";
-    private static final String KEY_BG_DOWN = "#C33E6B4A";
+    /** 0.1.101：颜色只在 KeyPadSkin 定义一次，摇杆等复用同一常量 */
+    private static final String KEY_BG = KeyPadSkin.BG;
+    private static final String KEY_BG_DOWN = KeyPadSkin.BG_DOWN;
     private String topSid = "nds.top";
     private String bottomSid = "nds.bottom";
     private int lastShown = -1;
@@ -212,6 +216,7 @@ public class EmulatorActivity extends Activity {
 
         core = EmulatorCoreHolder.core();
         AdjustBus.load(this);
+        keyPad = new KeyPadLayout(this, this::toast);
         inputMapping = InputMapping.load(this);
         keysMode = getSharedPreferences("dp_pref", MODE_PRIVATE)
                 .getString("keysMode", "auto");
@@ -431,8 +436,7 @@ public class EmulatorActivity extends Activity {
         headRow.setOrientation(LinearLayout.HORIZONTAL);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
         headRow.addView(reg("LP", makeKey("L", L, 30, 28, true), 0f),
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                colLp(dp(30), dp(28)));
         // 掌机模式：切换上/下屏
         android.widget.Button swap = new android.widget.Button(this);
         swap.setText("切屏");
@@ -441,16 +445,16 @@ public class EmulatorActivity extends Activity {
         swap.setTextColor(0xFFDCEFE2);
         swap.setOnClickListener(v -> togglePocketScreen());
         LinearLayout.LayoutParams swapLp = new LinearLayout.LayoutParams(dp(44), dp(26));
-        swapLp.leftMargin = dp(5);
+        swapLp.leftMargin = dp(8);
         headRow.addView(reg("swapP", swap, 0f), swapLp);
-        leftCol.addView(headRow, colLp(0, 0));
+        leftCol.addView(headRow, colLp(0, dp(28)));
         if (core instanceof Emulator3DS) {
             StickView s = new StickView(this);
             sticks.add(s);
             reg("stickP", s, 0f);
             leftCol.addView(s, colLp(dp(92), dp(92)));
         }
-        leftCol.addView(reg("dpadP", dpad(30, "dpadP"), 0f), colLp(0, 0));
+        leftCol.addView(reg("dpadP", dpad(30, "dpadP"), 0f), colLp(0, dp(KeyPadSkin.gridDp(30))));
         FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         leftLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
@@ -460,14 +464,17 @@ public class EmulatorActivity extends Activity {
         LinearLayout rightCol = new LinearLayout(this);
         rightCol.setOrientation(LinearLayout.VERTICAL);
         rightCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        rightCol.addView(reg("RP", makeKey("R", R, 30, 28, true), 0f), colLp(0, 0));
+        rightCol.addView(reg("RP", makeKey("R", R, 30, 28, true), 0f), colLp(dp(30), dp(28)));
         LinearLayout sys = new LinearLayout(this);
         sys.setOrientation(LinearLayout.HORIZONTAL);
         sys.setGravity(Gravity.CENTER);
-        sys.addView(reg("selectP", makeKey("Select", SELECT, 34, 30, true), 0f), colLp(0, 0));
-        sys.addView(reg("startP", makeKey("Start", START, 34, 30, true), 0f), colLp(0, 0));
-        rightCol.addView(sys, colLp(0, 0));
-        rightCol.addView(reg("abxyP", abxy(30, "abxyP"), 0f), colLp(0, 0));
+        sys.addView(reg("selectP", makeKey("Select", SELECT, 34, 30, true), 0f), pairLp());
+        LinearLayout.LayoutParams startLp = pairLp();
+        startLp.leftMargin = dp(KeyPadSkin.PAIR_GAP_DP);
+        sys.addView(reg("startP", makeKey("Start", START, 34, 30, true), 0f), startLp);
+        // 行高写死 30dp：WRAP_CONTENT 会被算成一行文字高，下面的 ABXY 整体上浮压住它
+        rightCol.addView(sys, colLp(0, dp(30)));
+        rightCol.addView(reg("abxyP", abxy(30, "abxyP"), 0f), colLp(0, dp(KeyPadSkin.gridDp(30))));
         FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rightLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
@@ -478,13 +485,18 @@ public class EmulatorActivity extends Activity {
         return layer;
     }
 
-    /** 列内一行：宽高给 0 表示「按内容」，否则固定尺寸，行间留 6dp */
+    /** 列内一行：宽高给 0 表示「按内容」，否则固定尺寸，行间留 ROW_GAP_DP */
     private LinearLayout.LayoutParams colLp(int w, int h) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 w <= 0 ? ViewGroup.LayoutParams.WRAP_CONTENT : w,
                 h <= 0 ? ViewGroup.LayoutParams.WRAP_CONTENT : h);
-        lp.topMargin = dp(6);
+        lp.topMargin = dp(KeyPadSkin.ROW_GAP_DP);
         return lp;
+    }
+
+    /** 并排的一对键（Select | Start）：尺寸必须固定，间距由调用方加在第二个键上 */
+    private LinearLayout.LayoutParams pairLp() {
+        return new LinearLayout.LayoutParams(dp(34), dp(30));
     }
 
 
@@ -499,9 +511,7 @@ public class EmulatorActivity extends Activity {
 
     /** 登记一个可编辑的按键单元：名字、视图、基础旋转（0.1.72 起全部正立，baseRot=0） */
     private View reg(String name, View v, float baseRot) {
-        v.setTag(name);
-        keyViews.add(new Object[]{name, v, baseRot});
-        return v;
+        return keyPad.reg(name, v, baseRot);
     }
 
     /** 按键左转 90°：Android 的 rotation 正数是顺时针，所以 -90 才是左转（逆时针） */
@@ -1316,7 +1326,8 @@ public class EmulatorActivity extends Activity {
                 GridLayout.spec(row, 1f), GridLayout.spec(col, 1f));
         lp.width = dp(cellDp);
         lp.height = dp(cellDp);
-        lp.setMargins(dp(1), dp(1), dp(1), dp(1));
+        lp.setMargins(dp(KeyPadSkin.CELL_MARGIN_DP), dp(KeyPadSkin.CELL_MARGIN_DP),
+                dp(KeyPadSkin.CELL_MARGIN_DP), dp(KeyPadSkin.CELL_MARGIN_DP));
         return lp;
     }
 
@@ -1327,19 +1338,8 @@ public class EmulatorActivity extends Activity {
      * 0.1.63：底色改实心（原来 #33FFFFFF 半透明，压在画面上会跟游戏内容混在一起看不清）。
      */
     private TextView makeKey(String label, int bit, int wDp, int hDp, boolean round) {
-        TextView b = new TextView(this);
-        b.setText(label);
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(15f);
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(4), 0, dp(4), 0);
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(dp(round ? 24 : 8));
-        bg.setColor(Color.parseColor(KEY_BG));
-        bg.setStroke(dp(1), Color.parseColor("#FF8FA6B8"));
-        b.setBackground(bg);
+        // 外观统一走 KeyPadSkin（0.1.101）：和小游戏同一份底色/描边/圆角/字号
+        TextView b = KeyPadSkin.make(this, label, wDp, hDp, round);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(wDp), dp(hDp));
         lp.setMargins(dp(3), 0, dp(3), 0);
@@ -1356,14 +1356,12 @@ public class EmulatorActivity extends Activity {
             }
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    bg.setColor(Color.parseColor(KEY_BG_DOWN));
-                    v.invalidate();
+                    KeyPadSkin.press((TextView) v, true);
                     setKey(bit, true);
                     break;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    bg.setColor(Color.parseColor(KEY_BG));
-                    v.invalidate();
+                    KeyPadSkin.press((TextView) v, false);
                     setKey(bit, false);
                     break;
                 default:
@@ -2148,8 +2146,8 @@ public class EmulatorActivity extends Activity {
         setKeyEdit(true);
 
         // 旋转是「全部按键一起转」（0.1.63 用户口径）：单键只调位置，不单独调方向
-        float[] first = keyViews.isEmpty() ? new float[]{0f, 0f, 0f}
-                : AdjustBus.key((String) keyViews.get(0)[0]);
+        float[] first = keyPad.keys().isEmpty() ? new float[]{0f, 0f, 0f}
+                : AdjustBus.key((String) keyPad.keys().get(0)[0]);
         LinearLayout r1 = row();
         r1.addView(pbtn("全体 −90°", false, () -> {
             rotateAllKeys(-90);
@@ -2223,13 +2221,7 @@ public class EmulatorActivity extends Activity {
 
     /** 全部按键一起转：把每个键的旋转增量统一加 deg（0.1.63 用户要求「整组旋转」） */
     private void rotateAllKeys(int deg) {
-        for (Object[] e : keyViews) {
-            String name = (String) e[0];
-            float[] k = AdjustBus.key(name);
-            int next = (((int) k[2] + deg) % 360 + 360) % 360;
-            AdjustBus.setKeyRot(name, next);
-        }
-        applyKeyOverrides();
+        keyPad.rotateAll(deg);
         if (dirLabels != null) dirLabels.invalidate();
     }
 
@@ -2306,6 +2298,7 @@ public class EmulatorActivity extends Activity {
      */
     private void toggleLayoutMode() {
         layoutMode = !layoutMode;
+        if (keyPad != null) keyPad.setMode(layoutMode);
         if (layoutModeBtn != null) {
             layoutModeBtn.setText(layoutMode ? "布局模式 ON" : "布局模式");
             layoutModeBtn.setTextColor(Color.parseColor(layoutMode ? "#FF7CFF9B" : "#CCFFFFFF"));
@@ -2423,13 +2416,13 @@ public class EmulatorActivity extends Activity {
             sb.append("\n  ],\n");
 
             sb.append("  \"keys\": [\n");
-            for (int i = 0; i < keyViews.size(); i++) {
-                Object[] e = keyViews.get(i);
+            for (int i = 0; i < keyPad.keys().size(); i++) {
+                Object[] e = keyPad.keys().get(i);
                 float[] kk = AdjustBus.key((String) e[0]);
                 sb.append("    {\"name\": \"").append(e[0]).append("\", \"dx_dp\": ").append(round2(kk[0]))
                         .append(", \"dy_dp\": ").append(round2(kk[1]))
                         .append(", \"rot\": ").append(round2(kk[2])).append('}')
-                        .append(i == keyViews.size() - 1 ? "\n" : ",\n");
+                        .append(i == keyPad.keys().size() - 1 ? "\n" : ",\n");
             }
             sb.append("  ]\n}\n");
 
@@ -2500,8 +2493,8 @@ public class EmulatorActivity extends Activity {
                     .append(", \"aspect_ratio\": \"").append(AdjustBus.aspectName(AdjustBus.aspect))
                     .append("\", \"upright\": ").append(AdjustBus.upright).append(",\n");
             sb.append("  \"keys\": [\n");
-            for (int i = 0; i < keyViews.size(); i++) {
-                Object[] e = keyViews.get(i);
+            for (int i = 0; i < keyPad.keys().size(); i++) {
+                Object[] e = keyPad.keys().get(i);
                 View v = (View) e[1];
                 float[] kk = AdjustBus.key((String) e[0]);
                 sb.append("    {\"name\": \"").append(e[0]).append("\"")
@@ -2511,7 +2504,7 @@ public class EmulatorActivity extends Activity {
                         .append(", \"rot\": ").append(round2(kk[2]))
                         .append(", \"w_px\": ").append(v.getWidth())
                         .append(", \"h_px\": ").append(v.getHeight()).append('}')
-                        .append(i == keyViews.size() - 1 ? "\n" : ",\n");
+                        .append(i == keyPad.keys().size() - 1 ? "\n" : ",\n");
             }
             sb.append("  ],\n");
             sb.append("  \"keys_mode\": \"").append(keysMode).append("\",\n");
@@ -2542,15 +2535,7 @@ public class EmulatorActivity extends Activity {
 
     /** 把 AdjustBus 里的按键偏移/旋转应用到所有按键（拖动时逐帧调用） */
     private void applyKeyOverrides() {
-        for (Object[] e : keyViews) {
-            String name = (String) e[0];
-            View v = (View) e[1];
-            float base = (Float) e[2];
-            float[] k = AdjustBus.key(name);
-            v.setRotation(base + k[2]);
-            v.setTranslationX(dp(Math.round(k[0])));
-            v.setTranslationY(dp(Math.round(k[1])));
-        }
+        keyPad.apply();
     }
 
     /** 方向标记：把 上/下/左/右 画在对应按钮旁边，方便核对旋转后方向对不对 */
@@ -2576,54 +2561,15 @@ public class EmulatorActivity extends Activity {
     }
 
     private Object[] findKey(String name) {
-        for (Object[] e : keyViews) {
-            if (name.equals(e[0])) return e;
-        }
-        return null;
+        return keyPad.find(name);
     }
 
     /**
-     * 布局模式下的按键拖动（0.1.63）：必须「按住超过 LONG_PRESS_MS」才开始拖，
-     * 松手落盘。没拖成只是一下轻点 → 选中这个键（便于接着转方向）。
+     * 布局模式下的按键拖动：逻辑已抽到 {@link KeyPadLayout}，与小游戏共用。
+     * 必须「按住超过长按阈值」才开始拖，松手落盘；没拖成只是一下轻点 → 选中该键。
      */
     private boolean touchKeyInLayoutMode(View v, String name, MotionEvent ev) {
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                downAtMs = System.currentTimeMillis();
-                downRawX = ev.getRawX();
-                downRawY = ev.getRawY();
-                dragLastX = downRawX;
-                dragLastY = downRawY;
-                return true;
-            case MotionEvent.ACTION_MOVE: {
-                if (dragKey != v) {
-                    if (System.currentTimeMillis() - downAtMs < LONG_PRESS_MS) return true;
-                    dragKey = v;
-                    dragLastX = downRawX;
-                    dragLastY = downRawY;
-                }
-                float f = getResources().getDisplayMetrics().density;
-                float fx = (ev.getRawX() - dragLastX) / f;
-                float fy = (ev.getRawY() - dragLastY) / f;
-                dragLastX = ev.getRawX();
-                dragLastY = ev.getRawY();
-                float[] k = AdjustBus.key(name);
-                AdjustBus.setKeyOffset(name, k[0] + fx, k[1] + fy);
-                applyKeyOverrides();
-                return true;
-            }
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
-                if (dragKey == v) {
-                    dragKey = null;
-                } else {
-                    selKey = name;
-                    toast("已选中 " + name + "（可回面板按 90° 转方向）");
-                }
-                return true;
-            default:
-                return true;
-        }
+        return keyPad.onTouch(v, name, ev);
     }
 
     private boolean keyDragMoved;

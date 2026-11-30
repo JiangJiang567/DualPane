@@ -47,6 +47,7 @@ public class MainActivity extends Activity {
     private static final int REQ_KEY_FILE = 1003;
     private static final int REQ_SEED_FILE = 1004;
     private static final int REQ_CRASH_EXPORT = 1005;
+    private static final int REQ_CIA_INSTALL = 1006;
     private String pendingExportText;
 
     private MjpegServer server;
@@ -118,16 +119,20 @@ public class MainActivity extends Activity {
     /** 两块屏的内容容器：各自按画幅等比居中，外层铺满整屏以便被遮挡时仍持续绘制 */
     private android.widget.FrameLayout topInner, bottomInner;
     private android.widget.FrameLayout padLayerRef;
+    /** 0.1.101：按键布局层，与模拟器共用（同一份 AdjustBus 数据） */
+    private KeyPadLayout keyPad;
     private android.webkit.WebView gameWeb;
     private boolean gameReady;
     /** 当前是否显示上屏（false = 显示下屏菜单） */
     private boolean showingTop;
     /** 两侧按键区宽度（像素） */
     private int padWidth;
-    private Button padSwitchBtn;
+    private TextView padSwitchBtn;
     private TextView padHint;
     /** 物理手柄 / 键盘映射（A=呼吸、B=爆气、X=疾行、Start=菜单） */
     private MiniGameMapping padMapping;
+    /** 正在录制绑定的动作名（null = 不在录制） */
+    private String padRecording;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -710,6 +715,19 @@ public class MainActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent ev) {
         if (padMapping == null) return super.dispatchKeyEvent(ev);
+        // 0.1.101：键位录制模式，先截获按键（Esc 取消），不进游戏
+        if (padRecording != null && ev.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            String nm = padRecording;
+            padRecording = null;
+            if (ev.getKeyCode() != android.view.KeyEvent.KEYCODE_ESCAPE) {
+                padMapping.bind(nm, ev.getKeyCode());
+                padMapping.save(this);
+                android.widget.Toast.makeText(this,
+                        nm + " → " + android.view.KeyEvent.keyCodeToString(ev.getKeyCode()),
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        }
         int act = padMapping.actionFor(ev.getKeyCode());
         if (act == 0) return super.dispatchKeyEvent(ev);
         if (ev.getRepeatCount() > 0) return true;
@@ -838,140 +856,161 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 两侧按键区（3DS 布局）：
-     * 左黑边 = L → 摇杆 → 十字键；右黑边 = R → ABXY → Select/Start。
-     * 空白处不拦截触摸，下屏菜单照常可以用手指点。
+     * 两侧按键区（0.1.101：与模拟器同构）。
+     *
+     * 结构照搬 EmulatorActivity.buildLandscapeKeys —— 左右两列贴边、垂直居中：
+     *   左：L(+切屏) → 摇杆 → 十字
+     *   右：R → Select/Start → ABXY
+     * 外观走 KeyPadSkin，位置走 AdjustBus 的同一份数据（按键名与模拟器一致），
+     * 所以在模拟器「布局模式」里调完，回到这里就是同步的。
      */
     private android.view.View buildPadLayer() {
         android.widget.FrameLayout layer = new android.widget.FrameLayout(this);
         padLayerRef = layer;
-        int key = dp(46);
+        // 位置数据与模拟器共用一份 dp_adjust
+        AdjustBus.load(this);
+        keyPad = new KeyPadLayout(this, msg -> KeyPadLayout.shortToast(this, msg));
 
-        // 左侧：L（左上角）
-        android.widget.FrameLayout.LayoutParams llp =
-                new android.widget.FrameLayout.LayoutParams(dp(52), dp(30));
-        llp.gravity = Gravity.START | Gravity.TOP;
-        llp.leftMargin = dp(8);
-        llp.topMargin = dp(10);
-        layer.addView(padBtn("L", dp(52), dp(30), "none"), llp);
+        // ---- 左列：L + 切屏 / 摇杆 / 十字 ----
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        leftCol.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        // 左侧：摇杆（十字键之上）
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        headRow.addView(reg("LP", padBtn("L", 30, 28, "none")), colLp(dp(30), dp(28)));
+        padSwitchBtn = padBtn("上屏", 44, 26, "switch");
+        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(dp(44), dp(26));
+        swLp.leftMargin = dp(8);
+        headRow.addView(reg("switchP", padSwitchBtn), swLp);
+        leftCol.addView(headRow, colLp(0, dp(28)));
+
         DirStick stick = new DirStick(this);
         stick.setCallback(this::gameDir);
-        android.widget.FrameLayout.LayoutParams slp =
-                new android.widget.FrameLayout.LayoutParams(dp(100), dp(100));
-        slp.gravity = Gravity.START | Gravity.TOP;
-        slp.leftMargin = dp(10);
-        slp.topMargin = dp(96);
-        layer.addView(stick, slp);
+        leftCol.addView(reg("stickP", stick), colLp(dp(92), dp(92)));
 
-        // 左侧：切屏按钮 —— 0.1.90 提到 L 右边，与游戏内一致（原来夹在摇杆和十字键中间，
-        // 既挤又容易误触）。顶行变成 [L][切屏]，下面的提示文字跟着上移。
-        padSwitchBtn = padBtn("上屏", dp(56), dp(30), "switch");
-        android.widget.FrameLayout.LayoutParams swLp =
-                new android.widget.FrameLayout.LayoutParams(dp(56), dp(30));
-        swLp.gravity = Gravity.START | Gravity.TOP;
-        swLp.leftMargin = dp(66);   // 8(L 左边距) + 52(L 宽) + 6(间距)
-        swLp.topMargin = dp(10);    // 与 L 同一行
-        layer.addView(padSwitchBtn, swLp);
-
-        padHint = new TextView(this);
-        padHint.setTextColor(Color.parseColor("#7FA08C"));
-        padHint.setTextSize(11f);
-        padHint.setGravity(Gravity.CENTER);
-        android.widget.FrameLayout.LayoutParams hlp =
-                new android.widget.FrameLayout.LayoutParams(dp(124), ViewGroup.LayoutParams.WRAP_CONTENT);
-        hlp.gravity = Gravity.START | Gravity.TOP;
-        hlp.leftMargin = dp(2);
-        hlp.topMargin = dp(44);     // 顶行（L+切屏）下方
-        layer.addView(padHint, hlp);
-
-        // 左侧：十字键（底部）
-        int c = dp(42);
+        int c = dp(30);
         android.widget.GridLayout dpad = new android.widget.GridLayout(this);
         dpad.setColumnCount(3);
         dpad.setRowCount(3);
-        addCell(dpad, 0, 1, "▲", "up", c);
-        addCell(dpad, 1, 0, "◀", "left", c);
-        addCell(dpad, 1, 2, "▶", "right", c);
-        addCell(dpad, 2, 1, "▼", "down", c);
-        android.widget.FrameLayout.LayoutParams dlp =
-                new android.widget.FrameLayout.LayoutParams(c * 3, c * 3);
-        dlp.gravity = Gravity.START | Gravity.BOTTOM;
-        dlp.leftMargin = dp(6);
-        dlp.bottomMargin = dp(26);
-        layer.addView(dpad, dlp);
+        addCell(dpad, 0, 1, "▲", "up", c, "dpadP.up");
+        addCell(dpad, 1, 0, "◀", "left", c, "dpadP.left");
+        addCell(dpad, 1, 2, "▶", "right", c, "dpadP.right");
+        addCell(dpad, 2, 1, "▼", "down", c, "dpadP.down");
+        leftCol.addView(reg("dpadP", dpad), colLp(0, dp(KeyPadSkin.gridDp(30))));
 
-        // 右侧：R（右上角）
-        android.widget.FrameLayout.LayoutParams rlp =
-                new android.widget.FrameLayout.LayoutParams(dp(52), dp(30));
-        rlp.gravity = Gravity.END | Gravity.TOP;
-        rlp.rightMargin = dp(8);
-        rlp.topMargin = dp(10);
-        layer.addView(padBtn("R", dp(52), dp(30), "none"), rlp);
+        android.widget.FrameLayout.LayoutParams leftLp =
+                new android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        leftLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        leftLp.setMargins(dp(8), 0, 0, 0);
+        layer.addView(leftCol, leftLp);
 
-        // 右侧：ABXY 菱形（3DS 排布：X 上=疾行、Y 左、A 右=呼吸、B 下=爆气）
+        // ---- 右列：R / Select+Start / ABXY ----
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        rightCol.addView(reg("RP", padBtn("R", 30, 28, "none")), colLp(dp(30), dp(28)));
+
+        LinearLayout sys = new LinearLayout(this);
+        sys.setOrientation(LinearLayout.HORIZONTAL);
+        sys.setGravity(Gravity.CENTER);
+        sys.addView(reg("selectP", padBtn("Select", 34, 30, "none")), pairLp());
+        LinearLayout.LayoutParams startLp = pairLp();
+        startLp.leftMargin = dp(KeyPadSkin.PAIR_GAP_DP);
+        sys.addView(reg("startP", padBtn("Start", 34, 30, "pause")), startLp);
+        // 行高写死 30dp：WRAP_CONTENT 时这一行会被算成一行文字高，
+        // 下面的 ABXY 就整体上浮压住 Select/Start（真机上两个圆直接相交）
+        rightCol.addView(sys, colLp(0, dp(30)));
+
+        int k = dp(30);
         android.widget.GridLayout abxy = new android.widget.GridLayout(this);
         abxy.setColumnCount(3);
         abxy.setRowCount(3);
-        addCell(abxy, 0, 1, "X", "boost", key);
-        addCell(abxy, 1, 0, "Y", "none", key);
-        addCell(abxy, 1, 2, "A", "breath", key);
-        addCell(abxy, 2, 1, "B", "burst", key);
-        android.widget.FrameLayout.LayoutParams alp =
-                new android.widget.FrameLayout.LayoutParams(key * 3, key * 3);
-        alp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        alp.rightMargin = dp(4);
-        layer.addView(abxy, alp);
+        // 3DS 排布：X 上=疾行、Y 左、A 右=呼吸、B 下=爆气
+        addCell(abxy, 0, 1, "X", "boost", k, "abxyP.x");
+        addCell(abxy, 1, 0, "Y", "none", k, "abxyP.y");
+        addCell(abxy, 1, 2, "A", "breath", k, "abxyP.a");
+        addCell(abxy, 2, 1, "B", "burst", k, "abxyP.b");
+        rightCol.addView(reg("abxyP", abxy), colLp(0, dp(KeyPadSkin.gridDp(30))));
 
-        // 右下：Select / Start
-        LinearLayout sys = new LinearLayout(this);
-        sys.setOrientation(LinearLayout.VERTICAL);
-        sys.addView(padBtn("Select", dp(64), dp(28), "none"));
-        sys.addView(padBtn("Start", dp(64), dp(28), "pause"));
-        android.widget.FrameLayout.LayoutParams sysLp = new android.widget.FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sysLp.gravity = Gravity.END | Gravity.BOTTOM;
-        sysLp.rightMargin = dp(10);
-        sysLp.bottomMargin = dp(24);
-        layer.addView(sys, sysLp);
+        android.widget.FrameLayout.LayoutParams rightLp =
+                new android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rightLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        rightLp.setMargins(0, 0, dp(8), 0);
+        layer.addView(rightCol, rightLp);
 
-        refreshPadHint();
+        noClip(layer);
+        // 把 AdjustBus 里存的偏移/旋转套上去（与模拟器同一份）
+        keyPad.apply();
         return layer;
+    }
+
+    /** 登记可调按键：名字与模拟器保持一致，位置才能同步 */
+    private android.view.View reg(String name, android.view.View v) {
+        return keyPad.reg(name, v, 0f);
+    }
+
+    /** 列内一行：宽高给 0 表示按内容，行间留 ROW_GAP_DP（与模拟器同一常量） */
+    private LinearLayout.LayoutParams colLp(int w, int h) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                w <= 0 ? ViewGroup.LayoutParams.WRAP_CONTENT : w,
+                h <= 0 ? ViewGroup.LayoutParams.WRAP_CONTENT : h);
+        lp.topMargin = dp(KeyPadSkin.ROW_GAP_DP);
+        return lp;
+    }
+
+    /** 并排的一对键（Select | Start）：尺寸必须固定。
+     * 之前用 colLp(0,0) 的 WRAP_CONTENT，TextView 高度只剩一行文字那么高，
+     * 整行比预期矮 17dp，下面的 ABXY 网格就贴上来和它叠在一起了。 */
+    private LinearLayout.LayoutParams pairLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(30));
+        return lp;
+    }
+
+    /**
+     * 关掉整棵子树的裁剪：按键被 translation 挪出父容器边界后会被裁掉。
+     * 与 EmulatorActivity.noClip 同一处理。
+     */
+    private void noClip(android.view.View v) {
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            g.setClipChildren(false);
+            g.setClipToPadding(false);
+            for (int i = 0; i < g.getChildCount(); i++) noClip(g.getChildAt(i));
+        }
     }
 
     /** 往 3×3 网格里放一个按键（空格不占位，网格尺寸由调用方固定） */
     private void addCell(android.widget.GridLayout g, int row, int col,
-                         String label, String action, int size) {
+                         String label, String action, int size, String keyName) {
         android.widget.GridLayout.LayoutParams lp = new android.widget.GridLayout.LayoutParams(
                 android.widget.GridLayout.spec(row), android.widget.GridLayout.spec(col));
         lp.width = size;
         lp.height = size;
-        g.addView(padBtn(label, size, size, action), lp);
+        int m = dp(KeyPadSkin.CELL_MARGIN_DP);
+        lp.setMargins(m, m, m, m);
+        g.addView(reg(keyName, padBtn(label, size, size, action)), lp);
     }
 
     /** 按键：按下触发 down，抬起触发 up；呼吸/疾行这类长按键靠 up 复位 */
-    private Button padBtn(String label, int w, int h, String action) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setTextSize(label.length() > 2 ? 11f : 15f);
-        b.setTextColor(Color.parseColor("#DCEFE2"));
+    private TextView padBtn(String label, int w, int h, String action) {
+        // 0.1.101：外观统一走 KeyPadSkin（原来是小游戏专属的蓝色圆形，
+        // 和载入 ROM 后的按键看着像两个 app）
+        TextView b = KeyPadSkin.make(this, label, w, h, true);
         b.setAllCaps(false);
-        b.setPadding(0, 0, 0, 0);
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        bg.setColor(Color.parseColor("#8C1B2129"));
-        bg.setStroke(dp(1), Color.parseColor("#4A6B57"));
-        b.setBackground(bg);
+        b.setLayoutParams(new LinearLayout.LayoutParams(dp(w), dp(h)));
         b.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
                 case android.view.MotionEvent.ACTION_DOWN:
-                    v.setAlpha(0.55f);
+                    KeyPadSkin.press((TextView) v, true);
                     firePad(action, true);
                     return true;
                 case android.view.MotionEvent.ACTION_UP:
                 case android.view.MotionEvent.ACTION_CANCEL:
-                    v.setAlpha(1f);
+                    KeyPadSkin.press((TextView) v, false);
                     firePad(action, false);
                     return true;
                 default:
@@ -1054,8 +1093,9 @@ public class MainActivity extends Activity {
     private TextView mgInfoTitle;
     private TextView mgInfoBody;
     private TextView mgInfoHint;
-    private final TextView[] mgRows = new TextView[4];
-    private static final String[] MG_ITEMS = {"继续游戏", "玩法说明", "通关排行", "重新开局"};
+    /** 菜单行视图，长度跟随 MG_ITEMS（0.1.101 加「键位映射」时踩过写死 4 的坑） */
+    private final TextView[] mgRows = new TextView[MG_ITEMS.length];
+    private static final String[] MG_ITEMS = {"继续游戏", "玩法说明", "键位映射", "通关排行", "重新开局"};
     private int mgCursor;
     private boolean mgMenuOpen;
     private boolean mgCardOpen;
@@ -1298,9 +1338,14 @@ public class MainActivity extends Activity {
                 showMgInfo("玩法说明", MG_HELP, "A / B 返回");
                 break;
             case 2:
-                showMgScores();
+                // 0.1.101：键位设置在主页菜单里，不再塞进游戏内按键区
+                closeMgAll();
+                showPadKeyMap();
                 break;
             case 3:
+                showMgScores();
+                break;
+            case 4:
                 closeMgAll();
                 js("window.DP&&DP.start()");
                 break;
@@ -1308,6 +1353,44 @@ public class MainActivity extends Activity {
                 closeMgAll();
                 break;
         }
+    }
+
+    /** 键位映射（物理键 → 小游戏动作）。从游戏内挪到菜单，游戏内只留操作键。 */
+    private void showPadKeyMap() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(20), dp(16), dp(20), dp(16));
+
+        TextView t = new TextView(this);
+        t.setText("按键映射（点动作后按新键，Esc 取消）");
+        t.setTextColor(Color.parseColor("#F0C060"));
+        t.setTextSize(16);
+        panel.addView(t);
+
+        for (String name : MiniGameMapping.NAMES) {
+            Button b = new Button(this);
+            b.setText(name + "：" + padMapping.boundKeys(name));
+            b.setOnClickListener(v -> {
+                padRecording = name;
+                android.widget.Toast.makeText(this, "按一个键绑定到「" + name + "」…",
+                        android.widget.Toast.LENGTH_SHORT).show();
+            });
+            panel.addView(b);
+        }
+
+        Button reset = new Button(this);
+        reset.setText("恢复默认");
+        reset.setOnClickListener(v -> {
+            padMapping.reset(this);
+            showPadKeyMap();
+        });
+        panel.addView(reset);
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("小游戏键位")
+                .setView(panel)
+                .setPositiveButton("关闭", null)
+                .show();
     }
 
     /** 只显示一张卡（菜单 / 说明 / 排行 / 结算互斥） */
@@ -1480,6 +1563,12 @@ public class MainActivity extends Activity {
         @android.webkit.JavascriptInterface
         public void onResult(String json) {
             android.util.Log.i("DualPaneMini", "result " + json);
+        }
+
+        /** 主页「键位」按钮：录物理键要截 KeyEvent，只能在 Android 侧做 */
+        @android.webkit.JavascriptInterface
+        public void openKeyMap() {
+            runOnUiThread(() -> showPadKeyMap());
         }
 
         @android.webkit.JavascriptInterface
@@ -1738,8 +1827,16 @@ public class MainActivity extends Activity {
         rowB.setPadding(0, dp(8), 0, 0);
         rowB.addView(button("设置", v -> showSettings()), new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        rowB.addView(button("日志", v -> exportCrashLog()), new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        // 0.1.102：更新包 / DLC 的安装入口。以前只能把 .cia 当 ROM 点开，而它们没有可执行
+        // 程序，必然载入失败 —— 内核其实早就有 InstallCIA 实现，只是没有界面上来。
+        LinearLayout.LayoutParams instLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        instLp.leftMargin = dp(6);
+        rowB.addView(button("安装包", v -> pickCia()), instLp);
+        LinearLayout.LayoutParams logLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        logLp.leftMargin = dp(6);
+        rowB.addView(button("日志", v -> exportCrashLog()), logLp);
         page.addView(rowB);
 
         status = new TextView(this);
@@ -2442,7 +2539,155 @@ public class MainActivity extends Activity {
             importKeyFile(uri, true);
         } else if (requestCode == REQ_SEED_FILE) {
             importKeyFile(uri, false);
+        } else if (requestCode == REQ_CIA_INSTALL) {
+            installCiaFromUri(uri);
         }
+    }
+
+    /**
+     * 从「游戏库已授权的 ROM 目录」里挑一个 .cia 安装。
+     *
+     * 这里没有用系统文件选择器：这个 ROM 上打开 SAF 会强制竖屏，一进来就被系统收回，
+     * 点了没反应还容易点到后台的设置页。走已授权的目录（DocumentFile）更稳，
+     * 也和游戏库的交互一致。
+     */
+    private void pickCia() {
+        Uri tree = RomStore.tree(this);
+        if (tree == null) {
+            Toast.makeText(this, "先在「游戏库」里选一个 ROM 目录；安装包会从该目录里挑",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        java.util.List<RomStore.Entry> all = RomStore.listRoms(this, tree);
+        final java.util.List<RomStore.Entry> cias = new java.util.ArrayList<>();
+        for (RomStore.Entry e : all) {
+            String n = e.name == null ? "" : e.name.toLowerCase();
+            if (n.endsWith(".cia") || n.endsWith(".bcia")) cias.add(e);
+        }
+        if (cias.isEmpty()) {
+            Toast.makeText(this,
+                    "这个目录里没有 .cia 文件。把更新包 / DLC 放进 ROM 同目录再试",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        // 按名字排一下，用户找起来有固定顺序（文件系统返回的顺序是乱的）
+        java.util.Collections.sort(cias, (a, b) -> {
+            String x = a.name == null ? "" : a.name.toLowerCase();
+            String y = b.name == null ? "" : b.name.toLowerCase();
+            return x.compareTo(y);
+        });
+        final String[] names = new String[cias.size()];
+        for (int i = 0; i < cias.size(); i++) {
+            long mb = Math.max(1, cias.get(i).size / (1024L * 1024L));
+            names[i] = cias.get(i).name + "    " + mb + " MB";
+        }
+        final android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
+                .setTitle("安装哪个 CIA？")
+                .setItems(names, (d, i) -> installCiaFromUri(cias.get(i).uri))
+                .setNegativeButton("取消", null)
+                .create();
+        // 横屏只有 1080px 高，默认对话框放 4 项时会把最后一项压成一条线（实测 12px）。
+        // 给列表一个固定高度让它自己滚，条目高度才正常。
+        dlg.setOnShowListener(d -> {
+            android.widget.ListView lv = dlg.getListView();
+            if (lv != null) {
+                android.view.ViewGroup.LayoutParams lp = lv.getLayoutParams();
+                lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.55f);
+                lv.setLayoutParams(lp);
+            }
+        });
+        dlg.show();
+    }
+
+    /**
+     * 把选中的 CIA 拷进应用缓存，再交给内核安装。
+     * SAF 给的是 content:// 流，而 InstallCIA 要真实路径，必须先落地一份。
+     */
+    private void installCiaFromUri(Uri uri) {
+        final String name = displayName(uri);
+
+        final android.widget.TextView msg = new android.widget.TextView(this);
+        msg.setText("正在准备…");
+        msg.setTextSize(13f);
+        msg.setPadding(dp(16), dp(12), dp(16), dp(6));
+        final android.widget.ProgressBar bar = new android.widget.ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        box.setPadding(dp(8), 0, dp(8), 0);
+        box.addView(msg);
+        box.addView(bar, new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
+
+        final android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("安装 " + name)
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        dialog.show();
+
+        new Thread(() -> {
+            java.io.File dst = new java.io.File(getCacheDir(),
+                    "install_" + System.currentTimeMillis() + ".cia");
+            String copyError = null;
+            try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                 java.io.OutputStream out = new java.io.FileOutputStream(dst)) {
+                if (in == null) throw new java.io.IOException("打不开所选文件");
+                byte[] buf = new byte[1 << 16];
+                int n;
+                long total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    total += n;
+                    // 每跨过 1MB 刷一次提示（不要每个 64KB 都往 UI 线程丢任务）
+                    if ((total >> 20) != ((total - n) >> 20)) {
+                        final long mb = total >> 20;
+                        runOnUiThread(() -> msg.setText("正在拷贝… " + mb + " MB"));
+                    }
+                }
+            } catch (Exception e) {
+                copyError = (e.getMessage() == null) ? e.toString() : e.getMessage();
+            }
+
+            final int result;
+            final String errorText;
+            if (copyError != null) {
+                result = -2;
+                errorText = "拷贝文件失败：" + copyError;
+            } else {
+                runOnUiThread(() -> msg.setText("正在写入内核存储…"));
+                result = Emulator3DS.installCia(dst.getAbsolutePath(), (done, totalBytes) -> {
+                    if (totalBytes <= 0) return;
+                    final int p = (int) (done * 1000 / totalBytes);
+                    runOnUiThread(() -> bar.setProgress(p));
+                });
+                errorText = null;
+            }
+            try {
+                dst.delete();
+            } catch (Exception ignored) {
+            }
+
+            final int r = result;
+            runOnUiThread(() -> {
+                try {
+                    dialog.dismiss();
+                } catch (Exception ignored) {
+                }
+                String text = (errorText != null) ? errorText : Emulator3DS.installStatusText(r);
+                if (r == 0) {
+                    text += "\n\n重新载入游戏后生效。"
+                            + "\n· 更新包：载入时会自动用新版本的程序与资源"
+                            + "\n· DLC：需要游戏本身支持读取（部分游戏无效果）";
+                }
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle(r == 0 ? "安装完成" : "安装失败")
+                        .setMessage(text)
+                        .setPositiveButton("知道了", null)
+                        .show();
+            });
+        }).start();
     }
 
     private void showRomList() {
