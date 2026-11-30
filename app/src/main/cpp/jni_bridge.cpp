@@ -465,6 +465,13 @@ Java_io_dualpane_app_EmulatorCore_nativeInitFd(JNIEnv* env, jobject, jint fd, jl
     }
     nstage((std::string("nativeInitFd 进入 name=") + name).c_str());
     bool ok = bootFromFd(fd, (long long)size, name);
+#if DP_HAS_GL
+    if (ok && gGl) {
+        // GLRenderer::Init 在本线程建好纹理/FBO 后主动解绑：
+        // 让 emu-clock 线程能绑到同一个主上下文做渲染 + 抓帧，避免跨上下文读回全黑。
+        dualpane_nds::UnbindCurrent();
+    }
+#endif
     nstage(ok ? "nativeInitFd 成功" : "nativeInitFd 失败");
     return ok ? JNI_TRUE : JNI_FALSE;
 }
@@ -499,6 +506,11 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
     std::unique_lock<std::mutex> lock(gNdsLock);
     if (!gNds) return -1;
 
+#if DP_HAS_GL
+    // RunFrame 里的 GL 渲染命令必须在属主的上下文里发，否则全部落空、纹理永不写入。
+    // emu-clock 线程第一次进来会建共享上下文；之后每帧复用同一个，渲染与 readPixels 同上下文可见。
+    if (gGl && !dualpane_nds::MakeCurrent()) return -1;
+#endif
     gNds->RunFrame();
     gFrame++;
 
@@ -524,7 +536,6 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
             tTopGL.resize(need);
             tBottomGL.resize(need);
         }
-        dualpane_nds::MakeCurrent();
         if (!readGlScreen(tex, 0, w, h, tTopGL.data(), tTopGL.size())) return -1;
         if (!readGlScreen(tex, 1, w, h, tBottomGL.data(), tBottomGL.size())) return -1;
 

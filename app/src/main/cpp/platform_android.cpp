@@ -12,6 +12,7 @@
 #include <semaphore.h>
 #include <sys/time.h>
 #include <dlfcn.h>
+#include <android/log.h>
 
 #include <string>
 #include <vector>
@@ -192,11 +193,21 @@ void Log(LogLevel level, const char* fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
-    char buf[512];
+    // shader 编译错误的 infoLog 常超过 512，截断就看不到报错行号了
+    char buf[2048];
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
     const char* tag = level == LogLevel::Error ? "E" : level == LogLevel::Warn ? "W" : "I";
     fprintf(stderr, "[melonDS/%s] %s\n", tag, buf);
+    // Android 的 stderr 不进 logcat，之前 GL 初始化失败全程静默。
+    // 同时写一份到 logcat，tag 用 melonDS 便于 logcat -s melonDS:* 单独看。
+    int prio = level == LogLevel::Error ? ANDROID_LOG_ERROR
+             : level == LogLevel::Warn  ? ANDROID_LOG_WARN
+                                        : ANDROID_LOG_INFO;
+    __android_log_print(prio, "melonDS", "[%s] %s", tag, buf);
+    // logcat 在无线调试下会随 adb server 重启丢 buffer，落盘一份供稳定取证
+    FILE* lf = fopen("/sdcard/Android/data/io.dualpane.app/files/melon-log.txt", "a");
+    if (lf) { fprintf(lf, "[%s] %s\n", tag, buf); fclose(lf); }
 }
 
 Thread* Thread_Create(std::function<void()> func)

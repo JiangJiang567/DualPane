@@ -52,6 +52,8 @@ static const void* GlesSwap1555(const void* src, size_t count)
 #include "OpenGL_shaders/2DSpriteFS.h"
 #include "OpenGL_shaders/2DCompositorVS.h"
 #include "OpenGL_shaders/2DCompositorFS.h"
+#include <android/log.h>
+#define DPGLFAIL(tag) (Platform::Log(Platform::Error, "DP-GLFAIL %s:%d %s", __FILE__, __LINE__, tag), false)
 
 
 
@@ -78,28 +80,28 @@ bool GLRenderer2D::InitShaders()
                                               "2DLayerPreShader",
                                               {{"vPosition", 0}},
                                               {{"oColor", 0}}))
-        return false;
+        return DPGLFAIL("init");
 
     if (!OpenGL::CompileVertexFragmentProgram(SpritePreShader,
                                               k2DSpritePreVS, k2DSpritePreFS,
                                               "2DSpritePreShader",
                                               {{"vPosition", 0}, {"vSpriteIndex", 1}},
                                               {{"oColor", 0}}))
-        return false;
+        return DPGLFAIL("init");
 
     if (!OpenGL::CompileVertexFragmentProgram(SpriteShader,
                                               k2DSpriteVS, k2DSpriteFS,
                                               "2DSpriteShader",
                                               {{"vPosition", 0}, {"vTexcoord", 1}, {"vSpriteIndex", 2}},
                                               {{"oColor", 0}, {"oFlags", 1}}))
-        return false;
+        return DPGLFAIL("init");
 
     if (!OpenGL::CompileVertexFragmentProgram(CompositorShader,
                                               k2DCompositorVS, k2DCompositorFS,
                                               "2DCompositorShader",
                                               {{"vPosition", 0}},
                                               {{"oColor", 0}}))
-        return false;
+        return DPGLFAIL("init");
 
     // set up uniforms
 

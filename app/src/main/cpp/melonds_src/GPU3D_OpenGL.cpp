@@ -36,6 +36,8 @@ namespace melonDS
 #include "OpenGL_shaders/3DFinalPassVS.h"
 #include "OpenGL_shaders/3DFinalPassEdgeFS.h"
 #include "OpenGL_shaders/3DFinalPassFogFS.h"
+#include <android/log.h>
+#define DPGLFAIL(tag) (Platform::Log(Platform::Error, "DP-GLFAIL %s:%d %s", __FILE__, __LINE__, tag), false)
 
 bool GLRenderer3D::BuildRenderShader(bool wbuffer)
 {
@@ -47,15 +49,18 @@ bool GLRenderer3D::BuildRenderShader(bool wbuffer)
     std::string vsbuf = k3DRenderVS;
     if (wbuffer)
     {
-        auto pos = vsbuf.find('\n') + 1;
+        // shader 头是 R"SHADER(\n#version...)，不能插在第一个换行后（会跑到 #version 之前）
+        auto ver = vsbuf.find("#version");
+        auto pos = ver == std::string::npos ? vsbuf.find('\n') + 1 : vsbuf.find('\n', ver) + 1;
         vsbuf = vsbuf.substr(0, pos) + wbufdef + vsbuf.substr(pos);
     }
 
     std::string fsbuf = k3DRenderFS;
     if (wbuffer)
     {
-        auto pos = fsbuf.find('\n') + 1;
-        fsbuf = fsbuf.substr(0, pos) + wbufdef + fsbuf.substr(pos);
+        auto ver2 = fsbuf.find("#version");
+        auto pos2 = ver2 == std::string::npos ? fsbuf.find('\n') + 1 : fsbuf.find('\n', ver2) + 1;
+        fsbuf = fsbuf.substr(0, pos2) + wbufdef + fsbuf.substr(pos2);
     }
 
     GLuint prog;
@@ -65,7 +70,7 @@ bool GLRenderer3D::BuildRenderShader(bool wbuffer)
         {{"vPosition", 0}, {"vColor", 1}, {"vTexcoord", 2}, {"vPolygonAttr", 3}},
         {{"oColor", 0}, {"oAttr", 1}});
 
-    if (!ret) return false;
+    if (!ret) return DPGLFAIL("init");
 
     GLint uni_id = glGetUniformBlockIndex(prog, "uConfig");
     glUniformBlockBinding(prog, uni_id, 0);
@@ -132,7 +137,7 @@ bool GLRenderer3D::Init()
             "ClearShaderPlain",
             {{"vPosition", 0}},
             {{"oColor", 0}, {"oAttr", 1}}))
-        return false;
+        return DPGLFAIL("init");
 
     ClearUniformLoc[0] = glGetUniformLocation(ClearShaderPlain, "uColor");
     ClearUniformLoc[1] = glGetUniformLocation(ClearShaderPlain, "uDepth");
@@ -144,7 +149,7 @@ bool GLRenderer3D::Init()
               "ClearShaderBitmap",
               {{"vPosition", 0}},
               {{"oColor", 0}, {"oAttr", 1}}))
-        return false;
+        return DPGLFAIL("init");
 
     ClearBitmapULoc[0] = glGetUniformLocation(ClearShaderBitmap, "uClearBitmapOffset");
     ClearBitmapULoc[1] = glGetUniformLocation(ClearShaderBitmap, "uOpaquePolyID");
@@ -158,23 +163,23 @@ bool GLRenderer3D::Init()
     memset(RenderShader, 0, sizeof(RenderShader));
 
     if (!BuildRenderShader(false))
-        return false;
+        return DPGLFAIL("init");
 
     if (!BuildRenderShader(true))
-        return false;
+        return DPGLFAIL("init");
 
     if (!OpenGL::CompileVertexFragmentProgram(FinalPassEdgeShader,
             k3DFinalPassVS, k3DFinalPassEdgeFS,
             "FinalPassEdgeShader",
             {{"vPosition", 0}},
             {{"oColor", 0}}))
-        return false;
+        return DPGLFAIL("init");
     if (!OpenGL::CompileVertexFragmentProgram(FinalPassFogShader,
             k3DFinalPassVS, k3DFinalPassFogFS,
             "FinalPassFogShader",
             {{"vPosition", 0}},
             {{"oColor", 0}}))
-        return false;
+        return DPGLFAIL("init");
 
     uni_id = glGetUniformBlockIndex(FinalPassEdgeShader, "uConfig");
     glUniformBlockBinding(FinalPassEdgeShader, uni_id, 0);

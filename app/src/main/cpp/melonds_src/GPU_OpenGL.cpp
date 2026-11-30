@@ -73,6 +73,8 @@ static void GlesReadPixels1555(int x, int y, int w, int h, void* dst)
 #include "OpenGL_shaders/CaptureFS.h"
 #include "OpenGL_shaders/CaptureDownscaleVS.h"
 #include "OpenGL_shaders/CaptureDownscaleFS.h"
+#include <android/log.h>
+#define DPGLFAIL(tag) (Platform::Log(Platform::Error, "DP-GLFAIL %s:%d %s", __FILE__, __LINE__, tag), false)
 
 
 GLRenderer::GLRenderer(melonDS::NDS& nds, bool compute)
@@ -113,21 +115,21 @@ bool GLRenderer::Init()
                                               "2DFinalPassShader",
                                               {{"vPosition", 0}},
                                               {{"oTopColor", 0}, {"oBottomColor", 1}}))
-        return false;
+        return DPGLFAIL("init");
 
     if (!OpenGL::CompileVertexFragmentProgram(CaptureShader,
                                               kCaptureVS, kCaptureFS,
                                               "2DCaptureShader",
                                               {{"vPosition", 0}, {"vTexcoord", 1}},
                                               {{"oColor", 0}}))
-        return false;
+        return DPGLFAIL("init");
 
     if (!OpenGL::CompileVertexFragmentProgram(CapDownShader,
                                               kCaptureDownscaleVS, kCaptureDownscaleFS,
                                               "2DCaptureDownscaleShader",
                                               {{"vPosition", 0}},
                                               {{"oColor", 0}}))
-        return false;
+        return DPGLFAIL("init");
 
     // vertex buffers
 
@@ -272,13 +274,13 @@ bool GLRenderer::Init()
 
 
     auto rend2DA = dynamic_cast<GLRenderer2D*>(Rend2D_A.get());
-    if (!rend2DA->InitShaders()) return false;
+    if (!rend2DA->InitShaders()) return DPGLFAIL("init");
     auto rend2DB = dynamic_cast<GLRenderer2D*>(Rend2D_B.get());
-    if (!rend2DB->InitShaders(*rend2DA)) return false;
+    if (!rend2DB->InitShaders(*rend2DA)) return DPGLFAIL("init");
 
-    if (!Rend2D_A->Init()) return false;
-    if (!Rend2D_B->Init()) return false;
-    if (!Rend3D->Init()) return false;
+    if (!Rend2D_A->Init()) return DPGLFAIL("init");
+    if (!Rend2D_B->Init()) return DPGLFAIL("init");
+    if (!Rend3D->Init()) return DPGLFAIL("init");
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     return true;

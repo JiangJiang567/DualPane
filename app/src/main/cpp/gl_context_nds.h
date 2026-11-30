@@ -23,7 +23,10 @@ void ReleaseGL();
 bool HasGL();
 
 /// 重新 MakeCurrent：melonDS 若在别的线程里用过 GL，绑回主线程。
-void MakeCurrent();
+bool MakeCurrent();
+
+/// 主上下文初始化完后解绑，让它能在别的线程（emu-clock）绑定。
+void UnbindCurrent();
 
 } // namespace dualpane_nds
 

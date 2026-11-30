@@ -15,6 +15,8 @@ namespace dualpane_nds
 static EGLDisplay s_display = EGL_NO_DISPLAY;
 static EGLSurface s_surface = EGL_NO_SURFACE;
 static EGLContext s_context = EGL_NO_CONTEXT;
+static EGLConfig s_config = nullptr;
+static EGLint s_ctxMajor = 3, s_ctxMinor = 2;
 static std::mutex s_lock;
 
 // 只是给 GL 一个可绑定的表面，实际渲染都进 FBO，这个尺寸不影响画质
@@ -78,11 +80,13 @@ bool InitGL()
     if (s_context == EGL_NO_CONTEXT) {
         const EGLint ctx30[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
         s_context = eglCreateContext(s_display, config, EGL_NO_CONTEXT, ctx30);
+        s_ctxMajor = 3; s_ctxMinor = 0;
     }
     if (s_context == EGL_NO_CONTEXT) {
         // 拿不到 ES3 就别勉强：melonDS 的 GL 渲染器要纹理数组，ES2 跑不了
         return false;
     }
+    s_config = config;
 
     if (!eglMakeCurrent(s_display, s_surface, s_surface, s_context)) return false;
 
@@ -101,11 +105,53 @@ bool InitGL()
     return true;
 }
 
-void MakeCurrent()
+bool MakeCurrent()
 {
     std::lock_guard<std::mutex> lock(s_lock);
-    if (s_context == EGL_NO_CONTEXT) return;
-    eglMakeCurrent(s_display, s_surface, s_surface, s_context);
+    if (s_context == EGL_NO_CONTEXT) return false;
+
+    // 主上下文先在原线程试绑（同一线程命中就直接返回，零开销）。
+    if (eglMakeCurrent(s_display, s_surface, s_surface, s_context) == EGL_TRUE) return true;
+
+    // emu-clock 线程上跨线程绑主上下文会失败（部分驱动禁止上下文迁移）。
+    // 给本线程建一个共享上下文：纹理对象在 share group 内可见，抓帧照常读 FPOutputTex。
+    struct ThreadCtx {
+        EGLContext ctx = EGL_NO_CONTEXT;
+        EGLSurface surf = EGL_NO_SURFACE;
+        ~ThreadCtx() {
+            if (ctx != EGL_NO_CONTEXT) {
+                eglMakeCurrent(s_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                eglDestroyContext(s_display, ctx);
+            }
+            if (surf != EGL_NO_SURFACE) eglDestroySurface(s_display, surf);
+        }
+    };
+    static thread_local ThreadCtx tc;
+    if (tc.ctx == EGL_NO_CONTEXT) {
+        const EGLint attr[] = {
+            EGL_CONTEXT_MAJOR_VERSION, s_ctxMajor,
+            EGL_CONTEXT_MINOR_VERSION, s_ctxMinor,
+            EGL_NONE,
+        };
+        tc.ctx = eglCreateContext(s_display, s_config, s_context, attr);
+        tc.surf = eglCreatePbufferSurface(s_display, s_config, nullptr);
+        if (tc.ctx == EGL_NO_CONTEXT || tc.surf == EGL_NO_SURFACE) {
+            std::fprintf(stderr, "[DP] 线程共享 EGL 上下文创建失败\n");
+            return false;
+        }
+    }
+    if (eglMakeCurrent(s_display, tc.surf, tc.surf, tc.ctx) != EGL_TRUE) {
+        std::fprintf(stderr, "[DP] 线程共享 EGL 绑定失败 err=0x%X\n", (unsigned)eglGetError());
+        return false;
+    }
+    return true;
+}
+
+void UnbindCurrent()
+{
+    std::lock_guard<std::mutex> lock(s_lock);
+    if (s_display != EGL_NO_DISPLAY)
+        eglMakeCurrent(s_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
 
 void ReleaseGL()
