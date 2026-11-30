@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.io.File;
 
 /**
  * Azahar（3DS）后端：Headless 前端 + 软件渲染取帧。
@@ -57,6 +58,8 @@ public final class Emulator3DS implements CoreSource {
 
     private static String saveDir = "";
     private volatile boolean ready;
+    /** 0.1.96：跑帧期间内核进入致命状态（异常/关机），停下不再空转。 */
+    private volatile boolean fatal;
     private int frameCount;
 
     /** 存档目录，载入 ROM 前设好。 */
@@ -186,7 +189,35 @@ public final class Emulator3DS implements CoreSource {
         return errorText == null || errorText.isEmpty() ? "3DS 内核载入失败（原因未知）" : errorText;
     }
 
+    /** 跑帧期间触发的内核致命错误原因；正常运行时为 null。 */
+    public String fatalError() {
+        return fatal ? lastError() : null;
+    }
+
+    /**
+     * 0.1.96 诊断钩子：外部私有 files/ 下放 mk-save-test.txt 时，
+     * 给动森 amiibo+ 预建 extdata/savedata 目录，验证「首启存档创建失败」假设。
+     * 没有标记文件时完全不动作，正式使用无影响。
+     */
+    private static void debugPrepareSaveDirs() {
+        try {
+            File filesDir = new File(saveDir).getParentFile();
+            if (filesDir == null) return;
+            if (!new File(filesDir, "mk-save-test.txt").exists()) return;
+            File nand = new File(saveDir,
+                    "sdmc/Nintendo 3DS/00000000000000000000000000000000/00000000000000000000000000000000");
+            boolean a = new File(nand, "extdata/00000000/0000198D/user").mkdirs();
+            boolean b = new File(nand, "title/00040000/00198d00/data").mkdirs();
+            CrashLog.note("mk-save-test", new RuntimeException(
+                    "extdata=" + a + " savedata=" + b + " base=" + nand.getAbsolutePath()));
+        } catch (Throwable e) {
+            CrashLog.note("mk-save-test", e);
+        }
+    }
+
     public boolean loadRom(String path) {
+        fatal = false;
+        debugPrepareSaveDirs();
         if (!ensureLibrary()) {
             ready = false;
             errorText = "3DS 内核库加载失败（" + libError + "）";
@@ -215,7 +246,15 @@ public final class Emulator3DS implements CoreSource {
     @Override
     public synchronized int stepFrame() {
         if (!ready) return -1;
-        nativeRunFrame();
+        // 0.1.96：native 返回非 0 表示内核已进致命状态（异常/关机）。
+        // 以前不检查，异常后继续跑同一段坏代码 → 42500 次异常刷屏、日志 100MB、UI 卡死。
+        if (nativeRunFrame() != 0) {
+            fatal = true;
+            ready = false;
+            errorText = nativeLastError();
+            CrashLog.note("3ds-fatal", new RuntimeException(errorText));
+            return -1;
+        }
         if (!syncSize(0) || !syncSize(1)) return -1;
         if (nativeFrameCopy(0, topBuf, dims) <= 0) return -1;
         nativeFrameCopy(1, bottomBuf, dims);
@@ -427,7 +466,8 @@ public final class Emulator3DS implements CoreSource {
 
     private static native String nativeLastError();
 
-    private static native void nativeRunFrame();
+    /** 返回 0=正常，1=内核致命（已停帧），-1=未载入。 */
+    private static native int nativeRunFrame();
 
     /** 成功返回 1，dims 回填 [w,h]。 */
     private static native int nativeScreenDims(int sid, int[] dims);

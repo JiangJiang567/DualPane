@@ -138,6 +138,8 @@ public class EmulatorActivity extends Activity {
     private String topSid = "nds.top";
     private String bottomSid = "nds.bottom";
     private int lastShown = -1;
+    /** 0.1.96：内核致命错误提示只显示一次，别每帧刷 TextView。 */
+    private boolean fatalShown;
     private boolean pixelPerfect = true;
     /** 0.1.90 前端滤镜档位：0=关（原路径）1=保边 2=锐利(Catmull-Rom) 3=像素画 4=锐利+ */
     private int currentFilter = 0;
@@ -152,6 +154,7 @@ public class EmulatorActivity extends Activity {
             if (!ticking) return;
             CoreSource c = core;
             if (c != null && c.isReady()) {
+                fatalShown = false;
                 int f = c.frameIndex();
                 // 只在真有新帧时换图：内核原地改同一张 Bitmap，硬件加速 Canvas 按
                 // generationId 缓存纹理，直接复用会永远停在第一帧（真机全黑）。
@@ -177,6 +180,14 @@ public class EmulatorActivity extends Activity {
                     }
                     hint.setText(hintBase + (geomText.isEmpty() ? "" : " · " + geomText)
                             + " · 帧 " + f);
+                }
+            } else if (c instanceof Emulator3DS && !fatalShown) {
+                // 0.1.96：内核异常后已停帧，给个明确提示，别让用户以为画面只是卡了。
+                String err = ((Emulator3DS) c).fatalError();
+                if (err != null && !err.isEmpty()) {
+                    fatalShown = true;
+                    String first = err.split("\n", 2)[0];
+                    hint.setText("内核已停止：" + (first.length() > 100 ? first.substring(0, 100) : first));
                 }
             }
             // 调整状态被别人改过（副屏网页 /api/adjust）：立刻跟着重排，做到实时同步

@@ -10,6 +10,13 @@ BUILD_DIR="${BUILD_DIR:-$AZAHAR_DIR/build-android-core}"
 ANDROID_ABI="${ANDROID_ABI:-arm64-v8a}"
 ANDROID_PLATFORM="${ANDROID_PLATFORM:-android-24}"
 JOBS="${JOBS:-3}"   # 8GB 内存别超过 3，Boost/VideoCore 的 TU 很吃内存
+# 开发版开关：ENABLE_DEVELOPER_OPTIONS=ON 时内置密钥 blob，正式构建保持默认 OFF。
+DEV_OPT="${ENABLE_DEVELOPER_OPTIONS:-OFF}"
+EXTRA_CMAKE_ARGS=()
+if [ "$DEV_OPT" = "ON" ]; then
+  EXTRA_CMAKE_ARGS+=(-DENABLE_DEVELOPER_OPTIONS=ON)
+  echo "== 开发版构建：将内置密钥 blob（ENABLE_DEVELOPER_OPTIONS=ON）"
+fi
 
 echo "== 1) 拉依赖（36 个 submodule，首次约 3~5GB）"
 cd "$AZAHAR_DIR"
@@ -28,7 +35,8 @@ cmake -S . -B "$BUILD_DIR" -G Ninja \
   -DENABLE_SDL2=OFF \
   -DENABLE_OPENGL=OFF \
   -DENABLE_VULKAN=OFF \
-  -DENABLE_LTO=OFF
+  -DENABLE_LTO=OFF \
+  "${EXTRA_CMAKE_ARGS[@]}"
 
 echo "== 3) 编译（先只编 core 目标）"
 cmake --build "$BUILD_DIR" --target core -j "$JOBS"

@@ -11,6 +11,13 @@ $NINJA    = 'E:\DevKit\android-sdk\cmake\3.31.6\bin\ninja.exe'
 $BUILD    = "$AZAHAR\build-android-core"
 $JOBS     = 3                                                    # 8GB 内存不要超过 3
 
+# 开发版开关：设 $env:ENABLE_DEVELOPER_OPTIONS='ON' 时内置密钥 blob，正式构建默认 OFF。
+$DevArgs = @()
+if ($env:ENABLE_DEVELOPER_OPTIONS -eq 'ON') {
+    $DevArgs = @('-DENABLE_DEVELOPER_OPTIONS=ON')
+    Write-Host '== 开发版构建：将内置密钥 blob（ENABLE_DEVELOPER_OPTIONS=ON）'
+}
+
 # 1) 依赖：36 个 submodule。GitHub 直连不稳，已用 ghfast.top 加速（见 git config url.insteadOf）
 if (-not (Test-Path "$AZAHAR\externals\dynarmic\src")) {
     Write-Host '== 拉取 submodule'
@@ -28,7 +35,8 @@ Write-Host '== 配置'
     -DENABLE_QT=OFF -DENABLE_SDL2=OFF -DENABLE_OPENGL=OFF -DENABLE_VULKAN=OFF -DENABLE_LTO=OFF `
     -DENABLE_TESTS=OFF -DENABLE_CUBEB=OFF -DENABLE_OPENAL=OFF -DENABLE_LIBUSB=OFF `
     -DENABLE_GDBSTUB=OFF -DENABLE_WEB_SERVICE=OFF -DENABLE_SCRIPTING=OFF `
-    -DENABLE_SOFTWARE_RENDERER=ON
+    -DENABLE_SOFTWARE_RENDERER=ON `
+    @DevArgs
 
 # 3) 编译（目标名是 citra_core，不是 core）
 Write-Host '== 编译 citra_core'
