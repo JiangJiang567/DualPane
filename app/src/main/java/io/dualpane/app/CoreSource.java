@@ -27,6 +27,102 @@ public interface CoreSource {
 
     boolean touchable(String sid);
 
+    /**
+     * 0.1.114：加速倍率（1=原速，2/3=一次 tick 推进多帧）。
+     * 内核不支持就忽略；界面只负责调用与显示，不关心实现细节。
+     */
+    default void setSpeed(int speed) {
+    }
+
+    default int speed() {
+        return 1;
+    }
+
+    // ---- 0.1.114 工具：金手指 / 内存 / 即时存档（内核不支持时全部走默认空实现） ----
+
+    /** 这个 ROM 的稳定标识（金手指/存档的文件名用）；未载入返回空串。 */
+    default String romKey() {
+        return "";
+    }
+
+    /** 读回本机保存的金手指列表（没有就是空表）。 */
+    default java.util.List<CheatEntry> loadCheats() {
+        return new java.util.ArrayList<>();
+    }
+
+    /** 落盘 + 立刻下发给内核（只下发启用项）。 */
+    default void applyCheats(java.util.List<CheatEntry> list) {
+    }
+
+    /** 内存读：width 1/2/4 字节；失败返回 0。 */
+    default int readMem(int addr, int width) {
+        return 0;
+    }
+
+    /** 内存写：width 1/2/4 字节。 */
+    default boolean writeMem(int addr, int width, int value) {
+        return false;
+    }
+
+    // ---- 0.1.115 内存扫描（CE 风格：首扫 → 再扫 / 变大变小未变已变过滤） ----
+
+    /** 首扫（精确值）：全内存找等于 value 的对齐地址，返回命中数。 */
+    default int scanFirstExact(int value, int width) {
+        return 0;
+    }
+
+    /** 再扫（精确值）：只在现有候选里保留等于 value 的。 */
+    default int scanNextExact(int value) {
+        return 0;
+    }
+
+    /**
+     * 首扫（未知初值）：只存一份快照，返回「待过滤的对齐地址总数」。
+     * 之后用 scanFilter 按变大/变小/未变逐轮收敛。内存太大时返回 -2（放弃）。
+     */
+    default int scanFirstUnknown(int width) {
+        return 0;
+    }
+
+    /** 过滤：op 0=已改变 1=变大 2=变小 3=未变，与「上一轮的值」比。返回剩余候选数。 */
+    default int scanFilter(int op) {
+        return 0;
+    }
+
+    default int scanCount() {
+        return 0;
+    }
+
+    /** 批量取结果地址（列表要显示几百条，逐条过 JNI 太碎）。 */
+    default int[] scanResults(int offset, int limit) {
+        return new int[0];
+    }
+
+    default void scanReset() {
+    }
+
+    /**
+     * 冻结列表：每帧回写，用来压住「游戏每帧重算」的派生值（HP/属性）。
+     * addrs / values / widths 三个数组等长；传空数组等于全部解冻。
+     */
+    default void setFrozen(int[] addrs, int[] values, int[] widths) {
+    }
+
+    /** 即时存档到指定文件；失败返回 false。 */
+    default boolean saveState(String path) {
+        return false;
+    }
+
+    /** 从指定文件读档；失败返回 false。 */
+    default boolean loadState(String path) {
+        return false;
+    }
+
+    /** 即时存档/读档的目录（不存在会创建）。 */
+    default java.io.File statesDir() {
+        return null;
+    }
+
     Bitmap frame(String sid);
 
     /**

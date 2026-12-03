@@ -8,6 +8,7 @@
 #include <string>
 #include <fstream>
 #include <vector>
+#include <atomic>
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
@@ -27,6 +28,7 @@
 #include "NDSCart.h"
 #include "GPU.h"
 #include "GPU_Soft.h"
+#include "Savestate.h"
 #include "gl_context_nds.h"
 
 #if defined(OGLRENDERER_ENABLED)
@@ -51,6 +53,11 @@ static std::string gSaveDir;
 static std::string gLastError;
 static u32 gFrame = 0;
 
+namespace {
+/// 冻结值回写（0.1.115）：定义在文件后部的内存扫描器小节里，这里先声明。
+void ApplyFrozen();
+} // namespace
+
 // ---- 渲染器选择 -----------------------------------------------------------
 // GL 渲染器是 NDS 侧唯一能吃 RendererSettings（ScaleFactor/HiresCoordinates/
 // BetterPolygons）的路径；软渲染器输出恒为 256×192。
@@ -59,6 +66,12 @@ static u32 gFrame = 0;
 static bool gGl = false;
 static int gQuality = 2;     // 内部倍率 1~4，载入前设置
 static u32 gReadFbo = 0;     // GL 读回用的 FBO（懒创建）
+
+// 加速倍率（1=原速，2/3=一次 tick 跑多帧）。
+// 实现要点：中间帧照样 RunFrame（游戏逻辑必须逐帧推进，跳帧会跑坏时序），
+// 但只有最后一帧做 GL 回读 —— 回读是这条路径上最贵的一步，省掉 N-1 次就是加速的主要收益。
+// 音频在 turbo 期间排空并静音：不排空会在缓冲区里越积越多，退出加速时一次放出变成爆炸音。
+static std::atomic<int> gTurbo{1};
 
 // 内核对象被两个线程同时碰：主线程载入/释放，编码线程逐帧取画面。
 // 不加锁的话，释放时正有一帧在 RunFrame 里跑 → use-after-free，
@@ -330,6 +343,18 @@ static bool bootFromData(u8* data, u32 len, const std::string& name)
         gNds->SetupDirectBoot(name);
         nstage("DirectBoot 完成");
 
+#if DP_HAS_GL
+        // 关键：GL 主上下文是给「抓帧线程」用的，载入线程用完必须解绑。
+        // 漏了这一步的后果不是变慢，是**全黑**：抓帧线程每帧 eglMakeCurrent 都会拿到
+        // EGL_BAD_ACCESS（上下文已在载入线程 current），nativeRunFrame 返回 -1，
+        // Java 侧永远拿不到位图。
+        // 以前只有 nativeInitFd（SAF 选文件）解绑，nativeInit（按路径直读）没解绑，
+        // 于是「文件路径载入」的 ROM 全部黑屏，而 SAF 载入的同一批 ROM 正常。
+        // 放在 bootFromData 里一次覆盖两条入口。
+        dualpane_nds::UnbindCurrent();
+        nstage("GL 上下文已解绑（交给抓帧线程）");
+#endif
+
         gFrame = 0;
         return true;
     }
@@ -509,10 +534,25 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
 #if DP_HAS_GL
     // RunFrame 里的 GL 渲染命令必须在属主的上下文里发，否则全部落空、纹理永不写入。
     // emu-clock 线程第一次进来会建共享上下文；之后每帧复用同一个，渲染与 readPixels 同上下文可见。
-    if (gGl && !dualpane_nds::MakeCurrent()) return -1;
+    if (gGl && !dualpane_nds::MakeCurrent()) {
+        // 曾经踩过：载入线程没解绑 → 这里每帧 EGL_BAD_ACCESS → 画面全黑但没有任何提示。
+        // 留一行证据（限流，别每帧刷盘），下次看日志就能直接定位。
+        static thread_local int miss = 0;
+        if ((miss++ % 120) == 0) nstage("抓帧线程绑定 GL 上下文失败：画面会是全黑");
+        return -1;
+    }
 #endif
-    gNds->RunFrame();
-    gFrame++;
+    // 加速：一次调用推进 N 个模拟帧（游戏时序必须逐帧走，不能跳），回读只做最后一次。
+    const int turbo = gTurbo.load(std::memory_order_relaxed) > 1
+                              ? gTurbo.load(std::memory_order_relaxed)
+                              : 1;
+    for (int i = 0; i < turbo; ++i) {
+        gNds->RunFrame();
+        // 冻结值每帧回写一次：turbo 时中间帧也会把 HP 之类的派生值改回去，
+        // 只压最后一帧的话游戏逻辑自己读到的是被改回来的值。
+        ApplyFrozen();
+    }
+    gFrame += static_cast<u32>(turbo);
 
 #if DP_HAS_GL
     if (gGl) {
@@ -599,7 +639,498 @@ Java_io_dualpane_app_EmulatorCore_nativeReadAudio(JNIEnv* env, jobject, jshortAr
     if (!buf) return 0;
     int n = gNds->SPU.ReadOutput((s16*)buf, maxFrames);
     env->ReleaseShortArrayElements(jOut, buf, 0);
-    return n;
+    // 加速时照常排空缓冲（不排空会在退出加速的瞬间把积压样本一次性放出来），但对上层静音。
+    return gTurbo.load() > 1 ? 0 : n;
+}
+
+/// 加速倍率：1=原速，2/3=一次 tick 推进多帧。0 或负数按原速处理。
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSetSpeed(JNIEnv*, jclass, jint speed) {
+    if (speed < 1) speed = 1;
+    if (speed > 4) speed = 4;
+    gTurbo.store(speed);
+}
+
+// ============================================================================
+// 金手指 / 内存修改 / 即时存档（0.1.114）
+// ============================================================================
+
+static void nstageS(const std::string& msg)
+{
+    nstage(msg.c_str());
+}
+
+/// 把 "XXXXXXXX YYYYYYYY" 文本解析成 AREngine 要的 u32 指令流。
+/// 每行两段 8 位十六进制；`#` 之后是注释；空行跳过 —— 与 melonDS ARCodeFile 的格式一致。
+static void ParseARCode(const char* text, std::vector<u32>& out) {
+    out.clear();
+    if (!text) return;
+    const char* p = text;
+    while (*p) {
+        // 取一行
+        const char* eol = p;
+        while (*eol && *eol != '\n') ++eol;
+        std::string line(p, eol);
+        p = *eol ? eol + 1 : eol;
+
+        const auto hash = line.find('#');
+        if (hash != std::string::npos) line.resize(hash);
+        if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+
+        unsigned a = 0, b = 0;
+        // 一行里允许 1~2 段（有人只写一半），凑够两段才入队
+        if (std::sscanf(line.c_str(), "%8x %8x", &a, &b) == 2) {
+            out.push_back(a);
+            out.push_back(b);
+        }
+    }
+}
+
+/// 设置金手指：names[i] 对应 codes[i]，只传"已启用"的条目；传空数组等于全部关闭。
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSetCheats(JNIEnv* env, jobject, jobjectArray jNames,
+                                                 jobjectArray jCodes) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    if (!gNds) return JNI_FALSE;
+
+    gNds->AREngine.Cheats.clear();
+    const jsize n = jNames ? env->GetArrayLength(jNames) : 0;
+    for (jsize i = 0; i < n; ++i) {
+        auto jname = static_cast<jstring>(env->GetObjectArrayElement(jNames, i));
+        auto jcode = jCodes ? static_cast<jstring>(env->GetObjectArrayElement(jCodes, i)) : nullptr;
+        const char* name = jname ? env->GetStringUTFChars(jname, nullptr) : nullptr;
+        const char* code = jcode ? env->GetStringUTFChars(jcode, nullptr) : nullptr;
+
+        melonDS::ARCode entry{};
+        entry.Parent = nullptr;
+        entry.Name = name ? name : "cheat";
+        entry.Enabled = true;
+        ParseARCode(code, entry.Code);
+        if (!entry.Code.empty()) {
+            gNds->AREngine.Cheats.push_back(std::move(entry));
+        }
+
+        if (code) env->ReleaseStringUTFChars(jcode, code);
+        if (name) env->ReleaseStringUTFChars(jname, name);
+        if (jcode) env->DeleteLocalRef(jcode);
+        if (jname) env->DeleteLocalRef(jname);
+    }
+    return JNI_TRUE;
+}
+
+/// 内存读：width 1/2/4，地址走 ARM9 总线（主内存/VRAM/IO 都能取到）。
+extern "C" JNIEXPORT jint JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeReadMem(JNIEnv*, jobject, jint addr, jint width) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    if (!gNds) return 0;
+    const u32 a = static_cast<u32>(addr);
+    switch (width) {
+    case 1:
+        return gNds->ARM9Read8(a);
+    case 2:
+        return gNds->ARM9Read16(a);
+    default:
+        return static_cast<jint>(gNds->ARM9Read32(a));
+    }
+}
+
+/// 内存写：同上。写入立刻对内核生效（下一帧就能看到）。
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeWriteMem(JNIEnv*, jobject, jint addr, jint width,
+                                                 jint value) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    if (!gNds) return JNI_FALSE;
+    const u32 a = static_cast<u32>(addr);
+    const u32 v = static_cast<u32>(value);
+    switch (width) {
+    case 1:
+        gNds->ARM9Write8(a, static_cast<u8>(v));
+        break;
+    case 2:
+        gNds->ARM9Write16(a, static_cast<u16>(v));
+        break;
+    default:
+        gNds->ARM9Write32(a, v);
+        break;
+    }
+    return JNI_TRUE;
+}
+
+// ============================================================================
+// 内存扫描器（CE 风格）+ 冻结（0.1.115）
+// ----------------------------------------------------------------------------
+// CE 的用法：扫全内存 → 游戏里让数值变化 → 反复「再扫」收缩候选 → 在列表里改值/锁定。
+// 这里把同一套语义落下来：
+//   nativeScanFirstExact(值)  首扫：全内存找等于该值的地址
+//   nativeScanNextExact(值)   再扫：只在候选里留下等于新值的
+//   nativeScanFirstUnknown()  首扫（未知初值）：只存快照，候选=全部对齐地址
+//   nativeScanFilter(op)      过滤：已变/变大/变小/未变，与「上一轮的值」比
+//
+// 性能关键：比对全部在宿主内存上直接做（MainRAM 指针），不走 ARM9Read 的总线解码。
+// 4MB 扫一遍是毫秒级；走总线读一次扫描要几秒，手机上没法用。
+// ============================================================================
+
+namespace {
+
+struct ScanSeg {
+    u32 vaddr;
+    u8* ptr;
+    u32 len;
+};
+
+/// NDS 的可写数据只有主内存一段（ARM9 视角 0x02000000，4MB）。
+/// VRAM 不放游戏变量，扫进来只会制造误命中，所以不扫。
+std::vector<ScanSeg> CollectScanSegs() {
+    std::vector<ScanSeg> segs;
+    if (gNds && gNds->MainRAM) {
+        segs.push_back({0x02000000u, gNds->MainRAM, 0x400000u});
+    }
+    return segs;
+}
+
+inline u32 LoadVal(const u8* p, int width) {
+    switch (width) {
+    case 1:
+        return p[0];
+    case 2: {
+        u16 v;
+        std::memcpy(&v, p, sizeof(v));
+        return v;
+    }
+    default: {
+        u32 v;
+        std::memcpy(&v, p, sizeof(v));
+        return v;
+    }
+    }
+}
+
+inline int NormWidth(int width) {
+    return width == 1 ? 1 : width == 2 ? 2 : 4;
+}
+
+struct ScanSnapSeg {
+    u32 vaddr;
+    u32 len;
+    std::vector<u8> data;
+};
+
+struct ScanState {
+    bool ready = false;
+    int width = 2;
+    std::vector<u32> addrs;         ///< 候选地址
+    std::vector<u32> prev;          ///< 上一轮的值，与 addrs 平行（判断变大/变小要靠它）
+    std::vector<ScanSnapSeg> snap;  ///< 未知初值首扫的快照
+    bool has_snap = false;
+};
+
+ScanState gScan;
+
+/// 候选上限：2M 条 ≈ 8MB。再多的候选也没法人工挑，直接截断。
+constexpr std::size_t kScanMax = 2000000;
+
+/// 按虚拟地址在当前内存取值；不在可写段返回 false。
+bool ReadAtVaddr(u32 addr, int width, u32& out, const std::vector<ScanSeg>& segs) {
+    for (const auto& s : segs) {
+        const u32 off = addr - s.vaddr;
+        if (addr < s.vaddr || off + (u32)width > s.len) continue;
+        out = LoadVal(s.ptr + off, width);
+        return true;
+    }
+    return false;
+}
+
+/// op: 0=已改变 1=变大 2=变小 3=未变
+inline bool OpMatch(u32 cur, u32 prev, int op) {
+    switch (op) {
+    case 0:
+        return cur != prev;
+    case 1:
+        return cur > prev;
+    case 2:
+        return cur < prev;
+    default:
+        return cur == prev;
+    }
+}
+
+void ScanReset() {
+    gScan = ScanState{};
+}
+
+int ScanFirstExact(u32 value, int width) {
+    const auto segs = CollectScanSegs();
+    ScanReset();
+    gScan.width = width;
+    gScan.ready = true;
+    for (const auto& s : segs) {
+        for (u32 off = 0; off + (u32)width <= s.len; off += (u32)width) {
+            if (LoadVal(s.ptr + off, width) != value) continue;
+            gScan.addrs.push_back(s.vaddr + off);
+            gScan.prev.push_back(value);
+            if (gScan.addrs.size() >= kScanMax) return (int)gScan.addrs.size();
+        }
+    }
+    return (int)gScan.addrs.size();
+}
+
+int ScanNextExact(u32 value) {
+    if (!gScan.ready) return 0;
+    const auto segs = CollectScanSegs();
+    const int w = gScan.width;
+    std::vector<u32> outAddr, outPrev;
+    outAddr.reserve(gScan.addrs.size());
+    outPrev.reserve(gScan.addrs.size());
+    for (std::size_t i = 0; i < gScan.addrs.size(); ++i) {
+        u32 cur = 0;
+        if (!ReadAtVaddr(gScan.addrs[i], w, cur, segs)) continue;
+        if (cur != value) continue;
+        outAddr.push_back(gScan.addrs[i]);
+        outPrev.push_back(cur);
+    }
+    gScan.addrs.swap(outAddr);
+    gScan.prev.swap(outPrev);
+    return (int)gScan.addrs.size();
+}
+
+/// 未知初值首扫：只做全量快照，候选留到第一次过滤时生成。
+/// 返回「待过滤的对齐地址总数」，UI 用它显示「全部地址」。
+int ScanFirstUnknown(int width) {
+    const auto segs = CollectScanSegs();
+    ScanReset();
+    gScan.width = width;
+    gScan.ready = true;
+    gScan.has_snap = true;
+    std::size_t total = 0;
+    for (const auto& s : segs) {
+        ScanSnapSeg ss;
+        ss.vaddr = s.vaddr;
+        ss.len = s.len;
+        ss.data.assign(s.ptr, s.ptr + s.len);
+        total += (std::size_t)s.len / (std::size_t)width;
+        gScan.snap.push_back(std::move(ss));
+    }
+    return (int)total;
+}
+
+int ScanFilter(int op) {
+    if (!gScan.ready) return 0;
+    const auto segs = CollectScanSegs();
+    const int w = gScan.width;
+    std::vector<u32> outAddr, outPrev;
+
+    if (gScan.has_snap) {
+        // 第一次过滤：快照值就是「上一轮的值」
+        for (const auto& s : gScan.snap) {
+            for (u32 off = 0; off + (u32)w <= s.len; off += (u32)w) {
+                u32 cur = 0;
+                if (!ReadAtVaddr(s.vaddr + off, w, cur, segs)) continue;
+                const u32 old = LoadVal(s.data.data() + off, w);
+                if (!OpMatch(cur, old, op)) continue;
+                outAddr.push_back(s.vaddr + off);
+                outPrev.push_back(cur);
+                if (outAddr.size() >= kScanMax) break;
+            }
+            if (outAddr.size() >= kScanMax) break;
+        }
+        gScan.has_snap = false;
+        gScan.snap.clear();
+        gScan.snap.shrink_to_fit();
+    } else {
+        outAddr.reserve(gScan.addrs.size());
+        outPrev.reserve(gScan.addrs.size());
+        for (std::size_t i = 0; i < gScan.addrs.size(); ++i) {
+            u32 cur = 0;
+            if (!ReadAtVaddr(gScan.addrs[i], w, cur, segs)) continue;
+            if (!OpMatch(cur, gScan.prev[i], op)) continue;
+            outAddr.push_back(gScan.addrs[i]);
+            outPrev.push_back(cur);
+        }
+    }
+    gScan.addrs.swap(outAddr);
+    gScan.prev.swap(outPrev);
+    return (int)gScan.addrs.size();
+}
+
+/// 冻结：每帧末尾把值写回去。游戏每帧重算 HP/属性这类派生值时，只有这样才能压住。
+/// 每条自带宽度 —— 用户可能先冻了一个 32 位 HP，又冻了一个 8 位标记。
+struct FrozenEntry {
+    u32 addr;
+    u32 value;
+    u8 width;
+};
+
+std::vector<FrozenEntry> gFrozen;
+
+void ApplyFrozen() {
+    if (gFrozen.empty() || !gNds) return;
+    for (const auto& f : gFrozen) {
+        switch (f.width) {
+        case 1:
+            gNds->ARM9Write8(f.addr, (u8)f.value);
+            break;
+        case 2:
+            gNds->ARM9Write16(f.addr, (u16)f.value);
+            break;
+        default:
+            gNds->ARM9Write32(f.addr, f.value);
+            break;
+        }
+    }
+}
+
+} // namespace
+
+extern "C" JNIEXPORT jint JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeScanFirstExact(JNIEnv*, jobject, jint value, jint width) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    if (!gNds) return 0;
+    return ScanFirstExact((u32)value, NormWidth(width));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeScanNextExact(JNIEnv*, jobject, jint value) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    if (!gNds) return 0;
+    return ScanNextExact((u32)value);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeScanFirstUnknown(JNIEnv*, jobject, jint width) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    if (!gNds) return 0;
+    return ScanFirstUnknown(NormWidth(width));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeScanFilter(JNIEnv*, jobject, jint op) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    if (!gNds) return 0;
+    return ScanFilter((int)op);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeScanCount(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    return (int)gScan.addrs.size();
+}
+
+/// 批量取结果：列表要显示几百条，逐条过 JNI 太碎，一次拷一段。
+extern "C" JNIEXPORT jintArray JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeScanResults(JNIEnv* env, jobject, jint offset,
+                                                    jint limit) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    const jint total = (jint)gScan.addrs.size();
+    if (offset < 0) offset = 0;
+    if (offset >= total || limit <= 0) return env->NewIntArray(0);
+    const jint n = (limit < total - offset) ? limit : (total - offset);
+    jintArray out = env->NewIntArray(n);
+    if (!out) return nullptr;
+    env->SetIntArrayRegion(out, 0, n,
+                           reinterpret_cast<const jint*>(gScan.addrs.data() + offset));
+    return out;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeScanReset(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    ScanReset();
+}
+
+/// 冻结列表：传空数组等于全部解冻。widths 与 addrs 等长，逐条生效。
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSetFrozen(JNIEnv* env, jobject, jintArray jAddrs,
+                                                  jintArray jValues, jintArray jWidths) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    gFrozen.clear();
+    if (!jAddrs || !jValues || !jWidths) return;
+    const jsize n = env->GetArrayLength(jAddrs);
+    if (n <= 0) return;
+    jint* a = env->GetIntArrayElements(jAddrs, nullptr);
+    jint* v = env->GetIntArrayElements(jValues, nullptr);
+    jint* w = env->GetIntArrayElements(jWidths, nullptr);
+    if (a && v && w) {
+        gFrozen.reserve((std::size_t)n);
+        for (jsize i = 0; i < n; ++i) {
+            gFrozen.push_back({(u32)a[i], (u32)v[i], (u8)NormWidth((int)w[i])});
+        }
+    }
+    if (a) env->ReleaseIntArrayElements(jAddrs, a, JNI_ABORT);
+    if (v) env->ReleaseIntArrayElements(jValues, v, JNI_ABORT);
+    if (w) env->ReleaseIntArrayElements(jWidths, w, JNI_ABORT);
+}
+
+/// 即时存档：melonDS 的分段流式存档，直接吃 NDS::DoSavestate。
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSaveState(JNIEnv* env, jobject, jstring jpath) {
+    if (!jpath) return JNI_FALSE;
+    const char* chars = env->GetStringUTFChars(jpath, nullptr);
+    if (!chars) return JNI_FALSE;
+    std::string path = chars;
+    env->ReleaseStringUTFChars(jpath, chars);
+
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    if (!gNds) return JNI_FALSE;
+
+    melonDS::Savestate st(melonDS::Savestate::DEFAULT_SIZE);
+    if (st.Error) {
+        nstageS("savestate: 分配缓冲失败");
+        return JNI_FALSE;
+    }
+    if (!gNds->DoSavestate(&st)) {
+        nstageS("savestate: DoSavestate 失败");
+        return JNI_FALSE;
+    }
+    st.Finish();
+
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) {
+        nstageS("savestate: 打不开输出文件 " + path);
+        return JNI_FALSE;
+    }
+    const size_t wrote = std::fwrite(st.Buffer(), 1, st.Length(), f);
+    std::fclose(f);
+    if (wrote != st.Length()) {
+        nstageS("savestate: 写入不完整");
+        return JNI_FALSE;
+    }
+    nstageS("savestate: 已保存 " + std::to_string(st.Length()) + " 字节");
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeLoadState(JNIEnv* env, jobject, jstring jpath) {
+    if (!jpath) return JNI_FALSE;
+    const char* chars = env->GetStringUTFChars(jpath, nullptr);
+    if (!chars) return JNI_FALSE;
+    std::string path = chars;
+    env->ReleaseStringUTFChars(jpath, chars);
+
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        nstageS("loadstate: 打不开 " + path);
+        return JNI_FALSE;
+    }
+    std::vector<u8> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (data.size() < 0x10) {
+        nstageS("loadstate: 文件太小");
+        return JNI_FALSE;
+    }
+
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    if (!gNds) return JNI_FALSE;
+
+    melonDS::Savestate st(data.data(), static_cast<u32>(data.size()), false);
+    if (st.Error) {
+        nstageS("loadstate: 存档版本/结构不匹配");
+        return JNI_FALSE;
+    }
+    if (!gNds->DoSavestate(&st)) {
+        nstageS("loadstate: DoSavestate 失败");
+        return JNI_FALSE;
+    }
+    nstageS("loadstate: 已读取 " + std::to_string(data.size()) + " 字节");
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL

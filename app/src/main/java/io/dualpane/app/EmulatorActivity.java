@@ -93,9 +93,18 @@ public class EmulatorActivity extends Activity {
     private TextView quickBtn;
     /** 展开后的设置清单（像素缩放 / 布局 / 布局调整 / 布局模式 / 画幅 / 收起） */
     private LinearLayout quickPanel;
+    /** ⚙ 面板的限高滚动壳：横屏下四组卡片超过屏幕高度，不能让下面的组被裁掉 */
+    private android.widget.ScrollView quickPanelScroll;
     private boolean quickOpen;
     /** 清单里的「布局：xxx」行，展开时回填当前布局名 */
     private TextView quickLayoutRow;
+    /** 当前分组容器：addQuickRow 把按钮挂到这里（0.1.119 分组卡片） */
+    private LinearLayout quickCurrentGroup;
+    private static final int Q_ACCENT = Color.parseColor("#F0B429");
+    private static final int Q_TEXT = Color.parseColor("#E6EDF3");
+    private static final int Q_MUTED = Color.parseColor("#8B949E");
+    private static final int Q_BORDER = Color.parseColor("#30363D");
+    private static final int Q_CARD = Color.parseColor("#F2161B22");
     /** 画幅开关：true = 把内核压成竖条的帧反向拉伸还原成 5:3（默认） */
     private boolean unsqueeze = true;
     private TextView aspectBtn;
@@ -145,12 +154,22 @@ public class EmulatorActivity extends Activity {
     /** 0.1.96：内核致命错误提示只显示一次，别每帧刷 TextView。 */
     private boolean fatalShown;
     private boolean pixelPerfect = true;
+    /** 0.1.131：整数倍缩放档。开着时按 floor(可用倍数) 画并居中，像素在屏幕上等大，不再有 4/5 像素交替的宽度差 */
+    private boolean integerScale = false;
     /** 0.1.90 前端滤镜档位：0=关（原路径）1=保边 2=锐利(Catmull-Rom) 3=像素画 4=锐利+ */
     private int currentFilter = 0;
     /** 0.1.93 色彩档：0 关 / 1 标准 / 2 NDS LCD / 3 3DS 浓艳 */
     private int currentTint = 0;
     private TextView filterBtn;
     private TextView tintBtn;
+    /** 0.1.113：实时帧率角标（PerfProbe 快照，0.5s 刷新）；默认开，可在 ⚙ 面板里关 */
+    private TextView fpsOverlay;
+    private boolean fpsOverlayOn = true;
+    /** 上次写进角标的文字（相同就不 setText，省掉每帧的 UI 重排） */
+    private String fpsTextLast = "";
+    /** 0.1.114：加速倍率（1/2/3），按内核各存一份偏好 */
+    private int turboSpeed = 1;
+    private TextView turboBtn;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -186,6 +205,9 @@ public class EmulatorActivity extends Activity {
                     }
                     hint.setText(hintBase + (geomText.isEmpty() ? "" : " · " + geomText)
                             + " · 帧 " + f);
+                    // 0.1.113：角标每 15 帧（约 0.25s）探一次，内部还有 0.5s 节流，
+                    // 文字只在数值真的变了才 setText，避免 60fps 下白刷 UI。
+                    if (f % 15 == 0) updateFpsOverlay();
                 }
             } else if (c instanceof Emulator3DS && !fatalShown) {
                 // 0.1.96：内核异常后已停帧，给个明确提示，别让用户以为画面只是卡了。
@@ -215,11 +237,20 @@ public class EmulatorActivity extends Activity {
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         core = EmulatorCoreHolder.core();
+        // 0.1.115：每次进入模拟器都视为一次新载入，上一轮的冻结地址已经失效，
+        // 两边都要清（内核侧每帧还在按旧地址回写，不清会改到别的数据上）。
+        MemTools.clearFrozen();
+        MemTools.sync(core);
         AdjustBus.load(this);
         keyPad = new KeyPadLayout(this, this::toast);
         inputMapping = InputMapping.load(this);
         keysMode = getSharedPreferences("dp_pref", MODE_PRIVATE)
                 .getString("keysMode", "auto");
+        // 0.1.114：加速倍率按内核各记一份（NDS 满速跑 3x 没压力，3DS 2x 更合适）
+        turboSpeed = Math.max(1, Math.min(3,
+                getSharedPreferences("dp_pref", MODE_PRIVATE)
+                        .getInt(core instanceof Emulator3DS ? "turbo3ds" : "turboNds", 1)));
+        applyTurbo();
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -241,6 +272,22 @@ public class EmulatorActivity extends Activity {
         screenLayer.addView(bottomView, new FrameLayout.LayoutParams(0, 0));
         attachTouch(topView, AdjustBus.TOP);
         attachTouch(bottomView, AdjustBus.BOTTOM);
+
+        // 0.1.113：实时帧率角标。贴在「上屏左上角」内侧，跟着布局走（见 positionFpsOverlay）。
+        // 数据来自 PerfProbe 的 0.5s 快照，和 logcat 里的 DPPERF 同一来源，不用额外计时器。
+        fpsOverlayOn = getSharedPreferences("dp_pref", MODE_PRIVATE)
+                .getBoolean("fpsOverlay", true);
+        fpsOverlay = new TextView(this);
+        fpsOverlay.setTextSize(10f);
+        fpsOverlay.setTextColor(0xFFCFE8D8);
+        fpsOverlay.setPadding(dp(6), dp(2), dp(6), dp(2));
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setCornerRadius(dp(6));
+        badgeBg.setColor(0x99000000);
+        fpsOverlay.setBackground(badgeBg);
+        fpsOverlay.setVisibility(View.GONE);
+        screenLayer.addView(fpsOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
 
         // 0.1.72：一套按键层 + 横屏槽位表，不再有两套 layer / -90° 整簇旋转。
         keyLayer = buildLandscapeKeys();
@@ -264,16 +311,27 @@ public class EmulatorActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         adjustPanel.setVisibility(View.GONE);
 
-        // 缩放方式：像素（整数倍 + 最近邻，清晰）/ 铺满（双线性，面积大）
+        // 缩放方式：铺满（双线性）/ 像素精确（最近邻铺满）/ 整数倍（最近邻 + 等像素）
         SharedPreferences pref = getSharedPreferences("dp_pref", MODE_PRIVATE);
         pixelPerfect = pref.getBoolean("pixelPerfect", true);
+        integerScale = pref.getBoolean("integerScale", false);
         topView.setPixelPerfect(pixelPerfect);
         bottomView.setPixelPerfect(pixelPerfect);
+        topView.setIntegerScale(integerScale);
+        bottomView.setIntegerScale(integerScale);
 
         // 0.1.90：前端滤镜。NDS 默认「保边」（256×192 放大 3.9 倍，纯双线性整片糊、
         // 纯最近邻像素宽窄不匀）；3DS 默认「锐利」（Catmull-Rom，800→1080 收边）。
+        // 0.1.131：NDS 默认改成「关」。原因是「保边」的自适应混合区间太宽（0.10~0.38），
+        // 低对比度区域（天空/地面/柔和渐变）全走双线性 → 整片发虚；而滤镜一开，
+        // 缩放档里的「像素精确」（最近邻）就完全不生效了，等于用户的选择被覆盖。
         currentFilter = pref.getInt(is3ds ? "filter3ds" : "filternds",
-                is3ds ? ScreenView.FILTER_SHARP : ScreenView.FILTER_EDGE);
+                is3ds ? ScreenView.FILTER_SHARP : ScreenView.FILTER_OFF);
+        // 老用户的 prefs 里存着旧默认 FILTER_EDGE，不清一次就看不到变化
+        if (!is3ds && !pref.getBoolean("filterV131", false)) {
+            currentFilter = ScreenView.FILTER_OFF;
+            pref.edit().putBoolean("filterV131", true).apply();
+        }
         currentFilter = normalize(currentFilter, filterCycle(is3ds));
         topView.setFilterMode(currentFilter);
         bottomView.setFilterMode(currentFilter);
@@ -293,13 +351,21 @@ public class EmulatorActivity extends Activity {
         modeBg.setColor(Color.parseColor("#FF171C22"));
         modeBg.setStroke(dp(1), Color.parseColor("#FF3A4A56"));
         modeBtn.setBackground(modeBg);
-        modeBtn.setText(pixelPerfect ? "像素缩放" : "铺满缩放");
+        setQuickText(modeBtn, "◫", "缩放", scaleLabel());
         modeBtn.setOnClickListener(v -> {
-            pixelPerfect = !pixelPerfect;
-            topView.setPixelPerfect(pixelPerfect);
-            bottomView.setPixelPerfect(pixelPerfect);
-            modeBtn.setText(pixelPerfect ? "像素缩放" : "铺满缩放");
-            pref.edit().putBoolean("pixelPerfect", pixelPerfect).apply();
+            // 三档循环：铺满（双线性）→ 像素精确（最近邻）→ 整数倍（最近邻 + 等像素）
+            if (!pixelPerfect) {
+                pixelPerfect = true;
+                integerScale = false;
+            } else if (!integerScale) {
+                integerScale = true;
+            } else {
+                pixelPerfect = false;
+                integerScale = false;
+            }
+            applyScaleMode();
+            pref.edit().putBoolean("pixelPerfect", pixelPerfect)
+                    .putBoolean("integerScale", integerScale).apply();
         });
         FrameLayout.LayoutParams modeLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
@@ -624,6 +690,67 @@ public class EmulatorActivity extends Activity {
         }
         lastGeomSig = geomSignature();
         positionQuickMenu();
+        positionFpsOverlay();
+    }
+
+    /**
+     * 0.1.113：角标贴在上屏**右下角**内侧。
+     * 左上角会被「上屏 / L / R」这一排虚拟键徽标压住（真机截图确认过），右下角是画面里
+     * 唯一稳定空着的角落；上屏被隐藏（单屏布局）时退回整个画面的左上角。
+     */
+    private void positionFpsOverlay() {
+        if (fpsOverlay == null || topView == null || screenLayer == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) fpsOverlay.getLayoutParams();
+        int left;
+        int top;
+        if (topView.getVisibility() == View.VISIBLE && topView.getWidth() > 0) {
+            // 角标宽度随文字变（帧率 99.9 / 60.0），要先量再摆，否则会越贴越靠外
+            fpsOverlay.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+            int bw = Math.max(fpsOverlay.getMeasuredWidth(), dp(60));
+            int bh = Math.max(fpsOverlay.getMeasuredHeight(), dp(16));
+            left = Math.max(0, topView.getLeft() + topView.getWidth() - bw - dp(6));
+            top = Math.max(0, topView.getTop() + topView.getHeight() - bh - dp(6));
+        } else {
+            left = dp(8);
+            top = dp(8);
+        }
+        if (lp.leftMargin == left && lp.topMargin == top) return;
+        lp.leftMargin = left;
+        lp.topMargin = top;
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        fpsOverlay.setLayoutParams(lp);
+    }
+
+    /**
+     * 0.1.114：把当前加速倍率下发给内核。
+     * 内核不支持（老 so / 未来的 MiniGame）时 setSpeed 是空实现，不用特判。
+     */
+    private void applyTurbo() {
+        if (core != null) {
+            core.setSpeed(turboSpeed);
+        }
+        if (turboBtn != null) {
+            setQuickText(turboBtn, "»", "加速", turboSpeed <= 1 ? "关" : turboSpeed + "x");
+        }
+    }
+
+    /** 刷新角标文字与可见性（开关关掉、或还没采到样本时直接隐藏） */
+    private void updateFpsOverlay() {
+        if (fpsOverlay == null) return;
+        if (!fpsOverlayOn) {
+            if (fpsOverlay.getVisibility() != View.GONE) fpsOverlay.setVisibility(View.GONE);
+            return;
+        }
+        PerfProbe.refreshSnapshot();
+        String t = PerfProbe.overlayText();
+        if (t.isEmpty()) return;
+        if (!t.contentEquals(fpsTextLast)) {
+            fpsTextLast = t;
+            fpsOverlay.setText(t);
+            // 文字变宽/变窄要重摆，否则贴着右下角会飘出去
+            positionFpsOverlay();
+        }
+        if (fpsOverlay.getVisibility() != View.VISIBLE) fpsOverlay.setVisibility(View.VISIBLE);
     }
 
     private static float aspectValue(int a) {
@@ -759,6 +886,8 @@ public class EmulatorActivity extends Activity {
     private static class ScreenView extends View {
         private Bitmap bmp;
         private boolean pixelPerfect = true;
+        /** 0.1.131：整数倍缩放。开启后按 floor(可用倍数) 绘制并居中，像素在屏幕上严格等大 */
+        private boolean integerScale = false;
         /** 手动方向的额外旋转（0/90/180/270），叠加在内核已经算好的朝向上 */
         int extraRot;
         /** 手动左右镜像（在显示平面里翻，触控也一起跟着翻） */
@@ -912,7 +1041,7 @@ public class EmulatorActivity extends Activity {
                         + "  float hi = max(max(l00, l10), max(l01, l11));\n"
                         + "  float lo = min(min(l00, l10), min(l01, l11));\n"
                         + "  half4 nn = f.x < 0.5 ? (f.y < 0.5 ? c00 : c01) : (f.y < 0.5 ? c10 : c11);\n"
-                        + "  half4 o = mix(bil, nn, half(smoothstep(0.10, 0.38, hi - lo)));\n"
+                        + "  half4 o = mix(bil, nn, half(smoothstep(0.04, 0.15, hi - lo)));\n"
                         + "  return half4(dpTone(o.rgb), o.a);\n"
                         + "}\n");
 
@@ -1042,6 +1171,14 @@ public class EmulatorActivity extends Activity {
             invalidate();
         }
 
+        /** 0.1.131：整数倍缩放开关（影响矩阵，必须置脏重算） */
+        void setIntegerScale(boolean v) {
+            if (integerScale == v) return;
+            integerScale = v;
+            matrixDirty = true;
+            invalidate();
+        }
+
         /** 0.1.84：画幅还原开关。关掉就按位图原样（竖条）摆，开着按硬件横画幅摆并反向拉伸。 */
         void setUnsqueeze(boolean v) {
             if (unsqueeze == v) return;
@@ -1108,6 +1245,9 @@ public class EmulatorActivity extends Activity {
                 // 0.1.84：竖条帧的框是按「倒数画幅」算的，这里必须按框铺满——
                 // 宽高各自吃满正好等于把内核压扁的那一下反向抵消，画面才不变形。
                 float s = Math.min(sx, sy);
+                // 0.1.131：整数倍档——向下取整到整数倍，像素严格等大（4.4 倍会变成 4 倍，
+                // 多出来的边距由 postTranslate 到中心自然留黑）。小于 1 倍时保持原样，别缩成 0。
+                if (integerScale && s >= 1f) s = (float) Math.floor(s);
                 sx = s;
                 sy = s;
             }
@@ -1716,18 +1856,22 @@ public class EmulatorActivity extends Activity {
         quickPanel = new LinearLayout(this);
         quickPanel.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable panelBg = new GradientDrawable();
-        panelBg.setCornerRadius(dp(10));
-        panelBg.setColor(Color.parseColor("#E6101318"));
-        panelBg.setStroke(dp(1), Color.parseColor("#553A4A56"));
+        panelBg.setCornerRadius(dp(12));
+        panelBg.setColor(Color.parseColor("#F40E1116"));
+        panelBg.setStroke(dp(1), Q_BORDER);
         quickPanel.setBackground(panelBg);
-        quickPanel.setPadding(dp(8), dp(8), dp(8), dp(8));
+        // 底部留一大截余量：横屏面板本来就不高，最后一个「收起」贴着边缘时
+        // 很容易被底部的系统手势区/面板圆角切掉一截。留 32dp 后能滑出安全距离。
+        quickPanel.setPadding(dp(8), dp(8), dp(8), dp(32));
         quickPanel.setOnClickListener(v -> { /* 吞掉，点在清单上不关闭 */ });
 
-        // 像素缩放 / 走布局下一档 / 进三级布局面板 / 布局模式 / 画幅还原
+        // ---- 显示 ----
+        quickGroup("显示");
+        setQuickText(modeBtn, "◫", "缩放", scaleLabel());
         addQuickRow(modeBtn);
 
         // 0.1.90：前端滤镜（每屏最后一次采样的算法）
-        filterBtn = quickText("滤镜：" + filterName(currentFilter));
+        filterBtn = quickItem("◈", "滤镜", filterName(currentFilter));
         filterBtn.setOnClickListener(v -> {
             int[] cyc = filterCycle();
             int next = cyc[0];
@@ -1738,12 +1882,12 @@ public class EmulatorActivity extends Activity {
                 }
             }
             setFilter(next);
-            filterBtn.setText("滤镜：" + filterName(next));
+            setQuickText(filterBtn, "◈", "滤镜", filterName(next));
         });
         addQuickRow(filterBtn);
 
         // 0.1.93：色彩档（NDS 淡色 / 3DS 浓艳），与滤镜正交，可以叠着开
-        tintBtn = quickText("色彩：" + tintName(currentTint));
+        tintBtn = quickItem("◐", "色彩", tintName(currentTint));
         tintBtn.setOnClickListener(v -> {
             int[] cyc = tintCycle();
             int next = cyc[0];
@@ -1754,60 +1898,184 @@ public class EmulatorActivity extends Activity {
                 }
             }
             setTint(next);
-            tintBtn.setText("色彩：" + tintName(next));
+            setQuickText(tintBtn, "◐", "色彩", tintName(next));
         });
         addQuickRow(tintBtn);
-        TextView layoutNext = quickText("布局：" + DisplayProfile.name(
+
+        // 0.1.113：实时帧率角标开关
+        TextView fpsBtn = quickItem("◷", "帧率角标", fpsOverlayOn ? "显示" : "关闭");
+        fpsBtn.setOnClickListener(v -> {
+            fpsOverlayOn = !fpsOverlayOn;
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                    .putBoolean("fpsOverlay", fpsOverlayOn).apply();
+            setQuickText(fpsBtn, "◷", "帧率角标", fpsOverlayOn ? "显示" : "关闭");
+            fpsTextLast = "";
+            updateFpsOverlay();
+        });
+        addQuickRow(fpsBtn);
+
+        // ---- 性能 ----
+        quickGroup("性能");
+        // 0.1.114：加速档（关 → 2x → 3x → 关）。跳剧情用，不改画质设置。
+        turboBtn = quickItem("»", "加速", turboSpeed <= 1 ? "关" : turboSpeed + "x");
+        turboBtn.setOnClickListener(v -> {
+            turboSpeed = turboSpeed >= 3 ? 1 : turboSpeed + 1;
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                    .putInt(core instanceof Emulator3DS ? "turbo3ds" : "turboNds", turboSpeed)
+                    .apply();
+            applyTurbo();
+        });
+        addQuickRow(turboBtn);
+
+        // ---- 工具 ----
+        quickGroup("工具");
+        // 重启游戏：NDS 有些游戏（FF3）载入后停在开机画面等按键，重开一次是最省事的兜底；
+        // 改过画质/滤镜/内核选项后也需要重载才生效，走这里比退回主页点「重载 ROM」快。
+        TextView restartBtn = quickItem("↻", "重启游戏", "重新载入 ROM");
+        restartBtn.setOnClickListener(v -> restartGame());
+        addQuickRow(restartBtn);
+        // 0.1.114：工具三件套（金手指 / 内存 / 即时存档）。都开在对话框里，不占画面。
+        TextView cheatBtn = quickItem("✧", "金手指", "");
+        cheatBtn.setOnClickListener(v -> {
+            toggleQuickMenu();
+            ToolPanels.showCheats(this, core);
+        });
+        addQuickRow(cheatBtn);
+
+        TextView memBtn = quickItem("▦", "内存修改", "");
+        memBtn.setOnClickListener(v -> {
+            toggleQuickMenu();
+            ToolPanels.showMemory(this, core);
+        });
+        addQuickRow(memBtn);
+
+        TextView stateBtn = quickItem("▣", "即时存档", "");
+        stateBtn.setOnClickListener(v -> {
+            toggleQuickMenu();
+            ToolPanels.showStates(this, core);
+        });
+        addQuickRow(stateBtn);
+        // ---- 布局 ----
+        quickGroup("布局");
+        TextView layoutNext = quickItem("▤", "布局", DisplayProfile.name(
                 layoutSpec == null ? DisplayProfile.MODE_POCKET : layoutSpec.mode));
         layoutNext.setOnClickListener(v -> {
             cycleLayout();
-            layoutNext.setText("布局：" + DisplayProfile.name(
+            setQuickText(layoutNext, "▤", "布局", DisplayProfile.name(
                     layoutSpec == null ? DisplayProfile.MODE_POCKET : layoutSpec.mode));
         });
         quickLayoutRow = layoutNext;
         addQuickRow(layoutNext);
+        setQuickText(layoutBtn, "⊞", "布局调整", "");
         addQuickRow(layoutBtn);
+        setQuickText(layoutModeBtn, "✥", "布局模式", "");
         addQuickRow(layoutModeBtn);
-        aspectBtn = quickText(unsqueeze ? "画幅：还原 5:3" : "画幅：原样");
+        aspectBtn = quickItem("⤢", "画幅", unsqueeze ? "还原 5:3" : "原样");
         aspectBtn.setOnClickListener(v -> {
             unsqueeze = !unsqueeze;
             getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
                     .putBoolean("unsqueeze", unsqueeze).apply();
             topView.setUnsqueeze(unsqueeze);
             bottomView.setUnsqueeze(unsqueeze);
-            aspectBtn.setText(unsqueeze ? "画幅：还原 5:3" : "画幅：原样");
+            setQuickText(aspectBtn, "⤢", "画幅", unsqueeze ? "还原 5:3" : "原样");
             // 画幅一变就要重排：旧矩形是按另一种画幅算的
             seedLayout(appliedLayoutMode < 0 ? DisplayProfile.MODE_POCKET : appliedLayoutMode);
             layoutScreens();
         });
         addQuickRow(aspectBtn);
-        TextView collapse = quickText("收起");
+        TextView collapse = quickItem("×", "收起", "");
         collapse.setOnClickListener(v -> toggleQuickMenu());
         addQuickRow(collapse);
 
+        // 四组卡片总高超过横屏可见区域，套一个限高 ScrollView，别让「工具/布局」被裁掉。
+        quickPanelScroll = new android.widget.ScrollView(this);
+        quickPanelScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        // 面板自身有圆角，滚动时内容不要被裁在圆角里；底部余量靠 quickPanel 的 padding 撑开。
+        quickPanelScroll.setClipToPadding(false);
+        quickPanelScroll.setPadding(0, 0, 0, 0);
+        quickPanelScroll.addView(quickPanel, new android.widget.ScrollView.LayoutParams(
+                android.widget.ScrollView.LayoutParams.WRAP_CONTENT,
+                android.widget.ScrollView.LayoutParams.WRAP_CONTENT));
+        // 高度用「顶边到根底部减安全距离」自适应，不用固定值：
+        // 面板的顶边由 positionQuickMenu() 按画面顶部动态给（竖屏/双屏不一样），
+        // 固定高度在 1080p 横屏上会算出比屏幕还高，于是最后一项「收起」永远滑不出来。
+        // MATCH_PARENT + top/bottomMargin 让 FrameLayout 自己扣掉边距，高度永远落在屏内。
         FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT);
         panelLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         panelLp.topMargin = dp(46);
-        root.addView(quickPanel, panelLp);
-        quickPanel.setVisibility(View.GONE);
+        panelLp.bottomMargin = dp(20);
+        root.addView(quickPanelScroll, panelLp);
+        quickPanelScroll.setVisibility(View.GONE);
 
         topView.setUnsqueeze(unsqueeze);
         bottomView.setUnsqueeze(unsqueeze);
     }
 
     /** 清单里一行：统一宽度，避免每行长短不一把面板撑成锯齿 */
+    /** 新建一个分组：组标题用强调色，下面的按钮挂进这个容器 */
+    private LinearLayout quickGroup(String title) {
+        LinearLayout group = new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextColor(Q_ACCENT);
+        t.setTextSize(11f);
+        t.setPadding(dp(4), dp(8), dp(4), dp(2));
+        group.addView(t);
+        quickPanel.addView(group, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        quickCurrentGroup = group;
+        return group;
+    }
+
+    /** 带图标与当前值的按钮：第一行「图标 + 名称」，第二行是状态值 */
+    private TextView quickItem(String glyph, String label, String value) {
+        TextView v = new TextView(this);
+        v.setOnClickListener(null);
+        setQuickText(v, glyph, label, value);
+        return v;
+    }
+
+    /** 统一刷新按钮文字（状态变化时只改这一处，图标和两行样式不丢） */
+    private void setQuickText(TextView v, String glyph, String label, String value) {
+        if (v == null) return;
+        String first = glyph + "   " + label;
+        boolean hasValue = value != null && !value.isEmpty();
+        String text = hasValue ? first + "\n" + value : first;
+        android.text.SpannableString s = new android.text.SpannableString(text);
+        int flags = android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE;
+        s.setSpan(new android.text.style.AbsoluteSizeSpan(13, true), 0, first.length(), flags);
+        s.setSpan(new android.text.style.ForegroundColorSpan(Q_ACCENT), 0, glyph.length(), flags);
+        s.setSpan(new android.text.style.ForegroundColorSpan(Q_TEXT),
+                glyph.length(), first.length(), flags);
+        if (hasValue) {
+            s.setSpan(new android.text.style.AbsoluteSizeSpan(10, true),
+                    first.length() + 1, text.length(), flags);
+            s.setSpan(new android.text.style.ForegroundColorSpan(Q_MUTED),
+                    first.length() + 1, text.length(), flags);
+        }
+        v.setText(s);
+    }
+
+    /** 清单里一行：统一宽度和卡片样式，避免长短不一撑成锯齿 */
     private void addQuickRow(TextView v) {
-        if (v == null || quickPanel == null) return;
+        if (v == null || quickCurrentGroup == null) return;
         v.setTextSize(12f);
         v.setPadding(dp(10), dp(6), dp(10), dp(6));
-        v.setSingleLine(true);
-        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        v.setSingleLine(false);
+        v.setTextColor(Q_TEXT);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(8));
+        bg.setColor(Q_CARD);
+        bg.setStroke(dp(1), Q_BORDER);
+        v.setBackground(bg);
         if (v.getParent() != null) ((android.view.ViewGroup) v.getParent()).removeView(v);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(150),
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(160),
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(4);
-        quickPanel.addView(v, lp);
+        lp.topMargin = dp(3);
+        quickCurrentGroup.addView(v, lp);
     }
 
     private TextView quickText(String t) {
@@ -1824,18 +2092,61 @@ public class EmulatorActivity extends Activity {
         return v;
     }
 
+    /**
+     * 重启游戏（重新载入当前 ROM）。
+     *
+     * 不在这里自己 release + load：推流线程正在 stepFrame，手动拆内核很容易让
+     * 它拿到已经释放的 native 指针。回到 MainActivity 走它那套
+     * 「先断消费者、再放原生对象」的完整流程（releaseEmulator），再由它重新打开游戏画面。
+     */
+    private void restartGame() {
+        Intent i = new Intent(this, MainActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        i.putExtra("dp_restart_rom", true);
+        try {
+            startActivity(i);
+            finish();
+        } catch (Throwable e) {
+            CrashLog.note("restart-rom", e);
+            Toast.makeText(this, "重启失败：" + e, Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void toggleQuickMenu() {
         if (quickPanel == null || quickBtn == null) return;
         quickOpen = !quickOpen;
-        quickPanel.setVisibility(quickOpen ? View.VISIBLE : View.GONE);
+        if (quickPanelScroll != null) {
+            quickPanelScroll.setVisibility(quickOpen ? View.VISIBLE : View.GONE);
+        } else if (quickPanel != null) {
+            quickPanel.setVisibility(quickOpen ? View.VISIBLE : View.GONE);
+        }
         quickBtn.setAlpha(quickOpen ? 1f : 0.35f);
         if (quickOpen) {
             if (quickLayoutRow != null && layoutSpec != null) {
-                quickLayoutRow.setText("布局：" + DisplayProfile.name(layoutSpec.mode));
+                setQuickText(quickLayoutRow, "▤", "布局", DisplayProfile.name(layoutSpec.mode));
             }
             quickPanel.bringToFront();
             quickBtn.bringToFront();
         }
+    }
+
+    /** 缩放档的显示名：铺满 / 像素精确 / 整数倍 */
+    private String scaleLabel() {
+        if (!pixelPerfect) return "铺满";
+        return integerScale ? "整数倍" : "像素精确";
+    }
+
+    /** 把当前缩放档推给两屏，并刷新按钮上的第二行 */
+    private void applyScaleMode() {
+        if (topView != null) {
+            topView.setPixelPerfect(pixelPerfect);
+            topView.setIntegerScale(integerScale);
+        }
+        if (bottomView != null) {
+            bottomView.setPixelPerfect(pixelPerfect);
+            bottomView.setIntegerScale(integerScale);
+        }
+        setQuickText(modeBtn, "◫", "缩放", scaleLabel());
     }
 
     /** 「⚙」跟着上屏矩形的顶部居中走：竖条画面时它在画面正上方，双屏时贴在上屏顶上 */
@@ -1850,12 +2161,29 @@ public class EmulatorActivity extends Activity {
             lp.topMargin = top;
             quickBtn.setLayoutParams(lp);
         }
-        if (quickPanel != null) {
-            FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) quickPanel.getLayoutParams();
+        // 面板现在包在 ScrollView 里：位置要改滚动容器自己的 topMargin。
+        // 以前改的是 quickPanel 的 margin —— ScrollView 会把子视图的 margin 当成内容偏移，
+        // 结果是内容被整体往下推了 200 多像素却没有把可视高度算进去，最后一项永远露不出来。
+        if (quickPanelScroll != null) {
+            FrameLayout.LayoutParams slp =
+                    (FrameLayout.LayoutParams) quickPanelScroll.getLayoutParams();
             int pt = top + dp(40);
-            if (plp.topMargin != pt) {
-                plp.topMargin = pt;
-                quickPanel.setLayoutParams(plp);
+            if (slp.topMargin != pt) {
+                slp.topMargin = pt;
+                quickPanelScroll.setLayoutParams(slp);
+            }
+            // 内容不许再带 margin：滚动区顶边已经负责定位，两处都加会白白吃掉可视高度
+            if (quickPanel != null) {
+                android.view.ViewGroup.LayoutParams clp = quickPanel.getLayoutParams();
+                if (clp instanceof android.view.ViewGroup.MarginLayoutParams) {
+                    android.view.ViewGroup.MarginLayoutParams mlp =
+                            (android.view.ViewGroup.MarginLayoutParams) clp;
+                    if (mlp.topMargin != 0 || mlp.bottomMargin != 0) {
+                        mlp.topMargin = 0;
+                        mlp.bottomMargin = 0;
+                        quickPanel.setLayoutParams(mlp);
+                    }
+                }
             }
         }
     }

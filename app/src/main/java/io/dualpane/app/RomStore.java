@@ -22,6 +22,8 @@ final class RomStore {
     private static final String KEY_ROM = "rom_uri";
     private static final String KEY_TREE = "tree_uri";
     private static final String KEY_NAME = "rom_name";
+    /** 从 files/roms 载入时记的绝对路径（和 SAF 的 rom_uri 二选一） */
+    private static final String KEY_FILE = "rom_file";
 
     private RomStore() {}
 
@@ -30,7 +32,23 @@ final class RomStore {
     }
 
     static void saveRom(Context context, Uri uri, String name) {
-        prefs(context).edit().putString(KEY_ROM, uri.toString()).putString(KEY_NAME, name).apply();
+        prefs(context).edit().putString(KEY_ROM, uri.toString())
+                .putString(KEY_NAME, name).remove(KEY_FILE).apply();
+    }
+
+    /** 记一条「从本地 roms 目录载入」的 ROM：没有 SAF uri，只存绝对路径。 */
+    static void saveLocalRom(Context context, java.io.File file) {
+        if (file == null) return;
+        prefs(context).edit().putString(KEY_FILE, file.getAbsolutePath())
+                .putString(KEY_NAME, file.getName()).remove(KEY_ROM).apply();
+    }
+
+    /** 上次载入的是本地文件时返回它（文件被删掉就返回 null）。 */
+    static java.io.File romFile(Context context) {
+        String path = prefs(context).getString(KEY_FILE, null);
+        if (path == null) return null;
+        java.io.File f = new java.io.File(path);
+        return f.exists() ? f : null;
     }
 
     static Uri rom(Context context) {
@@ -60,40 +78,98 @@ final class RomStore {
     }
 
     static final class Entry {
-        final Uri uri;
+        final Uri uri;             // SAF 文档 uri；来自本地 roms 目录时为 null
+        final java.io.File file;   // 本地 roms 目录里的文件；来自 SAF 时为 null
         final String name;
         final long size;
-        Entry(Uri uri, String name, long size) { this.uri = uri; this.name = name; this.size = size; }
+        Entry(Uri uri, String name, long size) { this(uri, null, name, size); }
+        Entry(Uri uri, java.io.File file, String name, long size) {
+            this.uri = uri;
+            this.file = file;
+            this.name = name;
+            this.size = size;
+        }
     }
 
     /** 列出用户选定目录下可直接运行的 ROM（不进子目录，先做一层）。 */
     static List<Entry> listRoms(Context context, Uri treeUri) {
         List<Entry> out = new ArrayList<>();
-        if (treeUri == null) return out;
-        String docId;
-        try {
-            docId = DocumentsContract.getTreeDocumentId(treeUri);
-        } catch (Exception e) {
-            return out;
+        if (treeUri != null) {
+            String docId = null;
+            try {
+                docId = DocumentsContract.getTreeDocumentId(treeUri);
+            } catch (Exception ignored) {
+            }
+            if (docId != null) {
+                out = queryChildren(context, treeUri,
+                        DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId));
+                if (out.isEmpty()) {
+                    // 有些定制 provider（ColorOS 的 externalstorage）对 children URI 返回空结果集，
+                    // 但直接查 tree URI 本身能列出子项。
+                    List<Entry> alt = queryChildren(context, treeUri, treeUri);
+                    if (!alt.isEmpty()) out = alt;
+                }
+                if (out.isEmpty()) {
+                    // 最后再试不带 tree 前缀的老式 children URI。
+                    List<Entry> alt = queryChildren(context, treeUri,
+                            DocumentsContract.buildChildDocumentsUri(treeUri.getAuthority(), docId));
+                    if (!alt.isEmpty()) out = alt;
+                }
+            }
         }
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
+        // 再并上应用自己的 roms 目录（files/roms）：这条走 File API，完全不依赖 SAF。
+        // Android 16 上有时候 SAF 的 children 查询会返回空结果集（文件明明在，OPPO 的
+        // 文件管理器也看得到），留一条确定能列出来的通路，ROM 放这儿就一定能在库里看到。
+        java.io.File local = context.getExternalFilesDir("roms");
+        if (local != null && local.isDirectory()) {
+            java.io.File[] fs = local.listFiles();
+            if (fs != null) {
+                java.util.Arrays.sort(fs, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+                for (java.io.File f : fs) {
+                    if (f == null || !f.isFile()) continue;
+                    String n = f.getName();
+                    String lower = n.toLowerCase();
+                    if (!lower.endsWith(".nds") && !lower.endsWith(".dsi")
+                            && !is3dsName(lower)) continue;
+                    boolean dup = false;
+                    for (Entry e : out) {
+                        if (e.name != null && e.name.equals(n)) { dup = true; break; }
+                    }
+                    if (!dup) out.add(new Entry(null, f, n, f.length()));
+                }
+            }
+        }
+        return out;
+    }
+
+    private static List<Entry> queryChildren(Context context, Uri treeUri, Uri children) {
+        List<Entry> out = new ArrayList<>();
         ContentResolver cr = context.getContentResolver();
-        try (Cursor c = cr.query(children, new String[]{
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_SIZE}, null, null, null)) {
-            if (c == null) return out;
+        try (Cursor c = cr.query(children, null, null, null, null)) {
+            if (c == null) {
+                android.util.Log.w("DPRom", "listRoms cursor=null uri=" + children);
+                return out;
+            }
+            int iId = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+            int iName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+            int iSize = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
+            int rows = 0;
             while (c.moveToNext()) {
-                String id = c.getString(0);
-                String name = c.getString(1);
-                long size = c.isNull(2) ? 0 : c.getLong(2);
-                if (name == null) continue;
+                rows++;
+                String id = iId < 0 ? null : c.getString(iId);
+                String name = iName < 0 ? null : c.getString(iName);
+                long size = iSize < 0 || c.isNull(iSize) ? 0 : c.getLong(iSize);
+                if (name == null || id == null) continue;
                 String lower = name.toLowerCase();
                 if (!lower.endsWith(".nds") && !lower.endsWith(".dsi")
                         && !is3dsName(lower)) continue;
                 out.add(new Entry(DocumentsContract.buildDocumentUriUsingTree(treeUri, id), name, size));
             }
-        } catch (Exception ignored) {
+            android.util.Log.d("DPRom", "listRoms rows=" + rows + " matched=" + out.size()
+                    + " uri=" + children);
+        } catch (Exception e) {
+            // 以前这里静默返回空表，界面上就是「0 个可运行 ROM」——看不出是权限没了还是目录没文件。
+            android.util.Log.w("DPRom", "listRoms 查询失败 " + children, e);
         }
         return out;
     }

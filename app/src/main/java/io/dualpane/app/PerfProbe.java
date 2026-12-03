@@ -114,6 +114,45 @@ final class PerfProbe {
         return String.format(java.util.Locale.US, "%.1f", us / 1000.0);
     }
 
+    // ---- 0.1.113：画面角标用的轻量快照 ----
+    // 角标每 0.5s 取一次数，不能每帧都去排序算中位数；这里缓存「最近一次快照」，
+    // 内容与 logcat 的 DPPERF 报告同源（同一个环形缓冲），只是取数频率更高。
+    private static volatile long snapAt;
+    /** fps × 10（整数存，省得 volatile double 跨线程看到撕裂值） */
+    private static volatile long snapFps10;
+    private static volatile long snapCoreP50Us;
+    private static volatile long snapCopyP50Us;
+
+    static void refreshSnapshot() {
+        long now = System.currentTimeMillis();
+        if (now - snapAt < 500) return;
+        synchronized (PerfProbe.class) {
+            if (now - snapAt < 500) return;
+            snapAt = now;
+            final long tick = avg(CH_TICK);
+            snapFps10 = tick > 0 ? 10_000_000L / tick : 0;
+            snapCoreP50Us = p50(CH_CORE);
+            snapCopyP50Us = p50(CH_COPY);
+        }
+    }
+
+    /** 角标文字；还没采到样本时返回空串（调用方据此先不显示） */
+    static String overlayText() {
+        final long fps10 = snapFps10;
+        if (fps10 <= 0) return "";
+        return String.format(java.util.Locale.US, "%.1f fps · 内核 %.1fms · 回拷 %.1fms",
+                             fps10 / 10.0, snapCoreP50Us / 1000.0, snapCopyP50Us / 1000.0);
+    }
+
+    private static long p50(int ch) {
+        final int n = fill[ch];
+        if (n == 0) return 0;
+        final long[] copy = new long[n];
+        System.arraycopy(buf[ch], 0, copy, 0, n);
+        java.util.Arrays.sort(copy);
+        return copy[n / 2];
+    }
+
     /** 重置统计（换档位/换游戏时调，避免旧样本混进新档位） */
     static void reset() {
         synchronized (PerfProbe.class) {

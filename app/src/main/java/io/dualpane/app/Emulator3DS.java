@@ -215,6 +215,183 @@ public final class Emulator3DS implements CoreSource {
         }
     }
 
+    /** 0.1.114：加速倍率（1=原速）。3DS 用「一次 tick 推进多帧模拟时间」实现。 */
+    private static volatile int turbo = 1;
+
+    // ---- 0.1.114 工具：金手指 / 内存 / 即时存档 ----
+
+    @Override
+    public String romKey() {
+        // 金手指按 title id 命名，和内核 LoadCheatFile 找的文件名必须是同一个
+        String pid = programId();
+        return pid == null || pid.isEmpty() || pid.equals("0000000000000000") ? "" : pid;
+    }
+
+    private static java.io.File saveDirFile() {
+        return saveDir == null || saveDir.isEmpty() ? null : new java.io.File(saveDir);
+    }
+
+    @Override
+    public java.util.List<CheatEntry> loadCheats() {
+        java.io.File dir = saveDirFile();
+        if (dir == null || romKey().isEmpty()) return new java.util.ArrayList<>();
+        return CheatStore.load(CheatStore.dirOf(dir), romKey());
+    }
+
+    @Override
+    public void applyCheats(java.util.List<CheatEntry> list) {
+        java.io.File dir = saveDirFile();
+        String key = romKey();
+        if (dir == null || key.isEmpty()) return;
+        java.io.File cheatDir = CheatStore.dirOf(dir);
+        CheatStore.save(cheatDir, key, list);
+
+        // 内核只认 <cheats>/<TITLEID>.txt，写完再让它重新加载（内部有 title_id 缓存，见 reloadCheats）
+        java.io.File txt = new java.io.File(cheatDir, key + ".txt");
+        String body = CheatStore.toGatewayText(list);
+        try {
+            if (body.isEmpty()) {
+                if (txt.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    txt.delete();
+                }
+            } else {
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(txt)) {
+                    out.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+            reloadCheats();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 让内核丢掉缓存的 cheat 列表并从磁盘重读（0.1.114 新加的 JNI）。 */
+    public void reloadCheats() {
+        if (!ready || !libReady) return;
+        try {
+            nativeReloadCheats();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public int readMem(int addr, int width) {
+        if (!ready) return 0;
+        return nativeReadMem(addr, width);
+    }
+
+    @Override
+    public boolean writeMem(int addr, int width, int value) {
+        return ready && nativeWriteMem(addr, width, value);
+    }
+
+    // ---- 0.1.115 内存扫描 ----
+    // 内核侧只能在跑帧线程碰 VM，所以这几个调用内部会挂待办并阻塞等结果
+    // （单次扫描几十毫秒到几百毫秒），调用方应放在后台线程。
+
+    @Override
+    public int scanFirstExact(int value, int width) {
+        return ready ? nativeScanFirstExact(value, width) : 0;
+    }
+
+    @Override
+    public int scanNextExact(int value) {
+        return ready ? nativeScanNextExact(value) : 0;
+    }
+
+    @Override
+    public int scanFirstUnknown(int width) {
+        return ready ? nativeScanFirstUnknown(width) : 0;
+    }
+
+    @Override
+    public int scanFilter(int op) {
+        return ready ? nativeScanFilter(op) : 0;
+    }
+
+    @Override
+    public int scanCount() {
+        return ready ? nativeScanCount() : 0;
+    }
+
+    @Override
+    public int[] scanResults(int offset, int limit) {
+        if (!ready) return new int[0];
+        int[] r = nativeScanResults(offset, limit);
+        return r == null ? new int[0] : r;
+    }
+
+    @Override
+    public void scanReset() {
+        if (ready) nativeScanReset();
+    }
+
+    @Override
+    public void setFrozen(int[] addrs, int[] values, int[] widths) {
+        if (ready) nativeSetFrozen(addrs, values, widths);
+    }
+
+    /**
+     * 即时存档：内核序列化必须在跑帧线程做（整机内存 + GPU 状态，跨线程会踩坏）。
+     * 这里只挂一个"下一帧开头执行"的待办，然后等结果；调用方应放在后台线程，
+     * 别在 UI 线程上等（单次要 0.3~1s）。
+     */
+    @Override
+    public boolean saveState(String path) {
+        if (!ready) return false;
+        if (!nativeRequestState(path, true)) return false;
+        return waitStateDone();
+    }
+
+    @Override
+    public boolean loadState(String path) {
+        if (!ready) return false;
+        if (!nativeRequestState(path, false)) return false;
+        return waitStateDone();
+    }
+
+    private boolean waitStateDone() {
+        for (int i = 0; i < 300; i++) {   // 最多约 9s（存档 1s、读档 0.5s 量级）
+            int r = nativeStateResult();
+            if (r >= 0) return r == 0;
+            try {
+                Thread.sleep(30);
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public java.io.File statesDir() {
+        java.io.File dir = saveDirFile();
+        if (dir == null) return null;
+        java.io.File states = new java.io.File(dir, "states");
+        if (!states.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            states.mkdirs();
+        }
+        return states;
+    }
+
+    @Override
+    public void setSpeed(int speed) {
+        turbo = Math.max(1, Math.min(4, speed));
+        if (libReady) {
+            try {
+                nativeSetSpeed(turbo);
+            } catch (Throwable ignored) {
+                // 老 so 没有这个符号时保持原速，不影响载入
+            }
+        }
+    }
+
+    @Override
+    public int speed() {
+        return turbo;
+    }
+
     public boolean loadRom(String path) {
         fatal = false;
         debugPrepareSaveDirs();
@@ -230,6 +407,7 @@ public final class Emulator3DS implements CoreSource {
         nativeSetScreenRotate(rotate);
         nativeSetScreenFlip(flip ? 1 : 0);
         nativeSetLayoutLandscape(layoutLandscape ? 1 : 0);
+        nativeSetSpeed(turbo);
         int code = nativeInit(path, saveDir);        ready = code == 0;
         errorText = ready ? "" : nativeLastError();
         if (ready) {
@@ -420,6 +598,41 @@ public final class Emulator3DS implements CoreSource {
 
     /** 内部渲染倍率（1~4），必须在 nativeInit 之前调用，重载 ROM 才生效。 */
     private static native void nativeSetQuality(int scale);
+
+    /** 0.1.114：加速倍率（1=原速，2/3=一次 tick 推进多帧模拟时间）。 */
+    private static native void nativeSetSpeed(int speed);
+
+    /** 清掉内核里的 cheat 列表缓存并重读 <cheats>/<TID>.txt。 */
+    private static native void nativeReloadCheats();
+
+    /** 内存读写（虚拟地址，width = 1/2/4）。非法地址由内核侧先校验，不刷日志。 */
+    private static native int nativeReadMem(int addr, int width);
+
+    private static native boolean nativeWriteMem(int addr, int width, int value);
+
+    // ---- 0.1.115 内存扫描（CE 风格）；内核侧挂待办，调用会阻塞到扫描完成 ----
+    private static native int nativeScanFirstExact(int value, int width);
+
+    private static native int nativeScanNextExact(int value);
+
+    private static native int nativeScanFirstUnknown(int width);
+
+    /** op: 0=已改变 1=变大 2=变小 3=未变。 */
+    private static native int nativeScanFilter(int op);
+
+    private static native int nativeScanCount();
+
+    private static native int[] nativeScanResults(int offset, int limit);
+
+    private static native void nativeScanReset();
+
+    private static native void nativeSetFrozen(int[] addrs, int[] values, int[] widths);
+
+    /** 即时存档：挂待办（下一帧开头在跑帧线程上执行），返回是否受理。 */
+    private static native boolean nativeRequestState(String path, boolean save);
+
+    /** -1=还没做完 / 0=成功 / 1=失败。 */
+    private static native int nativeStateResult();
 
     /** 0.1.90 纹理采样（0 双三次 / 1 最近邻），必须在 nativeInit 之前调用。 */
     private static native void nativeSetUiSharp(int on);

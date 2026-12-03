@@ -106,8 +106,18 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     // 底部导航（0.1.77）
     private Button navHome, navLibrary, navSettings;
-    private static final int NAV_ON = Color.parseColor("#2F6B4E");
-    private static final int NAV_OFF = Color.parseColor("#16241C");
+    // 0.1.119 主机风统一色板：之前黄/绿/白描边四套强调色混用，这里收敛成一套。
+    private static final int UI_BG = Color.parseColor("#0E1116");
+    private static final int UI_CARD = Color.parseColor("#161B22");
+    private static final int UI_CARD_ALT = Color.parseColor("#1C2128");
+    private static final int UI_ACCENT = Color.parseColor("#F0B429");
+    private static final int UI_ACCENT_DARK = Color.parseColor("#C98F14");
+    private static final int UI_TEXT = Color.parseColor("#E6EDF3");
+    private static final int UI_MUTED = Color.parseColor("#8B949E");
+    private static final int UI_BORDER = Color.parseColor("#30363D");
+
+    private static final int NAV_ON = UI_CARD_ALT;
+    private static final int NAV_OFF = UI_BG;
 
     // ---- 0.1.81 掌机结构：一块屏幕 + 两侧按键区 ----
     /** 屏幕宿主（整屏），两块屏叠在里面按比例居中 */
@@ -145,7 +155,7 @@ public class MainActivity extends Activity {
         // 左边按钮列（可滚动），右边二维码单独一栏。
         // 两层页面：主页（双屏预览 + 4 个入口）与设置页（参数与高级操作），用一个 FrameLayout 切换。
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
+        root.setBackgroundColor(UI_BG);
 
         LinearLayout settingsPage = new LinearLayout(this);
         settingsPage.setOrientation(LinearLayout.HORIZONTAL);
@@ -170,7 +180,7 @@ public class MainActivity extends Activity {
 
         TextView settingsTitle = new TextView(this);
         settingsTitle.setText("设置");
-        settingsTitle.setTextColor(Color.WHITE);
+        settingsTitle.setTextColor(UI_TEXT);
         settingsTitle.setTextSize(22f);
         settingsTitle.setGravity(Gravity.CENTER);
         titleRow.addView(settingsTitle, new LinearLayout.LayoutParams(0,
@@ -186,7 +196,7 @@ public class MainActivity extends Activity {
         LinearLayout sec_game = beginSection(left, "游戏与存储", "game");
 
         romText = new TextView(this);
-        romText.setTextColor(Color.parseColor("#FFD24C"));
+        romText.setTextColor(UI_ACCENT);
         romText.setTextSize(13f);
         romText.setGravity(Gravity.CENTER);
         romText.setPadding(0, 12, 0, 0);
@@ -388,7 +398,7 @@ public class MainActivity extends Activity {
         sec_stream.addView(qrView);
 
         urlText = new TextView(this);
-        urlText.setTextColor(Color.WHITE);
+        urlText.setTextColor(UI_TEXT);
         urlText.setTextSize(15f);
         urlText.setGravity(Gravity.CENTER);
         urlText.setPadding(0, 12, 0, 0);
@@ -397,14 +407,14 @@ public class MainActivity extends Activity {
 
         qrTip = new TextView(this);
         qrTip.setText("电视/平板：浏览器打开上面的地址即可（手输或扫码等价）");
-        qrTip.setTextColor(Color.parseColor("#99FFFFFF"));
+        qrTip.setTextColor(UI_MUTED);
         qrTip.setTextSize(12f);
         qrTip.setGravity(Gravity.CENTER);
         qrTip.setPadding(0, 8, 0, 0);
         sec_stream.addView(qrTip);
 
         deviceText = new TextView(this);
-        deviceText.setTextColor(Color.parseColor("#7CFF9B"));
+        deviceText.setTextColor(UI_ACCENT);
         deviceText.setTextSize(13f);
         deviceText.setGravity(Gravity.CENTER);
         deviceText.setPadding(0, 10, 0, 0);
@@ -561,7 +571,7 @@ public class MainActivity extends Activity {
         }
         Emulator3DS.setTextureFilter(tf93);
         Emulator3DS.setUiSharp(0);
-        EmulatorCore.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("qnds", 2));
+        EmulatorCore.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("qnds", 3));
         Emulator3DS.setAA(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("aa3ds", 0));
         Emulator3DS.setScreenRotate(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("rot3ds", 3));
         Emulator3DS.setScreenFlip(getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("flip3ds", false));
@@ -646,14 +656,14 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(text);
         b.setTextSize(13f);
-        b.setTextColor(Color.rgb(232, 244, 236));
+        b.setTextColor(UI_TEXT);
         b.setAllCaps(false);
         b.setMinHeight(dp(38));
         b.setPadding(dp(12), dp(6), dp(12), dp(6));
         b.setOnClickListener(listener);
         android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
-        sld.addState(new int[]{android.R.attr.state_pressed}, cardBg("#2F6B4E", "#2A5D45"));
-        sld.addState(new int[]{}, cardBg("#1E3329", "#17281F"));
+        sld.addState(new int[]{android.R.attr.state_pressed}, cardBg("#3A2E12", "#2E240D"));
+        sld.addState(new int[]{}, cardBg("#1C2128", "#161B22"));
         b.setBackground(sld);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -668,15 +678,52 @@ public class MainActivity extends Activity {
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{Color.parseColor(top), Color.parseColor(bottom)});
         g.setCornerRadius(dp(10));
-        g.setStroke(dp(1), Color.parseColor("#3D6B52"));
+        g.setStroke(dp(1), UI_BORDER);
         return g;
+    }
+
+    /** 主页唯一的主操作：琥珀实心，深色字，和次要卡片拉开层级。 */
+    private Button primaryButton(String text, android.view.View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(16f);
+        b.setTextColor(Color.parseColor("#201704"));
+        b.setAllCaps(false);
+        b.setMinHeight(dp(44));
+        b.setOnClickListener(listener);
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setCornerRadius(dp(12));
+        g.setColor(UI_ACCENT);
+        b.setBackground(g);
+        return b;
+    }
+
+    /** 宫格入口：几何字符作图标（不是 emoji），用 Spannable 单独上色。 */
+    private Button tileButton(String glyph, String label,
+                              android.view.View.OnClickListener listener) {
+        Button b = new Button(this);
+        String full = glyph + "   " + label;
+        android.text.SpannableString s = new android.text.SpannableString(full);
+        s.setSpan(new android.text.style.ForegroundColorSpan(UI_ACCENT), 0, glyph.length(), 0);
+        b.setText(s);
+        b.setTextSize(13f);
+        b.setTextColor(UI_TEXT);
+        b.setAllCaps(false);
+        b.setMinHeight(dp(38));
+        b.setOnClickListener(listener);
+        android.graphics.drawable.StateListDrawable sld =
+                new android.graphics.drawable.StateListDrawable();
+        sld.addState(new int[]{android.R.attr.state_pressed}, cardBg("#3A2E12", "#2E240D"));
+        sld.addState(new int[]{}, cardBg("#1C2128", "#161B22"));
+        b.setBackground(sld);
+        return b;
     }
 
     /** 底部导航栏：主页 / 游戏库 / 设置，常驻三栏 */
     private View buildBottomNav() {
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(Color.parseColor("#0C1510"));
+        nav.setBackgroundColor(UI_BG);
         nav.setPadding(dp(6), dp(6), dp(6), dp(6));
         navHome = navBtn("主页", v -> showHome());
         navLibrary = navBtn("游戏库", v -> showLibrary());
@@ -692,7 +739,7 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(text);
         b.setTextSize(14f);
-        b.setTextColor(Color.rgb(232, 244, 236));
+        b.setTextColor(UI_TEXT);
         b.setAllCaps(false);
         b.setOnClickListener(tap);
         return b;
@@ -707,7 +754,7 @@ public class MainActivity extends Activity {
             g.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
             g.setColor(i == index ? NAV_ON : NAV_OFF);
             g.setCornerRadius(dp(8));
-            g.setStroke(dp(1), i == index ? Color.parseColor("#F0C060") : Color.parseColor("#2A3A30"));
+            g.setStroke(dp(1), i == index ? UI_ACCENT : UI_BORDER);
             all[i].setBackground(g);
         }
     }
@@ -1768,21 +1815,22 @@ public class MainActivity extends Activity {
     private android.view.View buildHomePage() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(Color.BLACK);
-        page.setPadding(dp(20), dp(14), dp(20), dp(14));
+        page.setBackgroundColor(UI_BG);
+        page.setPadding(dp(20), dp(6), dp(20), dp(4));
 
+        // 保留原来能正常显示的元素顺序和 weight 结构。0.1.119 改成 ROM卡 + 独立大按钮
+        // + 宫格后，横屏下屏空间不足，ROM 卡和四个入口全被挤出可视区。这里只升级样式。
         TextView title = new TextView(this);
         title.setText("DualPane");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(26f);
-        title.setGravity(Gravity.CENTER);
+        title.setTextColor(UI_TEXT);
+        title.setTextSize(24f);
+        title.setPadding(0, 0, 0, dp(2));
         page.addView(title);
 
         homeRom = new TextView(this);
-        homeRom.setTextColor(Color.parseColor("#FFD24C"));
-        homeRom.setTextSize(14f);
-        homeRom.setGravity(Gravity.CENTER);
-        homeRom.setPadding(0, dp(6), 0, 0);
+        homeRom.setTextColor(UI_ACCENT);
+        homeRom.setTextSize(13f);
+        homeRom.setPadding(0, dp(4), 0, 0);
         homeRom.setText("未载入 · 选了 ROM 就能开始");
         page.addView(homeRom);
 
@@ -1790,10 +1838,10 @@ public class MainActivity extends Activity {
         LinearLayout preview = new LinearLayout(this);
         preview.setOrientation(LinearLayout.VERTICAL);
         preview.setGravity(Gravity.CENTER);
-        preview.setPadding(0, dp(14), 0, 0);
+        preview.setPadding(0, dp(10), 0, 0);
         homePreviewBox = preview;
         LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(92));
         page.addView(preview, previewLp);
 
         ImageView[] ti = new ImageView[1];
@@ -1809,44 +1857,53 @@ public class MainActivity extends Activity {
         homeBottomLabel = bl[0];
         applyHomeLayout();
 
-        // 4 个入口
+        // 主操作用琥珀实心按钮，其余入口是次要卡片
         LinearLayout rowA = new LinearLayout(this);
         rowA.setOrientation(LinearLayout.HORIZONTAL);
-        rowA.setGravity(Gravity.CENTER);
-        rowA.setPadding(0, dp(8), 0, 0);
-        Button start = button("▶ 开始游戏", v -> startGame());
-        start.setTextSize(16f);
+        rowA.setPadding(0, dp(3), 0, 0);
+        Button start = primaryButton("▶ 开始游戏", v -> startGame());
         rowA.addView(start, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        rowA.addView(button("游戏库", v -> showLibrary()));
+        LinearLayout.LayoutParams libLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        libLp.leftMargin = dp(6);
+        rowA.addView(tileButton("▤", "游戏库", v -> showLibrary()), libLp);
         page.addView(rowA);
 
         LinearLayout rowB = new LinearLayout(this);
         rowB.setOrientation(LinearLayout.HORIZONTAL);
-        rowB.setGravity(Gravity.CENTER);
-        rowB.setPadding(0, dp(8), 0, 0);
-        rowB.addView(button("设置", v -> showSettings()), new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        // 0.1.102：更新包 / DLC 的安装入口。以前只能把 .cia 当 ROM 点开，而它们没有可执行
-        // 程序，必然载入失败 —— 内核其实早就有 InstallCIA 实现，只是没有界面上来。
+        rowB.setPadding(0, dp(3), 0, 0);
+        rowB.addView(tileButton("⚙", "设置", v -> showSettings()),
+                new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        // 更新包 / DLC 的安装入口：.cia 没有可执行程序，不能当 ROM 打开。
         LinearLayout.LayoutParams instLp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         instLp.leftMargin = dp(6);
-        rowB.addView(button("安装包", v -> pickCia()), instLp);
+        rowB.addView(tileButton("＋", "安装包", v -> pickCia()), instLp);
         LinearLayout.LayoutParams logLp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         logLp.leftMargin = dp(6);
-        rowB.addView(button("日志", v -> exportCrashLog()), logLp);
+        rowB.addView(tileButton("≡", "日志", v -> exportCrashLog()), logLp);
         page.addView(rowB);
 
         status = new TextView(this);
-        status.setTextColor(Color.parseColor("#7CFF9B"));
-        status.setTextSize(13f);
+        status.setTextColor(UI_MUTED);
+        status.setTextSize(12f);
+        status.setMaxLines(1);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         status.setGravity(Gravity.CENTER);
-        status.setPadding(0, dp(10), 0, 0);
+        status.setPadding(0, dp(4), 0, 0);
         page.addView(status);
 
         return page;
+    }
+
+    private LinearLayout.LayoutParams tileLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(4), dp(3), dp(4), dp(3));
+        return lp;
     }
 
     /**
@@ -1858,12 +1915,15 @@ public class MainActivity extends Activity {
         android.widget.FrameLayout box = new android.widget.FrameLayout(this);
         android.graphics.drawable.GradientDrawable bg =
                 new android.graphics.drawable.GradientDrawable();
-        bg.setColor(Color.parseColor("#141414"));
-        bg.setStroke(dp(1), Color.parseColor("#40FFFFFF"));
-        bg.setCornerRadius(dp(6));
+        bg.setColor(UI_CARD_ALT);
+        bg.setStroke(dp(1), UI_BORDER);
+        bg.setCornerRadius(dp(10));
         box.setBackground(bg);
 
         ImageView img = new ImageView(this);
+        // 不能给这张 ImageView 设占位 drawable：它是 FIT_CENTER，任何固定尺寸的 drawable
+        // 都会被放大到填满整块预览框（0.1.119 就踩了这个坑，巨大的占位块把按钮全挤没了）。
+        // 空态就保持卡片底色，有帧时外部 setImageBitmap 会画上去。
         img.setScaleType(ImageView.ScaleType.FIT_CENTER);
         box.addView(img, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1871,7 +1931,7 @@ public class MainActivity extends Activity {
 
         TextView tv = new TextView(this);
         tv.setText(label);
-        tv.setTextColor(Color.parseColor("#CCFFFFFF"));
+        tv.setTextColor(UI_MUTED);
         tv.setTextSize(11f);
         tv.setGravity(Gravity.BOTTOM | Gravity.START);
         tv.setPadding(dp(6), 0, dp(6), dp(4));
@@ -2098,7 +2158,7 @@ public class MainActivity extends Activity {
 
     /** 主页「开始游戏」：已选过 ROM 就直接进游戏画面，没选过就先进游戏库挑。 */
     private void startGame() {
-        if (RomStore.rom(this) != null) {
+        if (RomStore.rom(this) != null || RomStore.romFile(this) != null) {
             openEmulator();
         } else {
             Toast.makeText(this, "还没选 ROM，先挑一个", Toast.LENGTH_SHORT).show();
@@ -2165,8 +2225,14 @@ public class MainActivity extends Activity {
         row.addView(info);
 
         row.setOnClickListener(v -> {
-            RomStore.saveRom(this, e.uri, e.name);
-            loadRomUri(e.uri, e.name);
+            if (e.file != null) {
+                // 来自 files/roms 的本地文件：直接按路径载入，不经过 SAF
+                RomStore.saveLocalRom(this, e.file);
+                loadRomFile(e.file);
+            } else {
+                RomStore.saveRom(this, e.uri, e.name);
+                loadRomUri(e.uri, e.name);
+            }
             showHome();
         });
         row.setOnLongClickListener(v -> {
@@ -2192,8 +2258,13 @@ public class MainActivity extends Activity {
                 .setMessage(text)
                 .setPositiveButton("关", null)
                 .setNeutralButton("立即载入", (d, w) -> {
-                    RomStore.saveRom(this, e.uri, e.name);
-                    loadRomUri(e.uri, e.name);
+                    if (e.file != null) {
+                        RomStore.saveLocalRom(this, e.file);
+                        loadRomFile(e.file);
+                    } else {
+                        RomStore.saveRom(this, e.uri, e.name);
+                        loadRomUri(e.uri, e.name);
+                    }
                     showHome();
                 })
                 .show();
@@ -2526,7 +2597,18 @@ public class MainActivity extends Activity {
         try {
             getContentResolver().takePersistableUriPermission(uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            android.util.Log.w("DPRom", "takePersistableUriPermission 失败 uri=" + uri, e);
+        }
+        try {
+            java.util.List<android.content.UriPermission> ps =
+                    getContentResolver().getPersistedUriPermissions();
+            StringBuilder sb = new StringBuilder();
+            for (android.content.UriPermission p : ps) {
+                sb.append("\n  ").append(p.getUri()).append(" r=").append(p.isReadPermission());
+            }
+            android.util.Log.d("DPRom", "持久授权 " + ps.size() + " 条:" + sb);
+        } catch (Throwable ignored) {
         }
         if (requestCode == REQ_ROM_FILE) {
             RomStore.saveRom(this, uri, displayName(uri));
@@ -2703,7 +2785,13 @@ public class MainActivity extends Activity {
                 .setTitle("选择 ROM")
                 .setItems(names, (dialog, which) -> {
                     RomStore.Entry e = entries.get(which);
-                    loadRomUri(e.uri, e.name);
+                    if (e.file != null) {
+                        RomStore.saveLocalRom(this, e.file);
+                        loadRomFile(e.file);
+                    } else {
+                        RomStore.saveRom(this, e.uri, e.name);
+                        loadRomUri(e.uri, e.name);
+                    }
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -2715,6 +2803,8 @@ public class MainActivity extends Activity {
             loadRomUri(saved, RomStore.romName(this));
             return;
         }
+        File local = RomStore.romFile(this);
+        if (local != null && loadRomFile(local)) return;
         File fallback = new File(getExternalFilesDir(null), "rom.nds");
         if (fallback.exists() && loadRomFile(fallback)) return;
         refreshRomText();
@@ -2872,14 +2962,19 @@ public class MainActivity extends Activity {
         Uri saved = RomStore.rom(this);
         if (saved != null) {
             loadRomUri(saved, RomStore.romName(this));
-        } else {
-            File fallback = new File(getExternalFilesDir(null), "rom.nds");
-            if (!fallback.exists()) {
-                Toast.makeText(this, "没有可重载的 ROM", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            loadRomFile(fallback);
+            return;
         }
+        File local = RomStore.romFile(this);
+        if (local != null) {
+            loadRomFile(local);
+            return;
+        }
+        File fallback = new File(getExternalFilesDir(null), "rom.nds");
+        if (!fallback.exists()) {
+            Toast.makeText(this, "没有可重载的 ROM", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        loadRomFile(fallback);
     }
 
     private void loadRomUri(Uri uri, String name) {
@@ -3397,6 +3492,21 @@ public class MainActivity extends Activity {
             c.drawRect(r, paint);
             c.drawText(label, r.left + 6, Math.min(r.bottom - 4, r.top + 20), text);
         }
+    }
+
+    /**
+     * 游戏画面里的「重启游戏」按钮会带 dp_restart_rom 回到这里。
+     * 重载走的是和主页「重载 ROM」完全相同的流程，不额外发明一套拆内核的顺序。
+     */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null) return;
+        if (!intent.getBooleanExtra("dp_restart_rom", false)) return;
+        intent.removeExtra("dp_restart_rom");
+        // attach() 里只自动进一次游戏画面；重启后要允许它再进一次
+        viewOpened = false;
+        reloadCurrent();
     }
 
     @Override

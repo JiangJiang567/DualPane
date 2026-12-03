@@ -73,28 +73,193 @@ public final class EmulatorCore implements CoreSource {
         saveDirPath = dir == null ? "" : dir;
     }
 
+    /** 0.1.114：加速倍率（1=原速）。0.1 版只在帧循环里生效，不改画质。 */
+    private volatile int turbo = 1;
+    /** 0.1.114：金手指/存档的文件名用。ROM 名去掉扩展名，够稳定也够可读。 */
+    private String romKey = "";
+
+    @Override
+    public String romKey() {
+        return romKey;
+    }
+
+    private static String keyOf(String nameOrPath) {
+        if (nameOrPath == null || nameOrPath.isEmpty()) return "";
+        String s = nameOrPath.replace('\\', '/');
+        int slash = s.lastIndexOf('/');
+        if (slash >= 0) s = s.substring(slash + 1);
+        int dot = s.lastIndexOf('.');
+        if (dot > 0) s = s.substring(0, dot);
+        // 文件名里可能有空格/中文，落盘没问题，但别让它变成路径
+        return s.replace('/', '_').replace(':', '_');
+    }
+
+    private java.io.File saveDirFile() {
+        return saveDirPath == null || saveDirPath.isEmpty() ? null : new java.io.File(saveDirPath);
+    }
+
+    @Override
+    public java.util.List<CheatEntry> loadCheats() {
+        java.io.File dir = saveDirFile();
+        if (dir == null) return new java.util.ArrayList<>();
+        return CheatStore.load(CheatStore.dirOf(dir), romKey);
+    }
+
+    @Override
+    public void applyCheats(java.util.List<CheatEntry> list) {
+        java.io.File dir = saveDirFile();
+        if (dir != null) CheatStore.save(CheatStore.dirOf(dir), romKey, list);
+        if (!ensureLibrary()) return;
+        int n = 0;
+        for (CheatEntry e : list) if (e.enabled && e.lineCount() > 0) n++;
+        String[] names = new String[n];
+        String[] codes = new String[n];
+        int i = 0;
+        for (CheatEntry e : list) {
+            if (!e.enabled || e.lineCount() == 0) continue;
+            names[i] = e.name;
+            codes[i] = e.code;
+            i++;
+        }
+        nativeSetCheats(names, codes);
+    }
+
+    @Override
+    public int readMem(int addr, int width) {
+        if (!ready) return 0;
+        return nativeReadMem(addr, width);
+    }
+
+    @Override
+    public boolean writeMem(int addr, int width, int value) {
+        return ready && nativeWriteMem(addr, width, value);
+    }
+
+    // ---- 0.1.115 内存扫描 ----
+
+    @Override
+    public int scanFirstExact(int value, int width) {
+        return ready ? nativeScanFirstExact(value, width) : 0;
+    }
+
+    @Override
+    public int scanNextExact(int value) {
+        return ready ? nativeScanNextExact(value) : 0;
+    }
+
+    @Override
+    public int scanFirstUnknown(int width) {
+        return ready ? nativeScanFirstUnknown(width) : 0;
+    }
+
+    @Override
+    public int scanFilter(int op) {
+        return ready ? nativeScanFilter(op) : 0;
+    }
+
+    @Override
+    public int scanCount() {
+        return ready ? nativeScanCount() : 0;
+    }
+
+    @Override
+    public int[] scanResults(int offset, int limit) {
+        if (!ready) return new int[0];
+        int[] r = nativeScanResults(offset, limit);
+        return r == null ? new int[0] : r;
+    }
+
+    @Override
+    public void scanReset() {
+        if (ready) nativeScanReset();
+    }
+
+    @Override
+    public void setFrozen(int[] addrs, int[] values, int[] widths) {
+        if (ready) nativeSetFrozen(addrs, values, widths);
+    }
+
+    @Override
+    public boolean saveState(String path) {
+        return ready && nativeSaveState(path);
+    }
+
+    @Override
+    public boolean loadState(String path) {
+        return ready && nativeLoadState(path);
+    }
+
+    @Override
+    public java.io.File statesDir() {
+        java.io.File dir = saveDirFile();
+        if (dir == null) return null;
+        java.io.File states = new java.io.File(dir, "states");
+        if (!states.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            states.mkdirs();
+        }
+        return states;
+    }
+
+    @Override
+    public void setSpeed(int speed) {
+        turbo = Math.max(1, Math.min(4, speed));
+        if (ensureLibrary()) {
+            try {
+                nativeSetSpeed(turbo);
+            } catch (Throwable ignored) {
+                // 库还没就绪/老 so 没有这个符号时静默退回原速，不能让加速拖垮正常载入
+            }
+        }
+    }
+
+    @Override
+    public int speed() {
+        return turbo;
+    }
+
     public boolean loadRom(String path) {
         if (!ensureLibrary()) return false;
+        romKey = keyOf(path);
         nativeSetSaveDir(saveDirPath);
         nativeSetQuality(ndsQuality);
         ready = nativeInit(path);
+        if (ready) {
+            nativeSetSpeed(turbo);
+            reapplyCheats();
+        }
         return ready;
     }
 
     /** 直接从文件描述符载入：SAF 选中的 ROM 没有真实路径，走 fd 最稳。 */
     public boolean loadRomFd(int fd, long size, String name) {
         if (!ensureLibrary()) return false;
+        romKey = keyOf(name);
         nativeSetSaveDir(saveDirPath);
         nativeSetQuality(ndsQuality);
         ready = nativeInitFd(fd, size, name);
+        if (ready) {
+            nativeSetSpeed(turbo);
+            reapplyCheats();
+        }
         return ready;
+    }
+
+    /** 重载 ROM 后内核里没有金手指了（AREngine 是内存态），必须重新灌一次。 */
+    private void reapplyCheats() {
+        try {
+            applyCheats(loadCheats());
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
      * 0.1.92：NDS 内部渲染倍率（1~4）。只有 GL 渲染器起来时才真的改变出图尺寸
      * （软渲染固定 256×192）；载入前设置，重载 ROM 生效。
+     * 0.1.131：默认 2x → 3x（512×384 → 768×576）。2x 放大到 1140px 宽的屏上
+     * 还要再插值 2.2 倍，3D 层明显肉；3x 后这一步只剩 1.5 倍。
      */
-    private static int ndsQuality = 2;
+    private static int ndsQuality = 3;
 
     public static void setQuality(int q) {
         ndsQuality = Math.max(1, Math.min(4, q));
@@ -225,6 +390,41 @@ public final class EmulatorCore implements CoreSource {
 
     /** 内部渲染倍率（1~4），载入前设置；GL 渲染器下才真的影响出图尺寸。 */
     private native void nativeSetQuality(int scale);
+
+    /** 0.1.114：加速倍率（1=原速，2/3=一次 tick 推进多帧）。 */
+    private static native void nativeSetSpeed(int speed);
+
+    // ---- 0.1.114 工具 ----
+    /** 金手指：names[i] 与 codes[i] 一一对应，只传启用项；空数组等于全关。 */
+    private native void nativeSetCheats(String[] names, String[] codes);
+
+    /** 内存读写（ARM9 总线），width = 1/2/4。 */
+    private native int nativeReadMem(int addr, int width);
+
+    private native boolean nativeWriteMem(int addr, int width, int value);
+
+    // ---- 0.1.115 内存扫描（CE 风格） ----
+    private native int nativeScanFirstExact(int value, int width);
+
+    private native int nativeScanNextExact(int value);
+
+    private native int nativeScanFirstUnknown(int width);
+
+    /** op: 0=已改变 1=变大 2=变小 3=未变。 */
+    private native int nativeScanFilter(int op);
+
+    private native int nativeScanCount();
+
+    private native int[] nativeScanResults(int offset, int limit);
+
+    private native void nativeScanReset();
+
+    private native void nativeSetFrozen(int[] addrs, int[] values, int[] widths);
+
+    /** 即时存档（melonDS Savestate 流）。 */
+    private native boolean nativeSaveState(String path);
+
+    private native boolean nativeLoadState(String path);
 
     private native void nativeTouch(int x, int y);
 
