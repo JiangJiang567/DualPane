@@ -549,6 +549,20 @@ public class MainActivity extends Activity {
         // 服务已在跑，这时候才拿得到 MjpegServer 实例 → 把小游戏挂成副屏帧源
         attachMiniGameSource();
 
+        // 0.1.111-fix：从 0.1.132 回退后，画质/滤镜的旧偏好会带过来。
+        // qnds/q3ds 被调到 3~4、抗锯齿 4x 时，单帧回读要几十毫秒 —— 主机卡、
+        // 副屏等不到首帧就会一直「连接中」。这里一次性复位到能跑的默认，之后用户可再调。
+        android.content.SharedPreferences dpFix = getSharedPreferences("dp_pref", MODE_PRIVATE);
+        if (!dpFix.getBoolean("fix111f", false)) {
+            dpFix.edit()
+                    .putInt("qnds", 2)
+                    .putInt("q3ds", 2)
+                    .putInt("aa3ds", 0)
+                    .putInt("filternds", 0)     // 关滤镜：先保帧率，想要锐利再手动开
+                    .putBoolean("fix111f", true)
+                    .apply();
+        }
+
         // 3DS 内部渲染倍率读回上次设定，同时给按钮刷文案
         Emulator3DS.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("q3ds", 2));
         // 0.1.93：纹理滤镜改成六档直传。老版本只存了 tex3ds 的 0/1（双三次/最近邻），
@@ -562,6 +576,9 @@ public class MainActivity extends Activity {
         Emulator3DS.setTextureFilter(tf93);
         Emulator3DS.setUiSharp(0);
         EmulatorCore.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("qnds", 2));
+        // 0.1.111-fix3：NDS 帧源上下颠倒由像素层统一翻正（主机 + 副屏同时生效）
+        EmulatorCore.setFrameFlipV(getSharedPreferences("dp_pref", MODE_PRIVATE)
+                .getBoolean("ndsflipv", true));
         Emulator3DS.setAA(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("aa3ds", 0));
         Emulator3DS.setScreenRotate(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("rot3ds", 3));
         Emulator3DS.setScreenFlip(getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("flip3ds", false));
@@ -1837,6 +1854,14 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         logLp.leftMargin = dp(6);
         rowB.addView(button("日志", v -> exportCrashLog()), logLp);
+        // 0.1.111-fix4：小游戏入口重新放回主页（之前只在设置-诊断里，很容易以为被删了）
+        LinearLayout.LayoutParams eggLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        eggLp.leftMargin = dp(6);
+        rowB.addView(button("小游戏", v -> {
+            if (!showingTop) switchScreen();
+            Toast.makeText(this, "上屏已切到「气贯长蛇」小游戏", Toast.LENGTH_SHORT).show();
+        }), eggLp);
         page.addView(rowB);
 
         status = new TextView(this);
@@ -3168,6 +3193,23 @@ public class MainActivity extends Activity {
         // 退出游戏回到掌机界面：帧源还原成上屏小游戏，副屏不会停留在测试图案
         if (server != null && miniCore != null) {
             attachMiniGameSource();
+        }
+    }
+
+    /** 0.1.111-fix4：游戏界面里点「重载 ROM / 关闭游戏」会带 extra 回到这里。 */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null) return;
+        if (intent.getBooleanExtra("dp_close_core", false)) {
+            releaseEmulator();
+            romLoaded = false;
+            refreshRomText();
+            Toast.makeText(this, "游戏已关闭", Toast.LENGTH_SHORT).show();
+        } else if (intent.getBooleanExtra("dp_reload_rom", false)) {
+            releaseEmulator();
+            romLoaded = false;
+            reloadCurrent();
         }
     }
 

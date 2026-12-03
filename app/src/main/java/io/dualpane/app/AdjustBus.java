@@ -62,6 +62,8 @@ final class AdjustBus {
     // ---- 本项目扩展：每屏内容朝向的微调 ----
     static final int[] rot = {0, 0};
     static final boolean[] flip = {false, false};
+    /** 上下翻转：部分内核/渲染路径产出的帧是上下颠倒的，每屏单独可翻（不改比例、不影响触控） */
+    static final boolean[] flipV = {false, false};
 
     /** 按键自定义：key = 按键名（dpadP.up / A / stickP …），value = {dxDp, dyDp, rotDeg} */
     static final Map<String, float[]> keys = new HashMap<>();
@@ -152,6 +154,12 @@ final class AdjustBus {
         bump();
     }
 
+    /** 上下翻转：只在显示矩阵里做，不改矩形/不触发重新布局 */
+    static synchronized void setFlipV(int sid, boolean v) {
+        flipV[sid] = v;
+        bump();
+    }
+
     static synchronized void resetScreen(int sid) {
         rx[sid] = sid == TOP ? 1 : 898;
         ry[sid] = 97;
@@ -159,6 +167,7 @@ final class AdjustBus {
         rh[sid] = 526;
         rot[sid] = 0;
         flip[sid] = false;
+        flipV[sid] = false;
         bump();
     }
 
@@ -175,6 +184,7 @@ final class AdjustBus {
         for (int sid = 0; sid < 2; sid++) {
             rot[sid] = 0;
             flip[sid] = false;
+            flipV[sid] = false;
         }
         gap = 20;
         aspect = 0;
@@ -215,8 +225,11 @@ final class AdjustBus {
     private static final String P = "dp_adjust";
     /** 参数版本：5 = 掌机布局重构（清掉 0.1.80 及以前存下的错误矩形与旧按键位置）
      *  6 = 修按键数据读法的翻倍 bug（0.1.102 及以前每次保存都会把 k.<名>.y/.r 当成新按键，
-     *      条目数按 3 的幂膨胀，旧数据已不可用，直接清空重来） */
-    private static final int FMT = 6;
+     *      条目数按 3 的幂膨胀，旧数据已不可用，直接清空重来）
+     *  7 = 0.1.111-fix：从 0.1.132 回退后，历史保存的 rot / flip 可能让画面上下颠倒，
+     *  8 = 0.1.111-fix3：翻转改到像素层（EmulatorCore.frameFlipV，主机+副屏一起），
+     *      这里清掉上一次手动点的 per-screen flipv，避免两处叠加翻两次 */
+    private static final int FMT = 8;
 
     static void load(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(P, Context.MODE_PRIVATE);
@@ -235,6 +248,7 @@ final class AdjustBus {
                 rh[i] = p.getInt(k + ".h", rh[i]);
                 rot[i] = p.getInt(k + ".rot", 0);
                 flip[i] = p.getBoolean(k + ".flip", false);
+                flipV[i] = p.getBoolean(k + ".flipv", false);
             }
             gap = p.getInt("gap", 20);
             aspect = p.getInt("aspect", 0);
@@ -269,6 +283,7 @@ final class AdjustBus {
                 ed.putInt(k + ".h", rh[i]);
                 ed.putInt(k + ".rot", rot[i]);
                 ed.putBoolean(k + ".flip", flip[i]);
+                ed.putBoolean(k + ".flipv", flipV[i]);
             }
             ed.putInt("gap", gap);
             ed.putInt("aspect", aspect);
