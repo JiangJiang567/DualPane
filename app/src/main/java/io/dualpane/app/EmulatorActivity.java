@@ -28,6 +28,7 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -53,6 +54,8 @@ public class EmulatorActivity extends Activity {
     private final java.util.ArrayList<StickView> sticks = new java.util.ArrayList<>();
     private LayoutSpec layoutSpec;
     private int appliedLayoutMode = -1;
+    /** 0.1.111-fix4：手柄模式——主机只当手柄，两块屏都投给副屏 */
+    private boolean padOnly = false;
     private boolean lastMainBottom = false;
     private int lastClientCount = -1;
     private long lastGeomSig = -1L;
@@ -633,11 +636,14 @@ public class EmulatorActivity extends Activity {
         boolean pocketTop = layoutSpec != null && layoutSpec.profile().pocketTop;
         boolean showTop = pocket ? pocketTop : (mode != LayoutSpec.MODE_BOTTOM_ONLY);
         boolean showBottom = pocket ? !pocketTop : (mode != LayoutSpec.MODE_TOP_ONLY);
+        if (padOnly) { showTop = false; showBottom = false; }
         topView.setVisibility(showTop ? View.VISIBLE : View.INVISIBLE);
         bottomView.setVisibility(showBottom ? View.VISIBLE : View.INVISIBLE);
 
-        topView.setManual(AdjustBus.rot[AdjustBus.TOP], AdjustBus.flip[AdjustBus.TOP]);
-        bottomView.setManual(AdjustBus.rot[AdjustBus.BOTTOM], AdjustBus.flip[AdjustBus.BOTTOM]);
+        topView.setManual(AdjustBus.rot[AdjustBus.TOP], AdjustBus.flip[AdjustBus.TOP],
+                AdjustBus.flipV[AdjustBus.TOP]);
+        bottomView.setManual(AdjustBus.rot[AdjustBus.BOTTOM], AdjustBus.flip[AdjustBus.BOTTOM],
+                AdjustBus.flipV[AdjustBus.BOTTOM]);
 
         float cw = AdjustBus.upright ? AdjustBus.LOGIC_H : AdjustBus.LOGIC_W;
         float ch = AdjustBus.upright ? AdjustBus.LOGIC_W : AdjustBus.LOGIC_H;
@@ -892,6 +898,8 @@ public class EmulatorActivity extends Activity {
         int extraRot;
         /** 手动左右镜像（在显示平面里翻，触控也一起跟着翻） */
         boolean flipH;
+        /** 手动上下翻转（0.1.111-fix：部分帧源上下颠倒，翻这一下就好，不改比例） */
+        boolean flipV;
         /** 拖动摆放时的边框提示 */
         boolean highlight;
         /** 位图尚未就绪时的默认画幅（上屏 400:240 / 下屏 320:240，DS 为 4:3） */
@@ -1199,10 +1207,11 @@ public class EmulatorActivity extends Activity {
         }
 
         /** 每屏自己的方向与镜像（0.1.62）：叠加在内核给的基准朝向上 */
-        void setManual(int rotDeg, boolean flip) {
-            if (extraRot == rotDeg && flipH == flip) return;
+        void setManual(int rotDeg, boolean flip, boolean flipV) {
+            if (extraRot == rotDeg && flipH == flip && this.flipV == flipV) return;
             extraRot = rotDeg;
             flipH = flip;
+            this.flipV = flipV;
             matrixDirty = true;
             invalidate();
         }
@@ -1252,7 +1261,7 @@ public class EmulatorActivity extends Activity {
                 sy = s;
             }
             mtx.postTranslate(-bmp.getWidth() / 2f, -bmp.getHeight() / 2f);
-            mtx.postScale(sx * (flipH ? -1 : 1), sy);
+            mtx.postScale(sx * (flipH ? -1 : 1), sy * (flipV ? -1 : 1));
             mtx.postRotate(extraRot);
             mtx.postTranslate(box.centerX(), box.centerY());
             matrixDirty = false;
@@ -1915,6 +1924,10 @@ public class EmulatorActivity extends Activity {
         addQuickRow(fpsBtn);
 
         // ---- 性能 ----
+        // 0.1.111-fix5：当前 so 是回退版，没有加速/金手指/内存/存档符号。
+        // 用 toolsSupported() 探测一次，缺符号就把这些入口收起来，避免点了才崩。
+        boolean tools = core != null && core.toolsSupported();
+        if (tools) {
         quickGroup("性能");
         // 0.1.114：加速档（关 → 2x → 3x → 关）。跳剧情用，不改画质设置。
         turboBtn = quickItem("»", "加速", turboSpeed <= 1 ? "关" : turboSpeed + "x");
@@ -1926,6 +1939,7 @@ public class EmulatorActivity extends Activity {
             applyTurbo();
         });
         addQuickRow(turboBtn);
+        }
 
         // ---- 工具 ----
         quickGroup("工具");
@@ -1934,6 +1948,7 @@ public class EmulatorActivity extends Activity {
         TextView restartBtn = quickItem("↻", "重启游戏", "重新载入 ROM");
         restartBtn.setOnClickListener(v -> restartGame());
         addQuickRow(restartBtn);
+        if (tools) {
         // 0.1.114：工具三件套（金手指 / 内存 / 即时存档）。都开在对话框里，不占画面。
         TextView cheatBtn = quickItem("✧", "金手指", "");
         cheatBtn.setOnClickListener(v -> {
@@ -1955,6 +1970,7 @@ public class EmulatorActivity extends Activity {
             ToolPanels.showStates(this, core);
         });
         addQuickRow(stateBtn);
+        }
         // ---- 布局 ----
         quickGroup("布局");
         TextView layoutNext = quickItem("▤", "布局", DisplayProfile.name(
@@ -2220,11 +2236,21 @@ public class EmulatorActivity extends Activity {
         panelBody.setOrientation(LinearLayout.VERTICAL);
         box.addView(panelBody);
 
+        // 0.1.111-fix2：二级页（屏参数/镜像/翻转）比一级高得多，原来的做法是
+        // 一个居中 WRAP_CONTENT 的盒子，超出屏幕的部分直接被裁掉、点不到。
+        // 外面套一层 ScrollView，二级内容再长也能滚到。
+        ScrollView sv = new ScrollView(this);
+        sv.setClipToPadding(false);
+        sv.setPadding(0, dp(6), 0, dp(6));
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        layer.addView(sv, slp);
+
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 dp(258), FrameLayout.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
-        lp.setMargins(dp(8), 0, 0, 0);
-        layer.addView(box, lp);
+        lp.gravity = Gravity.START | Gravity.TOP;
+        lp.setMargins(dp(8), dp(6), 0, dp(6));
+        sv.addView(box, lp);
         return layer;
     }
 
@@ -2310,6 +2336,37 @@ public class EmulatorActivity extends Activity {
         }));
         panelBody.addView(row3c);
 
+        // 0.1.111-fix4：主机显示模式（含手柄模式）
+        LinearLayout rowModeA = row();
+        rowModeA.addView(pbtn("单上屏", !padOnly && appliedLayoutMode == DisplayProfile.MODE_C_TOP,
+                () -> setHostMode(DisplayProfile.MODE_C_TOP)));
+        rowModeA.addView(pbtn("单下屏", !padOnly && appliedLayoutMode == DisplayProfile.MODE_C_BOTTOM,
+                () -> setHostMode(DisplayProfile.MODE_C_BOTTOM)));
+        rowModeA.addView(pbtn("横排等大", !padOnly && appliedLayoutMode == DisplayProfile.MODE_A,
+                () -> setHostMode(DisplayProfile.MODE_A)));
+        panelBody.addView(rowModeA);
+        LinearLayout rowModeB = row();
+        rowModeB.addView(pbtn("一大一小", !padOnly && appliedLayoutMode == DisplayProfile.MODE_B,
+                () -> setHostMode(DisplayProfile.MODE_B)));
+        rowModeB.addView(pbtn("手柄模式 " + (padOnly ? "开" : "关"), padOnly,
+                () -> enterPadMode()));
+        panelBody.addView(rowModeB);
+
+        // 0.1.111-fix3：上下颠倒在像素层统一修正，主机和副屏一起翻，
+        // 这里只留一颗总开关；单屏微调不再暴露，避免两处叠加翻两次。
+        LinearLayout rowFlip = row();
+        rowFlip.addView(pbtn("画面翻转（含副屏） " + (EmulatorCore.frameFlipV() ? "开" : "关"),
+                EmulatorCore.frameFlipV(), () -> {
+                    boolean v = !EmulatorCore.frameFlipV();
+                    EmulatorCore.setFrameFlipV(v);
+                    getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                            .putBoolean("ndsflipv", v).apply();
+                    toast(v ? "画面翻转：开（主机+副屏）" : "画面翻转：关（主机+副屏）");
+                    layoutScreens();
+                    showPanel(1);
+                }));
+        panelBody.addView(rowFlip);
+
         LinearLayout row4 = row();
         row4.addView(pbtn("按键设置", false, () -> showPanel(3)));
         row4.addView(pbtn(layoutMode ? "布局模式 开" : "布局模式", layoutMode,
@@ -2329,6 +2386,24 @@ public class EmulatorActivity extends Activity {
         rowOrient.addView(pbtn("本游戏朝向：" + PerGameOrientation.label(cur), false,
                 () -> cyclePerGameOrientation()));
         panelBody.addView(rowOrient);
+
+        // 0.1.111-fix4：游戏内直接重载 / 退出，不必先退回主页
+        LinearLayout rowGame = row();
+        rowGame.addView(pbtn("重载 ROM", false, () -> {
+            Intent i = new Intent(this, MainActivity.class);
+            i.putExtra("dp_reload_rom", true);
+            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(i);
+            finish();
+        }));
+        rowGame.addView(pbtn("关闭游戏", false, () -> {
+            Intent i = new Intent(this, MainActivity.class);
+            i.putExtra("dp_close_core", true);
+            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(i);
+            finish();
+        }));
+        panelBody.addView(rowGame);
 
         LinearLayout row6 = row();
         row6.addView(pbtn("全部复位", false, () -> {
@@ -2594,6 +2669,7 @@ public class EmulatorActivity extends Activity {
     /** 面板里切布局：和旧的循环按钮同一条路径，接副屏时先关自动切 */
     private void setLayoutMode(int mode) {
         if (layoutSpec == null) return;
+        padOnly = false;
         if (layoutSpec.autoOnRemote && MjpegServer.current() != null
                 && MjpegServer.current().clientCount() > 0) {
             layoutSpec.autoOnRemote = false;
@@ -2602,6 +2678,28 @@ public class EmulatorActivity extends Activity {
         layoutSpec.save(this);
         applyLayout(true);
         showPanel(1);
+    }
+
+    /** 0.1.111-fix4：选择主机显示模式（单上/单下/并排/一大一小），顺手退出手柄模式。 */
+    private void setHostMode(int mode) {
+        padOnly = false;
+        setLayoutMode(mode);
+    }
+
+    /** 0.1.111-fix4：手柄模式——主机不画屏，两块屏交给副屏，主机只留按键。 */
+    private void enterPadMode() {
+        padOnly = !padOnly;
+        if (padOnly) {
+            RemoteProfile.get().setFromHost(() -> {
+                RemoteProfile p = RemoteProfile.get();
+                p.sid = RemoteProfile.SID_BOTH;
+                p.layout = DisplayProfile.MODE_A;
+                p.mainBottom = false;
+            });
+        }
+        layoutScreens();
+        showPanel(1);
+        toast(padOnly ? "手柄模式：两块屏已投副屏，主机只留按键" : "已退出手柄模式");
     }
 
     /** B 模式主副大小互换：只改「哪块屏大」，不改画幅、不触发旋转。 */

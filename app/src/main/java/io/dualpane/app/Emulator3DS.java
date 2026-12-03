@@ -392,6 +392,23 @@ public final class Emulator3DS implements CoreSource {
         return turbo;
     }
 
+    private static Boolean toolsOk;
+
+    /** 同一套探测器：3DS 老 so 没有加速/工具符号时，UI 收起入口。 */
+    @Override
+    public boolean toolsSupported() {
+        Boolean v = toolsOk;
+        if (v != null) return v;
+        try {
+            nativeSetSpeed(turbo);
+            v = true;
+        } catch (Throwable e) {
+            v = false;
+        }
+        toolsOk = v;
+        return v;
+    }
+
     public boolean loadRom(String path) {
         fatal = false;
         debugPrepareSaveDirs();
@@ -407,7 +424,11 @@ public final class Emulator3DS implements CoreSource {
         nativeSetScreenRotate(rotate);
         nativeSetScreenFlip(flip ? 1 : 0);
         nativeSetLayoutLandscape(layoutLandscape ? 1 : 0);
-        nativeSetSpeed(turbo);
+        try {
+            nativeSetSpeed(turbo);
+        } catch (Throwable ignored) {
+            // 当前 so 还没编进加速符号（回退版内核）：保持原速，绝不因此让载入失败
+        }
         int code = nativeInit(path, saveDir);        ready = code == 0;
         errorText = ready ? "" : nativeLastError();
         if (ready) {

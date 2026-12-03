@@ -52,12 +52,31 @@ public final class EmulatorCore implements CoreSource {
 
     private int[] topPixels = new int[SCREEN_W * SCREEN_H];
     private int[] bottomPixels = new int[SCREEN_W * SCREEN_H];
+    /** 翻正后的输出缓冲：只在 stepFrame 线程写，界面/推流只读，避免原地翻造成撕裂 */
+    private int[] topOut = new int[SCREEN_W * SCREEN_H];
+    private int[] bottomOut = new int[SCREEN_W * SCREEN_H];
     private Bitmap topBitmap = Bitmap.createBitmap(SCREEN_W, SCREEN_H, Bitmap.Config.ARGB_8888);
     private Bitmap bottomBitmap = Bitmap.createBitmap(SCREEN_W, SCREEN_H, Bitmap.Config.ARGB_8888);
     /** 0.1.92：GL 渲染器下屏尺寸随内部倍率变（256×192 × N），软渲染恒为 256×192 */
     private int fw = SCREEN_W, fh = SCREEN_H;
 
     private boolean ready;
+
+    /**
+     * 0.1.111-fix3：NDS 帧源上下颠倒的全局修正。
+     * 放在像素层而不是显示层：主机的 ScreenView 和副屏网页都读这两块 Bitmap，
+     * 在这里翻一次，两边同时正过来，不用每块屏各点一次「上下翻转」。
+     * 由 dp_pref 的 ndsflipv 控制，默认开（这台机器实测 glReadPixels 读出的行序是倒的）。
+     */
+    private static volatile boolean frameFlipV = true;
+
+    public static void setFrameFlipV(boolean v) {
+        frameFlipV = v;
+    }
+
+    public static boolean frameFlipV() {
+        return frameFlipV;
+    }
 
     /** 最近一次 stepFrame 的帧序号，界面用来判断「到底有没有在跑帧」 */
     private volatile int lastFrame = -1;
@@ -218,6 +237,23 @@ public final class EmulatorCore implements CoreSource {
         return turbo;
     }
 
+    /** 探测加速符号是否存在：老 so 会抛 UnsatisfiedLinkError，就判定工具不可用。 */
+    private static Boolean toolsOk;
+
+    @Override
+    public boolean toolsSupported() {
+        Boolean v = toolsOk;
+        if (v != null) return v;
+        try {
+            nativeSetSpeed(turbo);
+            v = true;
+        } catch (Throwable e) {
+            v = false;
+        }
+        toolsOk = v;
+        return v;
+    }
+
     public boolean loadRom(String path) {
         if (!ensureLibrary()) return false;
         romKey = keyOf(path);
@@ -225,7 +261,11 @@ public final class EmulatorCore implements CoreSource {
         nativeSetQuality(ndsQuality);
         ready = nativeInit(path);
         if (ready) {
-            nativeSetSpeed(turbo);
+            try {
+                nativeSetSpeed(turbo);
+            } catch (Throwable ignored) {
+                // 回退版 so 没有加速符号：保持原速，载入照常
+            }
             reapplyCheats();
         }
         return ready;
@@ -239,7 +279,11 @@ public final class EmulatorCore implements CoreSource {
         nativeSetQuality(ndsQuality);
         ready = nativeInitFd(fd, size, name);
         if (ready) {
-            nativeSetSpeed(turbo);
+            try {
+                nativeSetSpeed(turbo);
+            } catch (Throwable ignored) {
+                // 同上：老 so 无此符号
+            }
             reapplyCheats();
         }
         return ready;
@@ -281,9 +325,20 @@ public final class EmulatorCore implements CoreSource {
         syncFrameSize();
         int frame = nativeRunFrame(topPixels, bottomPixels);
         if (frame < 0) return -1;
+        // 帧源行序是自下而上的：在这里统一翻正，主机和副屏都吃同一份像素。
+        // 翻转写进独立的输出数组，不在原地翻——原地翻会让界面线程读到「半新半旧」
+        // 的一帧（上边已翻、下边还没翻），表现为画面上下抖一下。
+        int[] srcTop = topPixels;
+        int[] srcBottom = bottomPixels;
+        if (frameFlipV && fw > 0 && fh > 0) {
+            flipCopy(topPixels, topOut, fw, fh);
+            flipCopy(bottomPixels, bottomOut, fw, fh);
+            srcTop = topOut;
+            srcBottom = bottomOut;
+        }
         lastFrame = frame;
-        topBitmap.setPixels(topPixels, 0, fw, 0, 0, fw, fh);
-        bottomBitmap.setPixels(bottomPixels, 0, fw, 0, 0, fw, fh);
+        topBitmap.setPixels(srcTop, 0, fw, 0, 0, fw, fh);
+        bottomBitmap.setPixels(srcBottom, 0, fw, 0, 0, fw, fh);
         return frame;
     }
 
@@ -295,11 +350,23 @@ public final class EmulatorCore implements CoreSource {
         fh = h;
         topPixels = new int[w * h];
         bottomPixels = new int[w * h];
+        topOut = new int[w * h];
+        bottomOut = new int[w * h];
         topBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         bottomBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
     }
 
-    /** 这块内核对外暴露的屏幕源 id（M1 起按 D-09 描述符统一） */
+    /**
+     * 上下翻行到独立缓冲：逐行 arraycopy，倒序拷。
+     * 比逐像素交换快，也不会动到正在被界面读的源数组。
+     */
+    private static void flipCopy(int[] src, int[] dst, int w, int h) {
+        for (int y = 0; y < h; y++) {
+            System.arraycopy(src, (h - 1 - y) * w, dst, y * w, w);
+        }
+    }
+
+
     public String[] sids() {
         return new String[]{"nds.top", "nds.bottom"};
     }
@@ -325,8 +392,9 @@ public final class EmulatorCore implements CoreSource {
      */
     @Override
     public Bitmap snapshot(String sid) {
-        return Bitmap.createBitmap("nds.bottom".equals(sid) ? bottomPixels : topPixels,
-                fw, fh, Bitmap.Config.ARGB_8888);
+        boolean bot = "nds.bottom".equals(sid);
+        int[] px = frameFlipV ? (bot ? bottomOut : topOut) : (bot ? bottomPixels : topPixels);
+        return Bitmap.createBitmap(px, fw, fh, Bitmap.Config.ARGB_8888);
     }
 
     public Bitmap top() {
@@ -346,6 +414,8 @@ public final class EmulatorCore implements CoreSource {
     /** 归一化坐标（0~1）打到下屏；保留旧签名给 MainActivity/调试用。 */
     public void touch(float nx, float ny) {
         if (!ready) return;
+        // 显示层翻正过（frameFlipV），触摸坐标要跟着翻回去，否则点上面点到下面。
+        if (frameFlipV) ny = 1f - ny;
         int x = (int) (nx * (SCREEN_W - 1));
         int y = (int) (ny * (SCREEN_H - 1));
         nativeTouch(x, y);

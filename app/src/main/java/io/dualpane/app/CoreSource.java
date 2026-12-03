@@ -38,6 +38,14 @@ public interface CoreSource {
         return 1;
     }
 
+    /**
+     * 0.1.111-fix5：当前内核 so 是否真的带工具符号（加速/金手指/内存/存档）。
+     * 回退版 so 没有这些符号，界面据此收起入口，避免点了才 UnsatisfiedLinkError。
+     */
+    default boolean toolsSupported() {
+        return false;
+    }
+
     // ---- 0.1.114 工具：金手指 / 内存 / 即时存档（内核不支持时全部走默认空实现） ----
 
     /** 这个 ROM 的稳定标识（金手指/存档的文件名用）；未载入返回空串。 */

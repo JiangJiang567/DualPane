@@ -601,22 +601,29 @@
       + (a.flip ? ' scaleX(-1)' : '');
   }
 
+  // 0.1.111-fix4：副屏不再镜像主机的绝对布局盒子（那套 canvas 坐标会让画面只占中间一小块）。
+  // 现在交给 CSS：object-fit: contain、单屏铺满可用区域、双屏各占一半，始终保持比例最大化。
+  function clearBox(el) {
+    if (!el) return;
+    el.style.left = '';
+    el.style.top = '';
+    el.style.width = '';
+    el.style.height = '';
+    el.style.transform = '';
+    el.style.transformOrigin = '';
+  }
+
   function applyAdj() {
-    if (!adj || !adj.cw) return;
-    wrap.classList.add('free');
+    wrap.classList.remove('free');
+    clearBox(img);
+    clearBox(bottomImg);
+    if (!adj) return;
     const want = adj.sid === 'bottom' ? 'bottom' : (adj.sid === 'both' ? 'both' : 'top');
-    if (mode !== 'land' && want !== mode) { setModeLocal(want); return; }
-    const showTop = !adj.top || adj.top.show !== 0;
-    const showBot = !adj.bot || adj.bot.show !== 0;
-    if (mode === 'top' || mode === 'bottom') {
-      placeBox(img, mode === 'top' ? adj.top : adj.bot, adj.cw, adj.ch, true);
-      if (bottomImg) bottomImg.style.display = 'none';
-    } else {
-      placeBox(img, adj.top, adj.cw, adj.ch, showTop);
-      placeBox(bottomImg, adj.bot, adj.cw, adj.ch, showBot);
-    }
-    if (hud && adj.host_took) {
-      hud.textContent = 'DualPane · 主机已接管布局';
+    if (mode !== 'land' && want !== mode && want !== 'both') { setModeLocal(want); return; }
+    if (want === 'both' && mode !== 'both' && mode !== 'land') { setModeLocal('both'); return; }
+    if (mode === 'both' || mode === 'land') {
+      img.style.display = 'block';
+      bottomImg.style.display = 'block';
     }
   }
 
