@@ -53,7 +53,8 @@ static void GlesReadPixels1555(int x, int y, int w, int h, void* dst)
         u8 g = buf[(size_t)i * 4 + 1];
         u8 b = buf[(size_t)i * 4 + 2];
         u8 a = buf[(size_t)i * 4 + 3];
-        out[i] = (u16)(((a >> 7) << 15) | ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3));
+        // 反打包要跟 BSwap1555 对齐：DS 的 R 在 bit0..4、B 在 bit10..14
+        out[i] = (u16)(((a >> 7) << 15) | ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3));
     }
 }
 #endif

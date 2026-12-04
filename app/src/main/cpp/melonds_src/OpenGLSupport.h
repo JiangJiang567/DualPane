@@ -39,10 +39,17 @@ static const GLenum kGlesDrawOne[1] = {GL_COLOR_ATTACHMENT0};
 #define glClearDepth(d) glClearDepthf((GLfloat)(d))
 #define GL_UNSIGNED_SHORT_1_5_5_5_REV GL_UNSIGNED_SHORT_5_5_5_1
 
-/// A1R5G5B5 → R5G5B5A1：A 从 bit15 挪到 bit0，RGB 各左移一位
+/// DS 原生 16 位色是 A1B5G5R5：R 在 bit0..4、G 在 bit5..9、B 在 bit10..14、bit15 是绿的低位/掩码
+/// （对照软渲染器 GPU2D_Soft::DrawPixel：r=(c&0x1F)<<1, g=((c&0x3E0)>>4)|((c&0x8000)>>15), b=(c&0x7C00)>>9）。
+/// GLES 只有 R5G5B5A1（R 在 bit11..15），所以必须逐通道重排。
+/// 0.1.132 之前这里写成「整字左移一位」，等于把 R 塞进 B 位、B 塞进 R 位 ——
+/// 2D 调色板整体红蓝对调，表现就是「下屏（纯 2D）发蓝，上屏（3D 走自己的解码）正常」。
 static inline unsigned short BSwap1555(unsigned short v)
 {
-    return (unsigned short)((v >> 15) | (v << 1));
+    return (unsigned short)(((v & 0x001Fu) << 11)    // R: bit0..4   → 11..15
+                          | ((v & 0x03E0u) << 1)     // G: bit5..9   → 6..10
+                          | ((v & 0x7C00u) >> 9)     // B: bit10..14 → 1..5
+                          | ((v >> 15) & 0x0001u));  // 绿低位/掩码: bit15 → 0
 }
 #endif
 
