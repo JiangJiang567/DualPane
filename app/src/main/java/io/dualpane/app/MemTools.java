@@ -74,6 +74,8 @@ final class MemTools {
     /** 把冻结列表下发到内核；空列表等于全部解冻。 */
     static synchronized void sync(CoreSource core) {
         if (core == null) return;
+        // 老内核 so（回退版）没有 setFrozen 符号，不进这个闸门就是 UI 线程 UnsatisfiedLinkError
+        if (!core.toolsSupported()) return;
         final int n = FROZEN.size();
         int[] addrs = new int[n];
         int[] values = new int[n];

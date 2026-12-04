@@ -274,15 +274,34 @@ public final class Emulator3DS implements CoreSource {
         }
     }
 
+    /**
+     * 工具符号是否可用（加速/金手指/内存/存档）。回退版 so 里没有这些符号，
+     * 任何一处漏判都会以 UnsatisfiedLinkError 直接崩在 UI 线程上
+     * （0.1.132+fix3 实测：EmulatorActivity.onCreate → MemTools.sync → nativeSetFrozen）。
+     * 所以所有工具入口统一走这一个闸门。
+     */
+    private boolean toolsReady() {
+        return ready && toolsSupported();
+    }
+
     @Override
     public int readMem(int addr, int width) {
-        if (!ready) return 0;
-        return nativeReadMem(addr, width);
+        if (!toolsReady()) return 0;
+        try {
+            return nativeReadMem(addr, width);
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     @Override
     public boolean writeMem(int addr, int width, int value) {
-        return ready && nativeWriteMem(addr, width, value);
+        if (!toolsReady()) return false;
+        try {
+            return nativeWriteMem(addr, width, value);
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     // ---- 0.1.115 内存扫描 ----
@@ -291,44 +310,82 @@ public final class Emulator3DS implements CoreSource {
 
     @Override
     public int scanFirstExact(int value, int width) {
-        return ready ? nativeScanFirstExact(value, width) : 0;
+        if (!toolsReady()) return 0;
+        try {
+            return nativeScanFirstExact(value, width);
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     @Override
     public int scanNextExact(int value) {
-        return ready ? nativeScanNextExact(value) : 0;
+        if (!toolsReady()) return 0;
+        try {
+            return nativeScanNextExact(value);
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     @Override
     public int scanFirstUnknown(int width) {
-        return ready ? nativeScanFirstUnknown(width) : 0;
+        if (!toolsReady()) return 0;
+        try {
+            return nativeScanFirstUnknown(width);
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     @Override
     public int scanFilter(int op) {
-        return ready ? nativeScanFilter(op) : 0;
+        if (!toolsReady()) return 0;
+        try {
+            return nativeScanFilter(op);
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     @Override
     public int scanCount() {
-        return ready ? nativeScanCount() : 0;
+        if (!toolsReady()) return 0;
+        try {
+            return nativeScanCount();
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     @Override
     public int[] scanResults(int offset, int limit) {
-        if (!ready) return new int[0];
-        int[] r = nativeScanResults(offset, limit);
-        return r == null ? new int[0] : r;
+        if (!toolsReady()) return new int[0];
+        try {
+            int[] r = nativeScanResults(offset, limit);
+            return r == null ? new int[0] : r;
+        } catch (Throwable t) {
+            return new int[0];
+        }
     }
 
     @Override
     public void scanReset() {
-        if (ready) nativeScanReset();
+        if (!toolsReady()) return;
+        try {
+            nativeScanReset();
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
     public void setFrozen(int[] addrs, int[] values, int[] widths) {
-        if (ready) nativeSetFrozen(addrs, values, widths);
+        if (!toolsReady()) return;
+        try {
+            nativeSetFrozen(addrs, values, widths);
+        } catch (Throwable ignored) {
+            // 老 so：冻结直接失效，不能崩
+        }
     }
 
     /**
@@ -338,21 +395,34 @@ public final class Emulator3DS implements CoreSource {
      */
     @Override
     public boolean saveState(String path) {
-        if (!ready) return false;
-        if (!nativeRequestState(path, true)) return false;
+        if (!toolsReady()) return false;
+        try {
+            if (!nativeRequestState(path, true)) return false;
+        } catch (Throwable t) {
+            return false;
+        }
         return waitStateDone();
     }
 
     @Override
     public boolean loadState(String path) {
-        if (!ready) return false;
-        if (!nativeRequestState(path, false)) return false;
+        if (!toolsReady()) return false;
+        try {
+            if (!nativeRequestState(path, false)) return false;
+        } catch (Throwable t) {
+            return false;
+        }
         return waitStateDone();
     }
 
     private boolean waitStateDone() {
         for (int i = 0; i < 300; i++) {   // 最多约 9s（存档 1s、读档 0.5s 量级）
-            int r = nativeStateResult();
+            int r;
+            try {
+                r = nativeStateResult();
+            } catch (Throwable t) {
+                return false;
+            }
             if (r >= 0) return r == 0;
             try {
                 Thread.sleep(30);
