@@ -390,11 +390,87 @@
     } catch (_) {}
   }
 
+  // ---- 音频（0.1.137）：/ws-audio 裸 PCM，排队播放 ----
+  // 协议：第一条是文本 JSON {rate,ch}，之后全是 16bit 小端交错立体声块（1024 帧≈21ms）。
+  // 策略和视频一样「丢旧不排队」：队列超过 6 块就丢最旧的，避免声音越放越晚。
+  let audioWs = null, actx = null, audioRate = 48000, audioGain = null;
+  const audioQ = [];
+
+  function connectAudio() {
+    if (audioWs) return;
+    try {
+      audioWs = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws-audio');
+      audioWs.binaryType = 'arraybuffer';
+      audioWs.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          try {
+            const h = JSON.parse(ev.data);
+            if (h && h.rate) audioRate = h.rate;
+          } catch (_) {}
+          return;
+        }
+        audioQ.push({ data: new Int16Array(ev.data), off: 0 });
+        while (audioQ.length > 6) audioQ.shift();
+      };
+      audioWs.onclose = () => { audioWs = null; setTimeout(connectAudio, 1500); };
+      audioWs.onerror = () => { try { audioWs.close(); } catch (_) {} };
+    } catch (_) {
+      audioWs = null;
+    }
+  }
+
+  // ScriptProcessor 只有在「有声音进、且接出去」时才会回调，所以挂一个增益为 0 的振荡器驱动它。
+  function ensureAudio() {
+    if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try {
+      actx = new AC({ sampleRate: audioRate });
+    } catch (_) {
+      try { actx = new AC(); } catch (__) { return; }
+    }
+    const sp = actx.createScriptProcessor(2048, 1, 2);
+    audioGain = actx.createGain();
+    audioGain.gain.value = 1;
+    sp.onaudioprocess = (ev) => {
+      const l = ev.outputBuffer.getChannelData(0);
+      const r = ev.outputBuffer.getChannelData(1);
+      let i = 0;
+      while (i < l.length && audioQ.length) {
+        const c = audioQ[0];
+        const total = c.data.length / 2;
+        const n = Math.min(l.length - i, total - c.off);
+        for (let k = 0; k < n; k++) {
+          l[i + k] = c.data[(c.off + k) * 2] / 32768;
+          r[i + k] = c.data[(c.off + k) * 2 + 1] / 32768;
+        }
+        c.off += n;
+        i += n;
+        if (c.off >= total) audioQ.shift();
+      }
+      for (; i < l.length; i++) { l[i] = 0; r[i] = 0; }
+    };
+    const osc = actx.createOscillator();
+    const silent = actx.createGain();
+    silent.gain.value = 0;
+    osc.connect(silent);
+    silent.connect(sp);
+    sp.connect(audioGain);
+    audioGain.connect(actx.destination);
+    osc.start();
+    if (actx.state === 'suspended') actx.resume();
+    connectAudio();
+  }
+
+  // 浏览器要求先有用户手势才允许出声；点任意位置都会尝试启用一次
+  window.addEventListener('pointerdown', ensureAudio, { once: false });
+
   (async () => {
     await loadScreens();
     await loadTune();
     if (!sid) sid = BOT_SID;
     await start();
+    ensureAudio();
   })();
 </script>
 </body>

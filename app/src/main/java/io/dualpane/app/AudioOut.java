@@ -1,15 +1,37 @@
 package io.dualpane.app;
 
+import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
 
+import java.util.concurrent.CopyOnWriteArrayList;
+
 /**
- * 主机侧音频：把当前内核的输出写到 AudioTrack。
- * melonDS 是 48kHz，3DS 的 DSP 是 32728Hz —— 采样率由 CoreSource 自己报。
- * 音频只在主机生成一份，副屏端不出声（与策划案里「音频单一来源」一致）。
+ * 主机侧音频 + 分发音（0.1.137）。
+ *
+ * 内核的 PCM 队列只能被读一次，所以这里必须是唯一消费者：读出来以后按
+ * {@link #route()} 决定「本机放 / 远端推 / 两端都放」。以前副屏只能静音，
+ * 就是因为没有再分发这一层，谁去读谁就独占音频流。
+ *
+ * 路由存在 dp_pref 的 audioOut：0=仅主机 1=仅副屏 2=两端。
  */
 final class AudioOut {
+
+    static final int OUT_HOST = 0;
+    static final int OUT_REMOTE = 1;
+    static final int OUT_BOTH = 2;
+
+    /** 远端分发口：每读出一块 PCM 就回调一次（不要在里面做耗时操作）。 */
+    interface Sink {
+        void onPcm(short[] buf, int frames, int rate);
+    }
+
+    private static final CopyOnWriteArrayList<Sink> sinks = new CopyOnWriteArrayList<>();
+    private static volatile AudioOut current;
+
+    /** 音频抽样率随内核变（melonDS 48k / 3DS 32728），远端也要用它初始化 AudioContext。 */
+    static int currentRate = 48000;
 
     private static final int FRAMES = 512; // 单次读入的帧数（小块+更厚的硬件缓冲，抖动更小）
 
@@ -17,11 +39,47 @@ final class AudioOut {
     private Thread thread;
     private volatile boolean running;
     private CoreSource core;
+    private volatile boolean hostAudible = true;
+
+    static void addSink(Sink s) {
+        if (s != null && !sinks.contains(s)) sinks.add(s);
+    }
+
+    static void removeSink(Sink s) {
+        sinks.remove(s);
+    }
+
+    static int route() {
+        Context c = DualPaneApp.context();
+        if (c == null) return OUT_HOST;
+        return c.getSharedPreferences("dp_pref", Context.MODE_PRIVATE)
+                .getInt("audioOut", OUT_HOST);
+    }
+
+    static String routeName(int r) {
+        switch (r) {
+            case OUT_REMOTE: return "仅副屏";
+            case OUT_BOTH: return "两端都放";
+            default: return "仅主机";
+        }
+    }
+
+    /** 改路由：落盘 + 立刻作用于正在播的那一路（不用重载 ROM）。 */
+    static void setRoute(int r) {
+        Context c = DualPaneApp.context();
+        if (c != null) {
+            c.getSharedPreferences("dp_pref", Context.MODE_PRIVATE).edit()
+                    .putInt("audioOut", r < 0 || r > OUT_BOTH ? OUT_HOST : r).apply();
+        }
+        AudioOut a = current;
+        if (a != null) a.applyRoute();
+    }
 
     void start(CoreSource core) {
         stop();
         this.core = core;
         int rate = core != null ? core.audioSampleRate() : 48000;
+        currentRate = rate;
         try {
             int minBuf = AudioTrack.getMinBufferSize(rate,
                     AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
@@ -49,16 +107,27 @@ final class AudioOut {
             return;
         }
 
+        applyRoute();
         running = true;
+        current = this;
         short[] buffer = new short[FRAMES * 2];
         thread = new Thread(() -> {
             while (running) {
                 int n = this.core == null ? 0 : this.core.readAudio(buffer, FRAMES);
                 if (n > 0) {
-                    try {
-                        track.write(buffer, 0, n * 2, AudioTrack.WRITE_BLOCKING);
-                    } catch (Exception e) {
-                        break;
+                    if (hostAudible) {
+                        try {
+                            track.write(buffer, 0, n * 2, AudioTrack.WRITE_BLOCKING);
+                        } catch (Exception e) {
+                            break;
+                        }
+                    }
+                    if (!sinks.isEmpty() && remoteAudible()) {
+                        for (Sink s : sinks) {
+                            try {
+                                s.onPcm(buffer, n, rate);
+                            } catch (Throwable ignored) {}
+                        }
                     }
                 } else {
                     try {
@@ -73,8 +142,30 @@ final class AudioOut {
         thread.start();
     }
 
+    private static boolean remoteAudible() {
+        int r = route();
+        return r == OUT_REMOTE || r == OUT_BOTH;
+    }
+
+    /** 路由变化时只调音量门，不重建 AudioTrack（重建会「咔」一声）。 */
+    private void applyRoute() {
+        int r = route();
+        hostAudible = (r == OUT_HOST || r == OUT_BOTH);
+        AudioTrack t = track;
+        if (t != null) {
+            try {
+                if (hostAudible) {
+                    if (t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) t.play();
+                } else {
+                    if (t.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) t.pause();
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
     void stop() {
         running = false;
+        if (current == this) current = null;
         if (thread != null) {
             Thread t = thread;
             thread = null;

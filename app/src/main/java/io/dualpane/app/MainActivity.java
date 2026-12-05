@@ -74,6 +74,7 @@ public class MainActivity extends Activity {
     private TextView deviceText;
     private TextView qrTip;
     private Button protoBtn;
+    private Button audioBtn;
     private Button backBtn;
     private android.view.View homePage;
     private android.view.View pageSettings;
@@ -423,6 +424,15 @@ public class MainActivity extends Activity {
         protoLp.topMargin = 8;
         sec_stream.addView(protoBtn, protoLp);
         refreshProtoLabel();
+
+        // 0.1.137：声音从哪端出。主机 / 副屏 / 两端，改了立刻生效，不用重载 ROM。
+        audioBtn = button("", v -> cycleAudioRoute());
+        LinearLayout.LayoutParams audioLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        audioLp.gravity = Gravity.CENTER_HORIZONTAL;
+        audioLp.topMargin = 8;
+        sec_stream.addView(audioBtn, audioLp);
+        refreshAudioLabel();
 
         deviceText = new TextView(this);
         deviceText.setTextColor(UI_ACCENT);
@@ -2374,6 +2384,19 @@ public class MainActivity extends Activity {
                 .getBoolean("streamRtc", true);
         protoBtn.setText(rtc ? "副屏协议：WebRTC（低延迟 60fps）"
                 : "副屏协议：MJPEG（兼容老设备）");
+    }
+
+    private void refreshAudioLabel() {
+        if (audioBtn == null) return;
+        audioBtn.setText("声音输出：" + AudioOut.routeName(AudioOut.route()));
+    }
+
+    /** 仅主机 → 仅副屏 → 两端 → 仅主机，循环。改完立刻作用于正在播的那一路。 */
+    private void cycleAudioRoute() {
+        int next = (AudioOut.route() + 1) % 3;
+        AudioOut.setRoute(next);
+        refreshAudioLabel();
+        Toast.makeText(this, "声音输出：" + AudioOut.routeName(next), Toast.LENGTH_SHORT).show();
     }
 
     private void toggleStreamProto() {

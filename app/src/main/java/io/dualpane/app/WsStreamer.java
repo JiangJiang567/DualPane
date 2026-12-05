@@ -57,9 +57,24 @@ final class WsStreamer {
         }
     }
 
-    private static void writeFrame(OutputStream out, byte[] payload) throws IOException {
+    /** 二进制帧（音频块也走这里）。 */
+    static void writeBinary(OutputStream out, byte[] payload) throws IOException {
         out.write(0x82); // FIN + binary
-        int len = payload.length;
+        writeLength(out, payload.length);
+        out.write(payload);
+        out.flush();
+    }
+
+    /** 文本帧：/ws-audio 的第一条是 {"rate":48000,"ch":2}。 */
+    static void writeText(OutputStream out, String text) throws IOException {
+        byte[] payload = text.getBytes(StandardCharsets.UTF_8);
+        out.write(0x81); // FIN + text
+        writeLength(out, payload.length);
+        out.write(payload);
+        out.flush();
+    }
+
+    private static void writeLength(OutputStream out, int len) throws IOException {
         if (len < 126) {
             out.write(len);
         } else if (len < 65536) {
@@ -70,8 +85,10 @@ final class WsStreamer {
             out.write(127);
             for (int shift = 56; shift >= 0; shift -= 8) out.write((len >> shift) & 0xFF);
         }
-        out.write(payload);
-        out.flush();
+    }
+
+    private static void writeFrame(OutputStream out, byte[] payload) throws IOException {
+        writeBinary(out, payload);
     }
 
     /** 读一个客户端帧（通常是 ping/close），只做最小处理，避免 TCP 缓冲区塞满。 */

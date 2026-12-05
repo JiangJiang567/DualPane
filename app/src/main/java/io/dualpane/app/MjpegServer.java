@@ -124,6 +124,7 @@ public final class MjpegServer {
 
     public void start() {
         instance = this;
+        RemoteAudio.ensureAttached();   // 0.1.137：接上远端音频分发口（不占资源，没客户端就空转）
         Thread producer = new Thread(this::produceFrames, "frame-producer");
         producer.setDaemon(true);
         producer.start();
@@ -347,7 +348,11 @@ public final class MjpegServer {
             String path = requestLine.split(" ")[1];
             OutputStream out = socket.getOutputStream();
 
-            if (path.startsWith("/ws") && WsStreamer.isWebSocket(upgrade) && wsKey != null) {
+            if (path.startsWith("/ws-audio") && WsStreamer.isWebSocket(upgrade) && wsKey != null) {
+                // 0.1.137：副屏声音。裸 PCM 二进制帧，先发一条 JSON 头说明采样率/声道。
+                WsStreamer.handshake(out, wsKey);
+                RemoteAudio.get().accept(out);
+            } else if (path.startsWith("/ws") && WsStreamer.isWebSocket(upgrade) && wsKey != null) {
                 WsStreamer.handshake(out, wsKey);
                 WsStreamer.pump(out, this, resolveSid(path), in);
             } else if (path.startsWith("/rtc-page")) {
