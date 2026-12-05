@@ -70,6 +70,22 @@ public final class MjpegServer {
         pushUnion();
     }
 
+    /**
+     * 0.1.138 虚拟手柄：按席位存掩码。
+     * 现在内核只有一个手柄端口，所以只有 P1 会真正送进核心；
+     * P2~P4 先记着，等 libretro 多端口核心接进来直接可用。
+     */
+    static void setPadMask(int slot, int mask) {
+        MjpegServer s = instance;
+        if (s == null) return;
+        if (slot < 1 || slot > Devices.MAX_SLOT) slot = 1;
+        String k = "pad" + slot;
+        if (mask == 0) s.keyMasks.remove(k);
+        else s.keyMasks.put(k, mask);
+        s.keyTimes.put(k, System.currentTimeMillis());
+        pushUnion();
+    }
+
     private static void pushUnion() {
         MjpegServer s = instance;
         int client = s != null ? s.unionKeyMask() : 0;
@@ -290,6 +306,7 @@ public final class MjpegServer {
                 // 这里不能直接 compress：Bitmap 为 null 时会抛 NPE，把整个推流线程打死（0.1.39 真机就是这么死的）。
                 android.graphics.Bitmap bmp = c.frame(sid);
                 if (bmp != null) {
+                    FlashMark.apply(bmp);
                     latestBySid.put(sid, compress(bmp));
                 }
             }
@@ -371,6 +388,27 @@ public final class MjpegServer {
                 respond(out, "text/html; charset=utf-8", readAsset("web/ws.html"));
             } else if (path.startsWith("/stream")) {
                 streamMjpeg(out, resolveSid(path));
+            } else if (path.startsWith("/api/time")) {
+                // 0.1.138：给副屏做时钟对齐（延迟标尺/音画同步都靠它）
+                respond(out, "text/plain; charset=utf-8",
+                        String.valueOf(android.os.SystemClock.elapsedRealtime()).getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/api/flash")) {
+                readBody(in, contentLength);
+                FlashMark.request();
+                respond(out, "text/plain; charset=utf-8", "ok".getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/api/device/hello")) {
+                String form = new String(readBody(in, contentLength), StandardCharsets.UTF_8);
+                respond(out, "application/json; charset=utf-8",
+                        Devices.handleHello(form).getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/api/device/role")) {
+                String form = new String(readBody(in, contentLength), StandardCharsets.UTF_8);
+                respond(out, "application/json; charset=utf-8",
+                        Devices.handleRole(form).getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/api/devices")) {
+                respond(out, "application/json; charset=utf-8",
+                        Devices.listJson().getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/pad-page")) {
+                respond(out, "text/html; charset=utf-8", readAsset("web/pad.html"));
             } else if (path.startsWith("/api/touch")) {
                 byte[] body = readBody(in, contentLength);
                 handleTouch(out, body);
@@ -827,7 +865,10 @@ public final class MjpegServer {
         long now = System.currentTimeMillis();
         int out = 0;
         for (Map.Entry<String, Integer> e : keyMasks.entrySet()) {
-            Long t = keyTimes.get(e.getKey());
+            String k = e.getKey();
+            // 只有 P1 有对应的内核端口；P2~P4 等多端口核心
+            if (k.startsWith("pad") && !"pad1".equals(k)) continue;
+            Long t = keyTimes.get(k);
             if (t != null && now - t < 10_000) out |= e.getValue();
         }
         return out;

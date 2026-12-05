@@ -75,6 +75,7 @@ public class MainActivity extends Activity {
     private TextView qrTip;
     private Button protoBtn;
     private Button audioBtn;
+    private Button devBtn;
     private Button backBtn;
     private android.view.View homePage;
     private android.view.View pageSettings;
@@ -2397,6 +2398,45 @@ public class MainActivity extends Activity {
         AudioOut.setRoute(next);
         refreshAudioLabel();
         Toast.makeText(this, "声音输出：" + AudioOut.routeName(next), Toast.LENGTH_SHORT).show();
+    }
+
+    private void refreshDeviceLabel() {
+        if (devBtn == null) return;
+        int n = Devices.snapshot().size();
+        devBtn.setText(n == 0 ? "已连接设备：无（副屏打开网页后自动登记）"
+                : "已连接设备：" + n + " 台（点此分配角色）");
+    }
+
+    /** 角色分配：显示设备 / 手柄 P1~P4。点一下轮换，改完立刻回到列表。 */
+    private void showDeviceRoles() {
+        java.util.List<Devices.Dev> list = Devices.snapshot();
+        if (list.isEmpty()) {
+            Toast.makeText(this, "还没有设备接入：副屏用浏览器打开地址就会自动登记",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] items = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            Devices.Dev d = list.get(i);
+            String role;
+            if (d.role >= 1) role = "虚拟手柄 P" + d.role;
+            else role = "display".equals(d.kind) ? "显示设备" : "显示设备（未分配）";
+            items[i] = d.name + "  ·  " + role + "\n点一下切换角色";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("设备与角色（点一下切换）")
+                .setItems(items, (dlg, which) -> {
+                    Devices.Dev d = list.get(which);
+                    int next = (d.role + 1) % 5;   // 显示 → P1 → P2 → P3 → P4 → 显示
+                    Devices.handleRole("id=" + d.id + "&role=" + next);
+                    refreshDeviceLabel();
+                    Toast.makeText(this, d.name + " → "
+                                    + (next == 0 ? "显示设备" : "虚拟手柄 P" + next),
+                            Toast.LENGTH_SHORT).show();
+                    showDeviceRoles();
+                })
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     private void toggleStreamProto() {

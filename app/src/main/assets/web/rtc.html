@@ -7,7 +7,11 @@
 <style>
   html, body { margin: 0; padding: 0; background: #000; height: 100%; overflow: hidden; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
-  #bar { position: fixed; right: 8px; top: 8px; z-index: 10; display: flex; gap: 6px; }
+  #bar { position: fixed; right: 8px; top: 8px; z-index: 10; display: none; flex-wrap: wrap; gap: 6px; max-width: 240px; justify-content: flex-end; }
+  #bar.open { display: flex; }
+  #menuBtn { position: fixed; right: 8px; top: 8px; z-index: 12; width: 40px; height: 40px;
+    border-radius: 50%; border: 1px solid #445; background: rgba(18,20,24,.86);
+    color: #7CFF9B; font: 18px monospace; }
   #bar button { padding: 6px 10px; border-radius: 8px; border: 1px solid #444;
     background: rgba(20,20,20,.8); color: #7CFF9B; font: 13px monospace; }
   #bar button.on { border-color: #7CFF9B; }
@@ -43,11 +47,14 @@
 </head>
 <body>
 <canvas id="cv"></canvas>
+<button id="menuBtn">☰</button>
 <div id="bar">
   <button id="btnTop">上屏</button>
   <button id="btnBottom">下屏</button>
   <button id="padBtn">按钮</button>
   <button id="tuneBtn">手感</button>
+  <button id="latBtn">测延迟</button>
+  <button id="padMode">手柄模式</button>
   <button id="fs">全屏</button>
   <button id="mjpeg">MJPEG</button>
 </div>
@@ -56,6 +63,8 @@
   <input type="range" id="dz" min="0" max="0.4" step="0.01" value="0.10">
   <label>平滑 <span class="val" id="smVal">0.35</span></label>
   <input type="range" id="sm" min="0" max="0.95" step="0.05" value="0.35">
+  <label>音频延迟 <span class="val" id="adVal">0</span> ms</label>
+  <input type="range" id="ad" min="0" max="250" step="10" value="0">
 </div>
 <div id="pad">
   <div id="shoulders">
@@ -133,6 +142,8 @@
   let totalFrames = 0;
   let lastFpsAt = Date.now();
   let startedAt = 0;
+  let lastRect = null;      // 视频在 canvas 上的绘制矩形（延迟标尺采样点）
+  let audioDelayMs = 0;     // 音频额外延迟，用来对齐「声音比画面早到」的差值
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -215,9 +226,11 @@
           if (v.videoWidth) {
             const scale = Math.min(cv.width / v.videoWidth, cv.height / v.videoHeight);
             const w = v.videoWidth * scale, h = v.videoHeight * scale;
+            const dx = (cv.width - w) / 2, dy = (cv.height - h) / 2;
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, cv.width, cv.height);
-            ctx.drawImage(v, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
+            ctx.drawImage(v, dx, dy, w, h);
+            lastRect = { x: dx, y: dy, w: w, h: h };   // 延迟标尺采样用
             frames++;
             totalFrames++;
           }
@@ -394,6 +407,7 @@
   // 协议：第一条是文本 JSON {rate,ch}，之后全是 16bit 小端交错立体声块（1024 帧≈21ms）。
   // 策略和视频一样「丢旧不排队」：队列超过 6 块就丢最旧的，避免声音越放越晚。
   let audioWs = null, actx = null, audioRate = 48000, audioGain = null;
+  let audioHoldUntil = 0;
   const audioQ = [];
 
   function connectAudio() {
@@ -435,6 +449,12 @@
     sp.onaudioprocess = (ev) => {
       const l = ev.outputBuffer.getChannelData(0);
       const r = ev.outputBuffer.getChannelData(1);
+      // 音画同步：先把声音压住 audioDelayMs，让音频和视频落在同一时刻
+      if (!audioHoldUntil && audioQ.length) audioHoldUntil = actx.currentTime + audioDelayMs / 1000;
+      if (audioHoldUntil && actx.currentTime < audioHoldUntil) {
+        l.fill(0); r.fill(0);
+        return;
+      }
       let i = 0;
       while (i < l.length && audioQ.length) {
         const c = audioQ[0];
@@ -464,6 +484,91 @@
 
   // 浏览器要求先有用户手势才允许出声；点任意位置都会尝试启用一次
   window.addEventListener('pointerdown', ensureAudio, { once: false });
+
+  // ---- 单一入口：副屏所有按钮收进 ☰，需要时才展开 ----
+  const menuBtn = document.getElementById('menuBtn');
+  const barEl = document.getElementById('bar');
+  menuBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    barEl.classList.toggle('open');
+    menuBtn.textContent = barEl.classList.contains('open') ? '×' : '☰';
+  });
+
+  // ---- 延迟标尺：主机在画面上闪一块白，客户端测「点下去到看见」的整段耗时 ----
+  function sampleFlash() {
+    if (!lastRect) return false;
+    const x = Math.round(lastRect.x + lastRect.w * 0.05);
+    const y = Math.round(lastRect.y + lastRect.h * 0.05);
+    try {
+      const d = ctx.getImageData(x, y, 1, 1).data;
+      return d[0] > 200 && d[1] > 200 && d[2] > 200;
+    } catch (_) { return false; }
+  }
+
+  function measureOnce() {
+    return new Promise(resolve => {
+      const t0 = performance.now();
+      fetch('/api/flash', { method: 'POST' }).catch(() => {});
+      const deadline = t0 + 2500;
+      const tick = () => {
+        if (sampleFlash()) { resolve(performance.now() - t0); return; }
+        if (performance.now() > deadline) { resolve(-1); return; }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  }
+
+  async function runLatency() {
+    hud.textContent = '延迟测试中…';
+    const vals = [];
+    for (let i = 0; i < 5; i++) {
+      const v = await measureOnce();
+      if (v > 0) vals.push(v);
+      await new Promise(r => setTimeout(r, 180));
+    }
+    if (!vals.length) { hud.textContent = '测不到标记（画面可能暂停）'; return; }
+    vals.sort((a, b) => a - b);
+    const mid = vals[Math.floor(vals.length / 2)];
+    const suggest = Math.max(0, Math.min(250, Math.round(mid - 40)));
+    hud.textContent = `延迟 ${mid.toFixed(0)}ms（最好 ${vals[0].toFixed(0)}ms）· 建议音频延迟 ${suggest}ms`;
+    ad.value = String(suggest);
+    adVal.textContent = String(suggest);
+    audioDelayMs = suggest;
+    audioHoldUntil = 0;
+  }
+
+  document.getElementById('latBtn').addEventListener('click', e => { e.stopPropagation(); runLatency(); });
+  document.getElementById('padMode').addEventListener('click', e => {
+    e.stopPropagation();
+    location.href = '/pad-page?player=' + (localStorage.getItem('dp_slot') || '1');
+  });
+
+  // ---- 音频延迟滑杆（音画同步）----
+  const ad = document.getElementById('ad');
+  const adVal = document.getElementById('adVal');
+  ad.addEventListener('input', () => {
+    audioDelayMs = +ad.value;
+    adVal.textContent = ad.value;
+    audioHoldUntil = 0;
+  });
+
+  // ---- 报到：主机能看到这台设备，并给它分配角色 ----
+  let devId = localStorage.getItem('dp_dev_id');
+  if (!devId) {
+    devId = 'd' + Math.random().toString(36).slice(2, 8);
+    localStorage.setItem('dp_dev_id', devId);
+  }
+  function hello() {
+    fetch('/api/device/hello', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'id=' + encodeURIComponent(devId) + '&kind=display&name=' +
+        encodeURIComponent((navigator.userAgent.match(/(Android|iPhone|iPad|Windows|Mac)/) || ['设备'])[0])
+    }).catch(() => {});
+  }
+  hello();
+  setInterval(hello, 8000);
 
   (async () => {
     await loadScreens();

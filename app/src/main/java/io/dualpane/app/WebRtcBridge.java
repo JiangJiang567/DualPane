@@ -224,6 +224,7 @@ final class WebRtcBridge {
                             Bitmap src = core.frame(s.sid);
                             if (src == null) src = core.top();
                             if (src != null && s.capturer != null) {
+                                FlashMark.apply(src);
                                 s.capturer.push(src, System.nanoTime());
                             }
                         } catch (Throwable ignored) {}
@@ -276,6 +277,11 @@ final class WebRtcBridge {
                             (float) obj.optDouble("y", 0));
                     stickCore.setCirclePad(tuned[0], tuned[1]);
                 }
+                return;
+            }
+            if ("pad".equals(type)) {
+                // 虚拟手柄：slot 1~4，主机按席位存掩码（多端口核心到位后逐路下发）
+                MjpegServer.setPadMask(obj.optInt("slot", 1), obj.optInt("m", 0));
                 return;
             }
             if ("key".equals(type)) {

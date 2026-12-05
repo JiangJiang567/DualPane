@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>DualPane 虚拟手柄</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #08090B; overflow: hidden;
+    -webkit-user-select: none; user-select: none; touch-action: none;
+    font: 14px/1.4 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #hud { position: fixed; left: 10px; top: 8px; color: #7CFF9B; font: 12px monospace; opacity: .8; }
+  #slot { position: fixed; right: 10px; top: 8px; display: flex; gap: 6px; z-index: 5; }
+  #slot button { padding: 6px 10px; border-radius: 8px; border: 1px solid #3a4450;
+    background: rgba(20,24,28,.9); color: #CFE; font: 12px monospace; }
+  #slot button.on { border-color: #7CFF9B; color: #7CFF9B; }
+  .pad { position: fixed; display: grid; gap: 10px; }
+  .btn { display: flex; align-items: center; justify-content: center;
+    border-radius: 16px; border: 1px solid #3B4654; color: #E8F0F8;
+    background: radial-gradient(circle at 30% 25%, #2A333D, #161B21);
+    box-shadow: 0 2px 0 #0B0E12; touch-action: none; }
+  .btn.pressed { background: radial-gradient(circle at 30% 25%, #3A6E4F, #1C3A28);
+    border-color: #7CFF9B; color: #CFFFE0; transform: translateY(1px); }
+  /* 十字键 */
+  #dpad { left: 18px; bottom: 42px; grid-template-columns: repeat(3, 76px); grid-template-rows: repeat(3, 76px); }
+  #dpad .btn { border-radius: 14px; font-size: 22px; }
+  #dpad .up { grid-area: 1 / 2; }
+  #dpad .left { grid-area: 2 / 1; }
+  #dpad .right { grid-area: 2 / 3; }
+  #dpad .down { grid-area: 3 / 2; }
+  /* ABXY */
+  #abxy { right: 18px; bottom: 42px; grid-template-columns: repeat(3, 76px); grid-template-rows: repeat(3, 76px); }
+  #abxy .btn { border-radius: 50%; font-size: 20px; font-weight: 600; }
+  #abxy .x { grid-area: 1 / 2; }
+  #abxy .y { grid-area: 2 / 1; }
+  #abxy .a { grid-area: 2 / 3; }
+  #abxy .b { grid-area: 3 / 2; }
+  /* 肩键 */
+  #shoulders { position: fixed; left: 0; right: 0; top: 52px; display: flex;
+    justify-content: space-between; padding: 0 18px; }
+  #shoulders .btn { width: 110px; height: 46px; border-radius: 12px; font-size: 15px; }
+  /* 中键 */
+  #mid { position: fixed; left: 50%; transform: translateX(-50%); bottom: 34px; display: flex; gap: 14px; }
+  #mid .btn { width: 96px; height: 40px; border-radius: 20px; font-size: 12px; letter-spacing: 1px; }
+  /* 摇杆：滑动区 */
+  #stick { position: fixed; left: 50%; transform: translateX(-50%); bottom: 96px;
+    width: 150px; height: 150px; border-radius: 50%; border: 1px solid #2E3742;
+    background: rgba(20,24,30,.55); touch-action: none; }
+  #knob { position: absolute; left: 50%; top: 50%; width: 62px; height: 62px; margin: -31px 0 0 -31px;
+    border-radius: 50%; border: 1px solid #7CFF9B; background: rgba(124,255,155,.22); }
+  #toast { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    padding: 10px 16px; border-radius: 10px; background: rgba(0,0,0,.8);
+    color: #7CFF9B; font: 13px monospace; display: none; z-index: 9; }
+</style>
+</head>
+<body>
+<div id="hud">虚拟手柄 · 连接中…</div>
+<div id="slot">
+  <button data-p="1">P1</button>
+  <button data-p="2">P2</button>
+  <button data-p="3">P3</button>
+  <button data-p="4">P4</button>
+</div>
+
+<div id="shoulders">
+  <div class="btn" data-bit="512">L</div>
+  <div class="btn" data-bit="256">R</div>
+</div>
+
+<div class="pad" id="dpad">
+  <div class="btn up" data-bit="64">▲</div>
+  <div class="btn left" data-bit="32">◀</div>
+  <div class="btn right" data-bit="16">▶</div>
+  <div class="btn down" data-bit="128">▼</div>
+</div>
+
+<div id="stick"><div id="knob"></div></div>
+
+<div class="pad" id="abxy">
+  <div class="btn x" data-bit="1024">X</div>
+  <div class="btn y" data-bit="2048">Y</div>
+  <div class="btn a" data-bit="1">A</div>
+  <div class="btn b" data-bit="2">B</div>
+</div>
+
+<div id="mid">
+  <div class="btn" data-bit="4">SELECT</div>
+  <div class="btn" data-bit="8">START</div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+  // ---- 席位 ----
+  const params = new URLSearchParams(location.search);
+  let slot = parseInt(params.get('player') || localStorage.getItem('dp_slot') || '1', 10);
+  if (!(slot >= 1 && slot <= 4)) slot = 1;
+
+  const hud = document.getElementById('hud');
+  const toastEl = document.getElementById('toast');
+  let toastTimer = 0;
+  function toast(s) {
+    toastEl.textContent = s; toastEl.style.display = 'block';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.style.display = 'none'; }, 1200);
+  }
+
+  // 设备 id 持久化，主机按 id 记角色
+  let devId = localStorage.getItem('dp_dev_id');
+  if (!devId) {
+    devId = 'd' + Math.random().toString(36).slice(2, 8);
+    localStorage.setItem('dp_dev_id', devId);
+  }
+
+  let keyMask = 0;
+  let inflight = false;
+  let pendingMask = -1;
+
+  // 按键上报：合并连续变化，保证不丢最后一次状态
+  function push() {
+    pendingMask = keyMask;
+    if (inflight) return;
+    flush();
+  }
+  function flush() {
+    const m = pendingMask;
+    pendingMask = -1;
+    inflight = true;
+    fetch('/api/key', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'cid=pad' + slot + '&mask=' + m
+    }).then(() => {
+      inflight = false;
+      if (pendingMask >= 0) flush();
+    }).catch(() => {
+      inflight = false;
+      hud.textContent = '虚拟手柄 · 断线重试中';
+      setTimeout(push, 800);
+    });
+  }
+
+  function refreshSlotUI() {
+    document.querySelectorAll('#slot button').forEach(b => {
+      b.classList.toggle('on', parseInt(b.dataset.p, 10) === slot);
+    });
+    localStorage.setItem('dp_slot', String(slot));
+    hud.textContent = '虚拟手柄 · P' + slot;
+  }
+
+  document.querySelectorAll('#slot button').forEach(b => {
+    b.addEventListener('click', () => {
+      // 换席位前把旧席位的按键全部松开，别留在那儿卡键
+      clientMask(0);
+      slot = parseInt(b.dataset.p, 10);
+      clientMask(keyMask);
+      refreshSlotUI();
+      toast('已切换为 P' + slot);
+      hello();
+    });
+  });
+
+  function clientMask(m) {
+    fetch('/api/key', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'cid=pad' + slot + '&mask=' + m
+    }).catch(() => {});
+  }
+
+  document.querySelectorAll('[data-bit]').forEach(el => {
+    const bit = parseInt(el.dataset.bit, 10);
+    const down = ev => {
+      ev.preventDefault(); ev.stopPropagation();
+      el.classList.add('pressed');
+      keyMask |= bit; push();
+    };
+    const up = ev => {
+      ev.preventDefault(); ev.stopPropagation();
+      el.classList.remove('pressed');
+      keyMask &= ~bit; push();
+    };
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('pointerleave', up);
+  });
+
+  // ---- 摇杆：直接把归一化坐标发给内核 ----
+  const stick = document.getElementById('stick');
+  const knob = document.getElementById('knob');
+  let stickId = null;
+  function stickMove(ev) {
+    const r = stick.getBoundingClientRect();
+    let x = (ev.clientX - r.left - r.width / 2) / (r.width / 2);
+    let y = -(ev.clientY - r.top - r.height / 2) / (r.height / 2);
+    const len = Math.hypot(x, y);
+    if (len > 1) { x /= len; y /= len; }
+    knob.style.transform = `translate(${x * 44}px, ${-y * 44}px)`;
+    fetch('/api/stick', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'x=' + x.toFixed(3) + '&y=' + y.toFixed(3)
+    }).catch(() => {});
+  }
+  stick.addEventListener('pointerdown', ev => {
+    stickId = ev.pointerId;
+    try { stick.setPointerCapture(stickId); } catch (_) {}
+    stickMove(ev);
+  });
+  stick.addEventListener('pointermove', ev => { if (ev.pointerId === stickId) stickMove(ev); });
+  const stickEnd = ev => {
+    if (ev.pointerId !== stickId) return;
+    stickId = null;
+    knob.style.transform = '';
+    fetch('/api/stick', { method: 'POST', body: 'x=0&y=0' }).catch(() => {});
+  };
+  stick.addEventListener('pointerup', stickEnd);
+  stick.addEventListener('pointercancel', stickEnd);
+
+  // ---- 报到 + 心跳 ----
+  function hello() {
+    fetch('/api/device/hello', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'id=' + encodeURIComponent(devId)
+        + '&kind=pad&name=' + encodeURIComponent('虚拟手柄 P' + slot)
+        + '&player=' + slot
+    }).catch(() => {});
+  }
+
+  refreshSlotUI();
+  hello();
+  setInterval(hello, 5000);
+
+  // 页面被切后台/关闭时把按键全松开，避免主机卡键
+  window.addEventListener('pagehide', () => {
+    keyMask = 0;
+    try {
+      navigator.sendBeacon('/api/key', 'cid=pad' + slot + '&mask=0');
+    } catch (_) { clientMask(0); }
+  });
+</script>
+</body>
+</html>
