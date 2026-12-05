@@ -13331,18 +13331,27 @@
       __publicField(this, "fixedDt");
       __publicField(this, "frame", (now) => {
         if (!this.running) return;
-        let dt = now - this.lastTime;
-        this.lastTime = now;
-        if (dt > 250) dt = 250;
-        this.acc += dt;
-        let steps = 0;
-        while (this.acc >= this.fixedDt && steps < 5) {
-          this.update(this.fixedDt, now);
-          this.acc -= this.fixedDt;
-          steps++;
+        // 【0.1.134+lib6】主循环必须不死。
+        // 以前 render 一抛错，下面的 requestAnimationFrame 就再也不会被排上，
+        // 实机表现就是「画面全黑 + 倒计时 3 一直挂在那不消失」。
+        // 现在异常只上报并把栈画到屏幕上，循环照常往下走。
+        try {
+          let dt = now - this.lastTime;
+          this.lastTime = now;
+          if (dt > 250) dt = 250;
+          this.acc += dt;
+          let steps = 0;
+          while (this.acc >= this.fixedDt && steps < 5) {
+            this.update(this.fixedDt, now);
+            this.acc -= this.fixedDt;
+            steps++;
+          }
+          if (this.acc > this.fixedDt) this.acc = 0;
+          this.render(now);
+        } catch (e) {
+          if (window.__dpShowErr) window.__dpShowErr('主循环异常：' + (e && (e.stack || e.message) || e));
+          try { console.error('[DP] 主循环异常', e); } catch (_) {}
         }
-        if (this.acc > this.fixedDt) this.acc = 0;
-        this.render(now);
         this.rafId = requestAnimationFrame(this.frame);
       });
       this.fixedDt = fixedDt;
@@ -16377,6 +16386,24 @@
       }
     }
   );
+  /* 【0.1.134+lib6】看门狗：防「倒计时框挂着不走」和「画布 0 尺寸」两类假死。
+     主循环已经 try/catch 了，但安卓 WebView 里还有两种真实情况会让人以为卡死：
+     1) rAF 被系统降频/暂停过，countdownEnd 早过了却没人推进 —— 这里按墙钟强推 ready；
+     2) 容器的布局还没算出来，canvas 是 0×0，画什么都看不见 —— 这直接报到错误条上。 */
+  setInterval(function () {
+    try {
+      if (game.phase === 'countdown' && countdownEnd > 0 && performance.now() > countdownEnd + 400) {
+        game.phase = 'ready';
+        if (countdownEl) countdownEl.classList.add('hidden');
+        try { console.warn('[DP] 倒计时超时未结束，已强制进入可操作'); } catch (_) {}
+      }
+      var cvv = document.getElementById('game-canvas');
+      if (cvv && (!cvv.width || !cvv.height) && window.__dpShowErr) {
+        window.__dpShowErr('画布尺寸为 0：' + cvv.width + '×' + cvv.height + '（容器布局没算出来，所以一片空白）');
+      }
+    } catch (_) {}
+  }, 500);
+
   document.getElementById("start-play").addEventListener("click", () => openLevelPanel("builtin"));
   document.getElementById("start-breath").addEventListener("click", () => openPracticeSetup("breath"));
   document.getElementById("start-snake").addEventListener("click", () => openPracticeSetup("snake"));
