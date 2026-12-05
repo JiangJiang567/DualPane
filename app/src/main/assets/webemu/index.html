@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>DualPane · 浏览器内核通道</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 14px 14px 40px; background: #0b0d10; color: #e8eef6;
+    font: 14px/1.6 -apple-system, "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+  }
+  h1 { font-size: 17px; margin: 0 0 2px; }
+  .sub { color: #8aa0b8; font-size: 12px; margin-bottom: 12px; }
+  .card { background: #14181e; border: 1px solid #232a33; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ok { color: #7fcf8f; }
+  .bad { color: #ff9b9b; }
+  .muted { color: #8aa0b8; }
+  .sys { margin: 14px 0 6px; font-weight: 600; color: #cfdcec; }
+  .sys small { font-weight: 400; color: #8aa0b8; margin-left: 6px; }
+  .item {
+    background: #161b22; border: 1px solid #242c36; border-radius: 8px;
+    padding: 9px 10px; margin: 5px 0; display: flex; gap: 10px; align-items: center;
+  }
+  .item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .meta { color: #8aa0b8; font-size: 11px; }
+  button {
+    background: #2a6df4; color: #fff; border: 0; border-radius: 7px;
+    padding: 7px 12px; font-size: 13px; font-weight: 600;
+  }
+  button.ghost { background: #222a34; color: #cfdcec; }
+  button:disabled { background: #232a33; color: #6b7a8a; }
+  pre { background: #0e1218; border: 1px solid #1e252e; border-radius: 8px; padding: 10px; overflow: auto; font-size: 12px; }
+</style>
+</head>
+<body>
+  <h1>DualPane · 浏览器内核通道</h1>
+  <div class="sub">B 通道骨架（0.1.134+lib1 / T1-1 · T1-2）· 内核接入在 T1-3</div>
+
+  <div class="card">
+    <div class="row" id="caps"></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <b>ROM 清单</b>
+      <span>
+        <button class="ghost" id="btnRange">Range 自检</button>
+        <button id="btnReload">重新读取</button>
+      </span>
+    </div>
+    <div id="list" class="muted" style="margin-top:8px">读取中…</div>
+  </div>
+
+  <div class="card">
+    <b>自检输出</b>
+    <pre id="log">—</pre>
+  </div>
+
+<script>
+var $ = function (id) { return document.getElementById(id); };
+function log(s) { $('log').textContent = s; }
+
+// 能力检测：crossOriginIsolated 为 true 才说明 COOP/COEP 头生效，wasm 线程版才可用
+(function () {
+  var items = [
+    ['Secure Context', window.isSecureContext],
+    ['crossOriginIsolated', window.crossOriginIsolated],
+    ['WebAssembly', typeof WebAssembly === 'object'],
+    ['SharedArrayBuffer', typeof SharedArrayBuffer !== 'undefined'],
+    ['Gamepad API', !!navigator.getGamepads]
+  ];
+  $('caps').innerHTML = items.map(function (kv) {
+    return '<span class="' + (kv[1] ? 'ok' : 'bad') + '">' +
+      (kv[1] ? '✓ ' : '✗ ') + kv[0] + '</span>';
+  }).join('');
+})();
+
+function fmt(n) {
+  if (!n) return '0 B';
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(0) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+
+var ROMS = [];
+
+function load() {
+  $('list').textContent = '读取中…';
+  fetch('/api/emu/roms', { cache: 'no-store' })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      ROMS = (d && d.items) || [];
+      render();
+    })
+    .catch(function (e) {
+      $('list').innerHTML = '<span class="bad">读取失败：' + e + '</span>';
+    });
+}
+
+function render() {
+  if (!ROMS.length) {
+    $('list').innerHTML = '<span class="bad">主机库是空的</span>：先在主机「游戏库」扫描一次，' +
+      '把 ROM 放进 /内部存储/DualPane/roms/&lt;机种&gt;/。';
+    return;
+  }
+  var groups = {};
+  ROMS.forEach(function (r) {
+    (groups[r.sys] = groups[r.sys] || []).push(r);
+  });
+  var html = '';
+  Object.keys(groups).forEach(function (sys) {
+    var g = groups[sys];
+    html += '<div class="sys">' + sys.toUpperCase() + '<small>' + g.length + ' 个</small></div>';
+    g.forEach(function (r) {
+      html += '<div class="item">' +
+        '<div class="name">' + r.name + '</div>' +
+        '<div class="meta">' + fmt(r.size) + (r.missing ? ' · 文件不见了' : '') + '</div>' +
+        '<button class="ghost" data-id="' + r.id + '">取 ROM</button>' +
+        '</div>';
+    });
+  });
+  $('list').innerHTML = html;
+  Array.prototype.forEach.call($('list').querySelectorAll('button[data-id]'), function (b) {
+    b.addEventListener('click', function () { fetchRom(b.getAttribute('data-id'), b); });
+  });
+}
+
+// 整份下载 + 计时：用来量「一台副屏拿一个 ROM 要多久」
+function fetchRom(id, btn) {
+  btn.disabled = true;
+  var t0 = performance.now();
+  fetch('/rom/' + encodeURIComponent(id), { cache: 'no-store' })
+    .then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.arrayBuffer();
+    })
+    .then(function (buf) {
+      var ms = Math.max(1, performance.now() - t0);
+      var mb = buf.byteLength / 1048576;
+      log('整份读取 ' + id + '\n大小 ' + fmt(buf.byteLength) +
+        '\n耗时 ' + ms.toFixed(0) + ' ms' +
+        '\n速率 ' + (mb / (ms / 1000)).toFixed(2) + ' MB/s');
+      btn.disabled = false;
+    })
+    .catch(function (e) {
+      log('读取失败：' + e);
+      btn.disabled = false;
+    });
+}
+
+// Range 自检：必须是 206 + Content-Range，否则 wasm 内核分段拉会退化成整份
+function rangeCheck() {
+  if (!ROMS.length) { log('库里没有 ROM，先扫描'); return; }
+  var r = ROMS[0];
+  fetch('/rom/' + encodeURIComponent(r.id), {
+    headers: { Range: 'bytes=0-1023' }, cache: 'no-store'
+  }).then(function (res) {
+    var cr = res.headers.get('Content-Range') || '(无)';
+    var ar = res.headers.get('Accept-Ranges') || '(无)';
+    log('Range 自检：' + r.name + '\n状态 ' + res.status +
+      '\nContent-Range ' + cr + '\nAccept-Ranges ' + ar +
+      '\n\n' + (res.status === 206 ? '✓ 支持分段' : '✗ 不支持分段（SAF 条目只给整份）'));
+  }).catch(function (e) { log('Range 自检失败：' + e); });
+}
+
+$('btnReload').addEventListener('click', load);
+$('btnRange').addEventListener('click', rangeCheck);
+load();
+</script>
+</body>
+</html>

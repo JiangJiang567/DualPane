@@ -158,6 +158,8 @@ public class MainActivity extends Activity {
         // 游戏库索引：先读盘上的 library.json，界面上立刻有东西，扫描随后在后台补
         library = new Library(this);
         library.load();
+        // B 通道 /rom 需要按 romId 反查文件
+        MjpegServer.setLibrary(library);
 
         // 横屏下竖向堆一列会被切掉（二维码只剩上半截），改成左右两栏：
         // 左边按钮列（可滚动），右边二维码单独一栏。
@@ -2107,6 +2109,7 @@ public class MainActivity extends Activity {
         bar.setPadding(0, dp(4), 0, dp(6));
         bar.addView(button("扫描", v -> refreshLibrary()));
         bar.addView(button("换目录", v -> pickRomTree()));
+        bar.addView(button("浏览器通道", v -> showEmuUrl()));
         bar.addView(button("← 返回", v -> showHome()));
         page.addView(bar);
 
@@ -2266,6 +2269,37 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("以后再说", null)
+                .show();
+    }
+
+    /** B 通道入口：副屏浏览器打开 /emu/ 就能拿到 ROM 清单（内核接入在 T1-3）。 */
+    private void showEmuUrl() {
+        String ip = localIp();
+        String ver = "0";
+        try {
+            ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable ignored) {
+        }
+        String url = "设备IP".equals(ip) || ip == null || ip.isEmpty()
+                ? "（未连 WiFi，先连上局域网）"
+                : "http://" + ip + ":" + MjpegServer.PORT + "/emu/?v=" + ver;
+        new AlertDialog.Builder(this)
+                .setTitle("浏览器通道（B 通道）")
+                .setMessage(url + "\n\n副屏用浏览器打开这个地址，是通道骨架页：\n"
+                        + "· ROM 清单来自主机库（/api/emu/roms）\n"
+                        + "· 「取 ROM」验证下发与速率（/rom/<id>）\n"
+                        + "· 「Range 自检」应为 206；SAF 条目会显示不支持分段\n\n"
+                        + "内核还没接（T1-3），现在没有游戏画面。\n"
+                        + "能力行里 crossOriginIsolated 是 ✗ 属正常——那是 T2-1 的 HTTPS 才解决的。")
+                .setPositiveButton("复制地址", (d, w) -> {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("emu-url", url));
+                    }
+                    Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("关", null)
                 .show();
     }
 

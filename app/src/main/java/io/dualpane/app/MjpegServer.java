@@ -4,13 +4,17 @@ import android.content.res.AssetManager;
 import android.os.SystemClock;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -53,6 +57,16 @@ public final class MjpegServer {
     private static volatile int hostMask;
     /** WebRTC 那条通道的按键掩码 */
     private static volatile int rtcMask;
+
+    /**
+     * 库索引（T1-2）：/rom 靠它把 romId 翻回真实文件。
+     * 只接受库里查得到的 id，任何路径参数都不进文件系统，天然挡掉 `../`。
+     */
+    private static volatile Library library;
+
+    static void setLibrary(Library lib) {
+        library = lib;
+    }
 
     /**
      * 主机端软键合并入口。
@@ -356,6 +370,7 @@ public final class MjpegServer {
             int contentLength = 0;
             String upgrade = null;
             String wsKey = null;
+            String rangeHeader = null;
             while (true) {
                 String header = readLine(in);
                 if (header == null || header.isEmpty()) break;
@@ -366,6 +381,8 @@ public final class MjpegServer {
                     upgrade = header.substring(8);
                 } else if (lower.startsWith("sec-websocket-key:")) {
                     wsKey = header.substring(18);
+                } else if (lower.startsWith("range:")) {
+                    rangeHeader = header.substring(6).trim();
                 }
             }
 
@@ -425,6 +442,16 @@ public final class MjpegServer {
                         Devices.listJson().getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/pad-page")) {
                 respond(out, "text/html; charset=utf-8", readAsset("web/pad.html"));
+            } else if (path.startsWith("/emu")) {
+                // B 通道前端（T1-1）：/emu/* → assets/webemu/*
+                serveEmu(out, path);
+            } else if (path.startsWith("/rom/")) {
+                // B 通道 ROM 下发（T1-2）：支持 Range，副屏 wasm 内核分段拉
+                serveRom(out, path, rangeHeader);
+            } else if (path.startsWith("/api/emu/roms")) {
+                // B 通道的 ROM 清单：前端靠它列出可跑的东西
+                respond(out, "application/json; charset=utf-8",
+                        romsJson().getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/api/touch")) {
                 byte[] body = readBody(in, contentLength);
                 handleTouch(out, body);
@@ -973,6 +1000,212 @@ public final class MjpegServer {
                 + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
         out.write(body);
         out.flush();
+    }
+
+    // ---------------- B 通道：前端与 ROM（T1-1 / T1-2） ----------------
+
+    private static final String EMU_ASSET_ROOT = "webemu/";
+
+    /**
+     * /emu、/emu/、/emu/js/app.js?v=152 → assets/webemu/…
+     * 只在这里挂 COOP/COEP：wasm 线程版内核要 SharedArrayBuffer，别的页面别跟着受影响。
+     */
+    private void serveEmu(OutputStream out, String rawPath) throws IOException {
+        String p = rawPath;
+        int q = p.indexOf('?');
+        if (q >= 0) p = p.substring(0, q);
+        if (p.equals("/emu") || p.equals("/emu/")) p = "/emu/index.html";
+        String rel = p.substring("/emu".length());
+        if (rel.startsWith("/")) rel = rel.substring(1);
+        if (rel.isEmpty()) rel = "index.html";
+        if (rel.contains("..")) {
+            notFound(out, "bad path");
+            return;
+        }
+        byte[] body;
+        try {
+            body = readAsset(EMU_ASSET_ROOT + rel);
+        } catch (IOException e) {
+            notFound(out, "no such asset: " + rel);
+            return;
+        }
+        boolean html = rel.endsWith(".html");
+        out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + mimeOf(rel)
+                + "\r\nContent-Length: " + body.length
+                + "\r\nCross-Origin-Opener-Policy: same-origin"
+                + "\r\nCross-Origin-Embedder-Policy: require-corp"
+                + "\r\nCross-Origin-Resource-Policy: cross-origin"
+                + "\r\nCache-Control: " + (html ? "no-store" : "max-age=86400")
+                + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        out.write(body);
+        out.flush();
+    }
+
+    /**
+     * /rom/<romId>：只按库里的 id 找文件，路径参数一律进不来。
+     * 支持 `Range: bytes=a-b`（wasm 内核会分段拉），SAF 条目没有定位能力，整份下发。
+     */
+    private void serveRom(OutputStream out, String rawPath, String rangeHeader) throws IOException {
+        String id = rawPath.substring("/rom/".length());
+        int q = id.indexOf('?');
+        if (q >= 0) id = id.substring(0, q);
+        if (id.isEmpty()) {
+            notFound(out, "missing romId");
+            return;
+        }
+        Library lib = library;
+        RomEntry e = lib == null ? null : lib.byRomId(id);
+        if (e == null) {
+            notFound(out, "unknown romId");
+            return;
+        }
+        if (e.missing) {
+            notFound(out, "rom is missing on disk");
+            return;
+        }
+        String type = mimeOf(e.name == null ? "" : e.name);
+        if (e.path != null) {
+            File f = new File(e.path);
+            if (!f.isFile()) {
+                notFound(out, "file not found");
+                return;
+            }
+            try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+                long total = raf.length();
+                long start = 0;
+                long end = total - 1;
+                boolean partial = false;
+                if (rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
+                    String spec = rangeHeader.substring(6).trim();
+                    int dash = spec.indexOf('-');
+                    if (dash > 0) {
+                        String a = spec.substring(0, dash).trim();
+                        String b = spec.substring(dash + 1).trim();
+                        try {
+                            start = a.isEmpty() ? 0 : Long.parseLong(a);
+                            end = b.isEmpty() ? total - 1 : Long.parseLong(b);
+                        } catch (NumberFormatException nfe) {
+                            notFound(out, "bad range");
+                            return;
+                        }
+                        partial = true;
+                    }
+                }
+                if (start < 0) start = 0;
+                if (end >= total) end = total - 1;
+                if (start > end || start >= total) {
+                    out.write(("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */"
+                            + total + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    return;
+                }
+                long len = end - start + 1;
+                StringBuilder head = new StringBuilder();
+                head.append(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+                head.append("Content-Type: ").append(type).append("\r\n");
+                head.append("Content-Length: ").append(len).append("\r\n");
+                head.append("Accept-Ranges: bytes\r\n");
+                if (partial) {
+                    head.append("Content-Range: bytes ").append(start).append('-').append(end)
+                            .append('/').append(total).append("\r\n");
+                }
+                head.append("Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+                out.write(head.toString().getBytes(StandardCharsets.UTF_8));
+                raf.seek(start);
+                copy(raf, out, len);
+                out.flush();
+            } catch (SecurityException se) {
+                notFound(out, "no permission to read rom");
+            }
+            return;
+        }
+        if (e.uri != null) {
+            // SAF：ContentResolver 的流不支持定位，只能整份给（T1-2 的已知局限）
+            try (InputStream in = lib.openStream(e)) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                byte[] body = bos.toByteArray();
+                out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + type
+                        + "\r\nContent-Length: " + body.length
+                        + "\r\nAccept-Ranges: none"
+                        + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                out.write(body);
+                out.flush();
+            }
+        } else {
+            notFound(out, "entry has no location");
+        }
+    }
+
+    private static void copy(RandomAccessFile in, OutputStream out, long len) throws IOException {
+        byte[] buf = new byte[64 * 1024];
+        long left = len;
+        while (left > 0) {
+            int n = in.read(buf, 0, (int) Math.min(buf.length, left));
+            if (n <= 0) break;
+            out.write(buf, 0, n);
+            left -= n;
+        }
+    }
+
+    private static void copy(InputStream in, OutputStream out, long len) throws IOException {
+        byte[] buf = new byte[64 * 1024];
+        long left = len;
+        while (left > 0) {
+            int n = in.read(buf, 0, (int) Math.min(buf.length, left));
+            if (n <= 0) break;
+            out.write(buf, 0, n);
+            left -= n;
+        }
+    }
+
+    private void notFound(OutputStream out, String why) throws IOException {
+        byte[] body = ("404 " + (why == null ? "" : why)).getBytes(StandardCharsets.UTF_8);
+        out.write(("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8"
+                + "\r\nContent-Length: " + body.length
+                + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        out.write(body);
+        out.flush();
+    }
+
+    /** ROM 清单 JSON：前端用来列条目，也用来判断哪些机种还没接入。 */
+    private static String romsJson() {
+        org.json.JSONArray arr = new org.json.JSONArray();
+        Library lib = library;
+        if (lib != null) {
+            for (RomEntry e : lib.all()) {
+                try {
+                    org.json.JSONObject o = new org.json.JSONObject();
+                    o.put("id", e.romId);
+                    o.put("name", e.name == null ? "" : e.name);
+                    o.put("sys", e.system == null ? "" : e.system);
+                    o.put("size", e.size);
+                    o.put("missing", e.missing);
+                    SystemDef d = e.def();
+                    o.put("runnable", d != null && d.runnable());
+                    o.put("mode", d == null ? "" : d.mode);
+                    arr.put(o);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return "{\"items\":" + arr.toString() + "}";
+    }
+
+    private static String mimeOf(String name) {
+        String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (n.endsWith(".html")) return "text/html; charset=utf-8";
+        if (n.endsWith(".js") || n.endsWith(".mjs")) return "application/javascript; charset=utf-8";
+        if (n.endsWith(".wasm")) return "application/wasm";
+        if (n.endsWith(".css")) return "text/css; charset=utf-8";
+        if (n.endsWith(".json")) return "application/json; charset=utf-8";
+        if (n.endsWith(".png")) return "image/png";
+        if (n.endsWith(".svg")) return "image/svg+xml";
+        return "application/octet-stream";
     }
 
     private byte[] readAsset(String name) throws IOException {

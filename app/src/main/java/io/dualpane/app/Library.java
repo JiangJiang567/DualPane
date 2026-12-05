@@ -296,6 +296,25 @@ final class Library {
         e.lastPlayed = System.currentTimeMillis();
     }
 
+    /** 按 romId 找条目（/rom/<id> 用）。找不到返回 null，调用方给 404。 */
+    RomEntry byRomId(String id) {
+        if (id == null) return null;
+        for (RomEntry e : map.values()) if (id.equals(e.romId)) return e;
+        return null;
+    }
+
+    /** 打开条目内容：本地路径走 File，SAF 走 ContentResolver。 */
+    java.io.InputStream openStream(RomEntry e) throws java.io.IOException {
+        if (e == null) throw new java.io.IOException("null entry");
+        if (e.path != null) return new FileInputStream(e.path);
+        if (e.uri != null) {
+            java.io.InputStream in = app.getContentResolver().openInputStream(Uri.parse(e.uri));
+            if (in == null) throw new java.io.IOException("uri 打不开: " + e.uri);
+            return in;
+        }
+        throw new java.io.IOException("条目没有位置");
+    }
+
     // ---------------- 持久化 ----------------
 
     File jsonFile() {
