@@ -178,6 +178,7 @@ public final class MjpegServer {
 
     private volatile long lastTickAt = SystemClock.elapsedRealtime();
     private volatile long lastSlowLog = 0;
+    private volatile long lastPerfStage = 0;
 
     private Thread emuThread;
 
@@ -248,12 +249,25 @@ public final class MjpegServer {
             long t1 = SystemClock.elapsedRealtime();
             lastTickAt = t1;
             long cost = t1 - t0;
+            // 【0.1.134+lib4】每 5 秒往阶段日志落一行性能快照。崩溃包只收集 boot-trace /
+            // 内核阶段日志，logcat 拿不到，所以「越玩越卡」以前只能靠猜。
+            long nowMs = System.currentTimeMillis();
+            if (nowMs - lastPerfStage > 5000) {
+                lastPerfStage = nowMs;
+                Runtime rt = Runtime.getRuntime();
+                BootTrace.stage(DualPaneApp.context(),
+                        "perf " + PerfProbe.dump()
+                                + " 堆=" + ((rt.totalMemory() - rt.freeMemory()) / 1048576)
+                                + "/" + (rt.maxMemory() / 1048576) + "MB"
+                                + " 客户端=" + clients.get());
+            }
             if (cost > 800) {
                 // 单帧超过 800ms：不是掉帧，是这一步卡住了。记一次现场，限频。
                 long now = System.currentTimeMillis();
                 if (now - lastSlowLog > 5000) {
                     lastSlowLog = now;
-                    CrashLog.watch("emu-slow", "单次 stepFrame 耗时 " + cost + "ms（正常应 ≤ 17ms）", emuThread);
+                    CrashLog.watch("emu-slow", "单次 stepFrame 耗时 " + cost + "ms（正常应 ≤ 17ms）"
+                            + "\n" + PerfProbe.dump(), emuThread);
                 }
             }
             next += periodNanos;

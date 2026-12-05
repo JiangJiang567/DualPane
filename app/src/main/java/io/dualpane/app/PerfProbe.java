@@ -164,4 +164,26 @@ final class PerfProbe {
             lastReportMs = 0;
         }
     }
+
+    /**
+     * 【0.1.134+lib4】一行汇总，写进阶段日志用。
+     *
+     * 为什么不用 logcat：崩溃包里根本没有 logcat（只有 boot-trace / 内核阶段日志 / 内核日志），
+     * 所以 DPPERF 那些「内核 / 回拷 / 绘制」的分段数据一直没被采集到。现在每 5 秒落一行到
+     * boot-trace.txt，卡顿现场就能直接看出是内核慢、回拷慢、还是前端绘制慢。
+     */
+    static String dump() {
+        synchronized (PerfProbe.class) {
+            final long tick = avg(CH_TICK);
+            final StringBuilder sb = new StringBuilder(140);
+            sb.append("fps=")
+                    .append(tick > 0 ? String.format(java.util.Locale.US, "%.1f", 1_000_000.0 / tick)
+                            : "?");
+            sb.append(" 内核=").append(fmt(p50(CH_CORE))).append("ms");
+            sb.append(" 回拷=").append(fmt(p50(CH_COPY))).append("ms");
+            if (fill[CH_DRAW] > 0) sb.append(" 绘制=").append(fmt(p50(CH_DRAW))).append("ms");
+            sb.append(" 帧间隔=").append(fmt(tick)).append("ms");
+            return sb.toString();
+        }
+    }
 }
