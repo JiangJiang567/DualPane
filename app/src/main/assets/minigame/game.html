@@ -16906,8 +16906,13 @@ var DPPose=(()=>{var j=Object.defineProperty,Ce=Object.defineProperties,Te=Objec
 
     var groups = [];
     var prev = lo;
+    // 0.1.145：呼气判定区的「初始位置」往上抬——第一组从条的上半段起步（默认 55% 以上），
+    // 后面各组只在这之上继续往深处推。球从底部吸气区升到判定区要走更远，反应时间才够；
+    // 原来第一组可能压在 3~5 格，松开基本就是擦着判定区过去，纯靠背版。
+    var tBase = 0.55;
     for (i = 0; i < n; i++) {
-      var t = n === 1 ? Math.random() : i / (n - 1);
+      var t = n === 1 ? tBase + Math.random() * (1 - tBase)
+                      : tBase + (1 - tBase) * (i / (n - 1));
       var jitter = n === 1 ? 0 : (Math.random() * 2 - 1) * Math.max(0.6, 2.5 / n);
       var cell = Math.round(lo + t * (hi - lo) + jitter);
       cell = Math.max(lo, Math.min(hi, cell));

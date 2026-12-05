@@ -20,6 +20,7 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -1513,6 +1514,59 @@ public class MainActivity extends Activity {
     }
 
     /** 键位映射（物理键 → 小游戏动作）。从游戏内挪到菜单，游戏内只留操作键。 */
+    /**
+     * 玩法说明（弹窗版）：主页也能直接看，不依赖游戏内 Start 菜单那张卡。
+     * 文案仍然只有 MG_HELP 一份，改文案不会两处走样。
+     */
+    private void showHelpDialog() {
+        TextView body = new TextView(this);
+        body.setText(MG_HELP);
+        body.setTextSize(13f);
+        body.setTextColor(Color.parseColor("#CFE8DB"));
+        body.setLineSpacing(dp(3), 1f);
+        body.setPadding(dp(16), dp(10), dp(16), dp(10));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(body);
+        new AlertDialog.Builder(this)
+                .setTitle("气贯长蛇 · 玩法说明")
+                .setView(sv)
+                .setPositiveButton("关闭", null)
+                .show();
+    }
+
+    /** 通关排行（弹窗版）：数据源和游戏内那张卡同一个 dp_minigame 的 clears。 */
+    private void showScoresDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(12), dp(10), dp(12), dp(10));
+        box.addView(mgScoreRow("排名", "玩家名", "用时", "通关时间", true));
+        org.json.JSONArray arr = mgLoadClears();
+        int n = Math.min(arr.length(), 20);
+        for (int i = 0; i < n; i++) {
+            org.json.JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String nm = o.optString("n", "");
+            if (nm.length() == 0) nm = "无名侠";
+            box.addView(mgScoreRow(String.valueOf(i + 1), nm,
+                    mgTime(o.optInt("t", 0)), mgDate(o.optLong("d", 0)), false));
+        }
+        if (n == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("还没有通关记录。通关一次就会记进来。");
+            empty.setTextSize(11.5f);
+            empty.setTextColor(Color.parseColor("#8FB5A2"));
+            empty.setPadding(dp(8), dp(12), dp(8), dp(12));
+            box.addView(empty);
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        new AlertDialog.Builder(this)
+                .setTitle("通关排行")
+                .setView(sv)
+                .setPositiveButton("关闭", null)
+                .show();
+    }
+
     private void showPadKeyMap() {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -1930,6 +1984,24 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "上屏已切到「气贯长蛇」小游戏", Toast.LENGTH_SHORT).show();
         }), eggLp);
         page.addView(rowB);
+
+        // 0.1.145：小游戏三件套（说明 / 排行 / 键位）也放主页，和游戏内 Start 菜单同源，
+        // 免得非得先开局、再按 Start 才能看到。
+        LinearLayout rowC = new LinearLayout(this);
+        rowC.setOrientation(LinearLayout.HORIZONTAL);
+        rowC.setPadding(0, dp(3), 0, 0);
+        rowC.addView(tileButton("?", "说明", v -> showHelpDialog()),
+                new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams rankLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        rankLp.leftMargin = dp(6);
+        rowC.addView(tileButton("◎", "排行", v -> showScoresDialog()), rankLp);
+        LinearLayout.LayoutParams keyLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        keyLp.leftMargin = dp(6);
+        rowC.addView(tileButton("⌨", "键位", v -> showPadKeyMap()), keyLp);
+        page.addView(rowC);
 
         status = new TextView(this);
         status.setTextColor(UI_MUTED);
