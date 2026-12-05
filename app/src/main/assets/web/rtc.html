@@ -18,25 +18,35 @@
   #hud { position: fixed; left: 10px; bottom: 8px; color: #7CFF9B; font: 12px/1.5 monospace; opacity: .75; pointer-events: none; }
   #dot { position: fixed; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
     border: 2px solid #FFD24C; pointer-events: none; display: none; }
-  #pad { position: fixed; inset: 0; display: none; pointer-events: none; z-index: 8; }
-  #pad .col { position: absolute; bottom: 24px; display: grid; gap: 8px; pointer-events: auto; }
-  #pad button { width: 56px; height: 56px; border-radius: 50%; border: 1px solid #556;
-    background: rgba(28,28,32,.78); color: #CFE; font: 14px monospace; touch-action: none; }
+  /* 手柄层：全部按 vmin 排（0.1.134+lib6 修「按钮重叠」）。
+     以前是写死 px（十字键 left:14px、摇杆 left:168px），手机横屏 360dp 高时
+     摇杆+cross 会叠在一起，大屏又小得点不准。现在统一用 --k = 9.2vmin 基准。 */
+  #pad { position: fixed; inset: 0; display: none; pointer-events: none; z-index: 8;
+    --k: 9.2vmin; }
+  #pad .col { position: absolute; bottom: 2.4vmin; display: grid; gap: 1.2vmin; pointer-events: auto; }
+  #pad button { width: var(--k); height: var(--k); border-radius: 50%; border: 1px solid #556;
+    background: rgba(28,28,32,.78); color: #CFE; font: calc(var(--k) * 0.26) monospace;
+    touch-action: none; }
   #pad button.pressed { background: rgba(124,255,155,.35); border-color: #7CFF9B; }
-  #pad .pill { width: 72px; height: 34px; border-radius: 18px; font-size: 12px; }
-  #pad #dpad { left: 14px; grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(3, 52px); }
-  #pad #dpad button { width: 52px; height: 52px; }
-  #pad #abxy { right: 14px; grid-template-columns: repeat(3, 54px); grid-template-rows: repeat(3, 54px); }
-  #pad #shoulders { position: absolute; top: 56px; left: 0; right: 0; padding: 0 12px;
+  #pad .pill { width: calc(var(--k) * 1.5); height: calc(var(--k) * 0.7);
+    border-radius: calc(var(--k) * 0.35); font-size: calc(var(--k) * 0.22); }
+  #pad #dpad { left: 1.6vmin; grid-template-columns: repeat(3, var(--k));
+    grid-template-rows: repeat(3, var(--k)); }
+  #pad #dpad button { width: var(--k); height: var(--k); }
+  #pad #abxy { right: 1.6vmin; grid-template-columns: repeat(3, var(--k));
+    grid-template-rows: repeat(3, var(--k)); }
+  #pad #shoulders { position: absolute; top: 1.6vmin; left: 0; right: 0; padding: 0 1.6vmin;
     display: flex; justify-content: space-between; pointer-events: auto; }
-  #pad #shoulders div { display: flex; gap: 10px; }
-  #pad #mid { position: absolute; left: 50%; transform: translateX(-50%); bottom: 96px;
-    display: flex; gap: 12px; pointer-events: auto; }
-  #stick { position: absolute; left: 168px; bottom: 22px; width: 112px; height: 112px;
+  #pad #shoulders div { display: flex; gap: 1.4vmin; }
+  #pad #mid { position: absolute; left: 50%; transform: translateX(-50%); bottom: 2vmin;
+    display: flex; gap: 1.6vmin; pointer-events: auto; }
+  /* 摇杆：贴在十字键正上方（同一列），不跟十字键/ABXY 抢位置 */
+  #stick { position: absolute; left: 3.4vmin; bottom: 33.5vmin; width: 18vmin; height: 18vmin;
     border-radius: 50%; border: 1px solid #445; background: rgba(20,20,26,.7);
     pointer-events: auto; touch-action: none; }
-  #knob { position: absolute; left: 50%; top: 50%; width: 50px; height: 50px; margin: -25px 0 0 -25px;
-    border-radius: 50%; border: 1px solid #7CFF9B; background: rgba(124,255,155,.28); }
+  #knob { position: absolute; left: 50%; top: 50%; width: 8vmin; height: 8vmin;
+    margin: -4vmin 0 0 -4vmin; border-radius: 50%; border: 1px solid #7CFF9B;
+    background: rgba(124,255,155,.28); }
   #tune { position: fixed; right: 8px; top: 52px; z-index: 11; display: none;
     padding: 10px 12px; border-radius: 10px; border: 1px solid #445;
     background: rgba(12,14,16,.92); color: #7CFF9B; font: 12px monospace; width: 210px; }
@@ -170,7 +180,7 @@
   // 不要让副屏停在「协商中…」黑屏。
   function fallback(reason) {
     hud.textContent = reason + '，1.2 秒后切 MJPEG…';
-    setTimeout(() => { location.href = '/?sid=' + encodeURIComponent(sid); }, 1200);
+    setTimeout(() => { location.href = '/mjpeg-page?sid=' + encodeURIComponent(sid); }, 1200);
   }
 
   async function start() {
@@ -279,7 +289,7 @@
 
   document.getElementById('mjpeg').addEventListener('click', e => {
     e.stopPropagation();
-    location.href = '/?sid=' + encodeURIComponent(sid);
+    location.href = '/mjpeg-page?sid=' + encodeURIComponent(sid);
   });
 
   function sendInput(obj) {
@@ -589,6 +599,30 @@
     if (!sid) sid = BOT_SID;
     await start();
     ensureAudio();
+  })();
+
+  /* ---------- 进入即全屏（0.1.134+lib6） ----------
+     副屏本来就是「一块屏」，默认应该满屏，不该先让用户去点「全屏」。
+     浏览器规定全屏必须由用户手势触发，所以三级降级：
+       1) 加载完先试一次（部分 WebView / 已授权的浏览器允许）；
+       2) 不行就挂一次性手势监听，玩家第一次触摸屏幕时进全屏；
+       3) 还不行就保持整屏画面（菜单本来就是隐藏的），只是没有隐藏地址栏。 */
+  (function autoFullscreen() {
+    const root = document.documentElement;
+    async function go() {
+      if (document.fullscreenElement) return true;
+      try { await root.requestFullscreen({ navigationUI: 'hide' }); return true; }
+      catch (_) { return false; }
+    }
+    go().then(ok => {
+      if (ok) { setTimeout(resize, 200); return; }
+      const once = () => {
+        document.removeEventListener('pointerdown', once, true);
+        go().then(v => { if (v) setTimeout(resize, 200); });
+      };
+      document.addEventListener('pointerdown', once, true);
+    });
+    document.addEventListener('fullscreenchange', () => setTimeout(resize, 200));
   })();
 </script>
 </body>

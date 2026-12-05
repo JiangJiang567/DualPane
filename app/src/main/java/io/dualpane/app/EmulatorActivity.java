@@ -581,9 +581,32 @@ public class EmulatorActivity extends Activity {
     private void togglePocketScreen() {
         if (layoutSpec == null) return;
         DisplayProfile p = layoutSpec.profile();
-        p.pocketTop = !p.pocketTop;
-        p.save(this);
+        int mode = appliedLayoutMode < 0 ? DisplayProfile.MODE_A : appliedLayoutMode;
+        String what;
+        // 【0.1.134+lib6】「切屏」原来只改 pocketTop，而 layoutScreens 只在掌机模式读它 ——
+        // 双屏/单屏布局下点了等于没点（用户反馈「按钮无反应」）。现在按当前布局给一个
+        // 一定看得见的效果，并 toast 说明切到了哪。
+        if (mode == DisplayProfile.MODE_POCKET) {
+            p.pocketTop = !p.pocketTop;
+            what = p.pocketTop ? "掌机：看上屏" : "掌机：看下屏";
+        } else if (mode == LayoutSpec.MODE_C_TOP) {
+            layoutSpec.mode = LayoutSpec.MODE_C_BOTTOM;
+            what = "单屏：切到看下屏";
+        } else if (mode == LayoutSpec.MODE_C_BOTTOM) {
+            layoutSpec.mode = LayoutSpec.MODE_C_TOP;
+            what = "单屏：切到看上屏";
+        } else if (mode == DisplayProfile.MODE_B) {
+            p.mainBottom = !p.mainBottom;
+            layoutSpec.mainBottom = p.mainBottom;
+            what = p.mainBottom ? "一大一小：主画面切到下屏" : "一大一小：主画面切到上屏";
+        } else {
+            // 并排双屏：两块都看得见，切屏没意义 —— 落到「只看上屏」，再点一下就是看下屏
+            layoutSpec.mode = LayoutSpec.MODE_C_TOP;
+            what = "双屏：切到只看上屏";
+        }
+        layoutSpec.save(this);
         applyLayout(true);
+        toast(what);
     }
 
     /** 登记一个可编辑的按键单元：名字、视图、基础旋转（0.1.72 起全部正立，baseRot=0） */

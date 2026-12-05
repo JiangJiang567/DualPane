@@ -124,16 +124,14 @@
     return lvl;
   }
 
-  function buildRandomLevel() {
+  function buildRandomLevel(tier) {
     if (!window.DPPose || typeof window.DPPose.build !== 'function') return buildLegacyLevel();
 
+    tier = tier || 'normal';
     var seed = (Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
-    var lvl = window.DPPose.build({
-      seed: seed,
-      speed: rnd(3, 5),
-      // 3~20 个穴位：沿「起点→终点」距离分档升序放置，路线天然向前推进
-      acupointCount: rnd(3, 20)
-    });
+    // 2026-12-05 定稿：固定「白鹤亮翅」母版 + 52 穴语料，按难度拼部位，
+    // 0 号起点、末号终点，杂质密度随档位提升。
+    var lvl = window.DPPose.build({ seed: seed, tier: tier });
     if (!lvl) return null;
 
     // 呼吸节奏每局随机（1~9 组；方向 + 呼吸双线都要生效）
@@ -146,8 +144,12 @@
       speed: lvl.snakeSpeed,
       breathGroups: lvl.breath.groups.length,
       pose: lvl.stats ? lvl.stats.poseName : '',
+      tier: lvl.stats ? lvl.stats.tier : tier,
+      tierLabel: lvl.stats ? lvl.stats.tierLabel : '',
+      parts: lvl.stats && lvl.stats.parts ? lvl.stats.parts.join('+') : '',
       rate: lvl.stats ? lvl.stats.rate : 0,
-      endDist: lvl.stats ? lvl.stats.endDist : 0
+      endDist: lvl.stats ? lvl.stats.endDist : 0,
+      routeLen: lvl.stats ? lvl.stats.routeLen : 0
     };
     return lvl;
   }
@@ -412,9 +414,34 @@
     return p;
   }
   var scorePanel = mkPanel('dp-scores', '通关排行', '<div class="dp-list" id="dp-score-list"></div>');
+
+  /* ---------- 难度选择面板（2026-12-05 定稿：白鹤亮翅单母版 · 三档） ---------- */
+  var TIER_LIST = [
+    { tier: 'easy', label: '简单', desc: '随机 1 个部位 · 5 个穴位 · 杂质最少' },
+    { tier: 'normal', label: '普通', desc: '躯干 + 1 个部位 · 9 个穴位 · 杂质中等' },
+    { tier: 'hard', label: '困难', desc: '躯干 + 2 个部位 · 11~13 个穴位 · 杂质最多' }
+  ];
+  var diffInner = '<div class="dp-list">';
+  for (var ti = 0; ti < TIER_LIST.length; ti++) {
+    diffInner += '<div class="dp-row" id="dp-tier-' + TIER_LIST[ti].tier + '" '
+      + 'style="flex-direction:column;align-items:flex-start;cursor:pointer;'
+      + 'border-color:#2fae74;background:#14241d;">'
+      + '<span style="font-size:19px;color:#f0c060;font-weight:700;">' + TIER_LIST[ti].label + '</span>'
+      + '<span style="font-size:13px;color:#9fc7b4;margin-top:4px;">' + TIER_LIST[ti].desc + '</span>'
+      + '</div>';
+  }
+  diffInner += '</div><div class="dp-hint">穴位编号从 0 开始：0 号就是起点，最大号是终点</div>';
+  var diffPanel = mkPanel('dp-diff', '选择难度', diffInner);
+  for (var tj = 0; tj < TIER_LIST.length; tj++) {
+    (function (tier) {
+      var el = document.getElementById('dp-tier-' + tier);
+      if (el) el.addEventListener('click', function () { DP.start(tier); });
+    })(TIER_LIST[tj].tier);
+  }
   var helpPanel = mkPanel('dp-help', '玩法说明', [
     '<div class="dp-help">',
-    '<p><b>地图</b>：每局随机抽一套人体母版全身图（站姿、马步、白鹤亮翅…）；终点在体内离起点最远处，穴位 3~20 个沿路升序排布，且都被可破坏障碍封住，要爆气破开才吃得到。</p>',
+    '<p><b>地图</b>：固定「白鹤亮翅」全身图，52 个经穴按部位分六组。开局先选难度：简单随机 1 个部位、普通躯干 + 1 个部位、困难躯干 + 2 个部位，再从部位里抽穴、按路线串起来。</p>',
+    '<p><b>编号</b>：穴位从 <b>0</b> 号开始，0 号就是起点，最大号是终点；起终点本身也各占一个穴位。</p>',
     '<p><b>通关</b>：按序踩完全部穴位点亮终点，且**蛇身仍压着起点**、蛇头进入终点格才算通关。蛇尾离开起点时终点会熄灭，吃食变长可以把起点重新接上。</p>',
     '<p><b>排行</b>：只记通关，用时越短排名越高。</p>',
     '<p><b>双线操作</b>：左手走位，右手跟节奏——</p>',
@@ -568,7 +595,7 @@
       b.className = 'dp-mini-btn';
       b.style.cssText = 'font-size:15px;padding:9px 22px;background:#1f4e79;';
       b.addEventListener('click', function () {
-        if (!pair[1]) { DP.start(); return; }
+        if (!pair[1]) { diffPanel.classList.add('show'); return; }
         if (pair[1] === scorePanel) renderScores();
         pair[1].classList.add('show');
       });
@@ -641,21 +668,23 @@
   /* ---------- Android 桥接对象 ---------- */
   var DP = {
     version: '1.1',
-    start: function () {
+    start: function (tier) {
       // 关闭可能开着的面板与上一局的失败遮罩
       closeMenu();
+      if (diffPanel) diffPanel.classList.remove('show');
       scorePanel.classList.remove('show');
       helpPanel.classList.remove('show');
       hideGameOverlay();
       running = true;
 
       var lvl = null;
-      try { lvl = buildRandomLevel(); } catch (e) { console.warn('[DP] 随机关卡构建失败', e); }
+      try { lvl = buildRandomLevel(tier); } catch (e) { console.warn('[DP] 随机关卡构建失败', e); }
 
       if (lvl && typeof window.__dpStartLevel === 'function') {
         try {
           // skipManual：跳过秘籍手册；内部会 loadLevel(..., crossTier=false) + setMode('playing')
           window.__dpStartLevel(lvl, void 0, { skipManual: true });
+          window.__dpLevel = lvl;   // 调试/自检用：当前这一局的关卡数据
 
           // 进场身长：3~10 节随机。
           // 本作不看修炼等级（旧包默认按「初学乍练」只给 1 节，练过的人又给 7/12 节），
@@ -668,10 +697,6 @@
               sn.primeEntryGrowth(startLen - 1);
             }
           } catch (e0) {}
-
-          var m = lvl.__meta;
-          if (m) showPop('本局：穴位 ' + m.acupoints + ' · 障碍 ' + m.obstacles
-            + ' · 呼吸 ' + m.breathGroups + ' 组 · 身长 ' + startLen + ' · 终点 ' + m.endDist + ' 步');
           return 'ok';
         } catch (e) {
           console.warn('[DP] startLevel 失败', e);

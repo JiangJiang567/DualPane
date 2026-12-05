@@ -438,8 +438,13 @@ public final class MjpegServer {
                 } else {
                     respond(out, "text/plain; charset=utf-8", sdp.getBytes(StandardCharsets.UTF_8));
                 }
+            } else if (path.startsWith("/mjpeg-page")) {
+                // MJPEG 兜底页（WebRTC 起不来时才进）：保留原来那套页面，
+                // 但它不再挂在 `/` 上，避免「两个入口两套界面」。
+                respond(out, "text/html; charset=utf-8", readAsset("web/index.html"));
             } else if (path.startsWith("/ws-page")) {
-                respond(out, "text/html; charset=utf-8", readAsset("web/ws.html"));
+                // 统一到集合菜单页（原来这里是只含「上屏/按钮/全屏」三个按钮的 ws.html）
+                respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
             } else if (path.startsWith("/stream")) {
                 streamMjpeg(out, resolveSid(path));
             } else if (path.startsWith("/api/time")) {
@@ -529,7 +534,12 @@ public final class MjpegServer {
                         + ",\"remote_rev\":" + RemoteProfile.get().rev
                         + "}").getBytes(StandardCharsets.UTF_8));
             } else {
-                respond(out, "text/html; charset=utf-8", readAsset("web/index.html"));
+                // 【0.1.134+lib6】副屏只保留一套界面（集合菜单那套 rtc.html）。
+                // 以前 `/` 给 index.html（顶部一整排菜单）、`/ws-page` 给 ws.html（只剩
+                // 上屏/按钮/全屏三个按钮），用户从不同入口进来看到的完全不是一套东西。
+                // 现在 `/`、`/rtc-page`、`/ws-page` 全部落到 rtc.html：菜单收进 ☰，
+                // WebRTC / MJPEG / 手柄 / 全屏都在同一页里切。
+                respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
             }
         } catch (Exception ignored) {
         } finally {
