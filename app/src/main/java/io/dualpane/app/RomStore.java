@@ -128,9 +128,7 @@ final class RomStore {
                 for (java.io.File f : fs) {
                     if (f == null || !f.isFile()) continue;
                     String n = f.getName();
-                    String lower = n.toLowerCase();
-                    if (!lower.endsWith(".nds") && !lower.endsWith(".dsi")
-                            && !is3dsName(lower)) continue;
+                    if (SystemDef.detect(n) == null) continue;
                     boolean dup = false;
                     for (Entry e : out) {
                         if (e.name != null && e.name.equals(n)) { dup = true; break; }
@@ -160,9 +158,7 @@ final class RomStore {
                 String name = iName < 0 ? null : c.getString(iName);
                 long size = iSize < 0 || c.isNull(iSize) ? 0 : c.getLong(iSize);
                 if (name == null || id == null) continue;
-                String lower = name.toLowerCase();
-                if (!lower.endsWith(".nds") && !lower.endsWith(".dsi")
-                        && !is3dsName(lower)) continue;
+                if (SystemDef.detect(name) == null) continue;
                 out.add(new Entry(DocumentsContract.buildDocumentUriUsingTree(treeUri, id), name, size));
             }
             android.util.Log.d("DPRom", "listRoms rows=" + rows + " matched=" + out.size()

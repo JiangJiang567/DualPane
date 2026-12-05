@@ -83,6 +83,8 @@ public class MainActivity extends Activity {
     private LinearLayout libraryList;
     private TextView libraryDir;
     private LinearLayout libraryPageRoot;
+    /** 游戏库索引（T0-1）：受管根 + 三路扫描 + library.json 持久化 */
+    private Library library;
     private LinearLayout homePreviewBox;
     private android.view.View homeTopBox;
     private android.view.View homeBottomBox;
@@ -153,6 +155,9 @@ public class MainActivity extends Activity {
         BootTrace.stage(this, "onCreate:开始");
         // 布局规格先读出来：设置页的按钮文案、主页预览、进游戏后的摆放都用它
         spec = LayoutSpec.load(this);
+        // 游戏库索引：先读盘上的 library.json，界面上立刻有东西，扫描随后在后台补
+        library = new Library(this);
+        library.load();
 
         // 横屏下竖向堆一列会被切掉（二维码只剩上半截），改成左右两栏：
         // 左边按钮列（可滚动），右边二维码单独一栏。
@@ -2100,8 +2105,8 @@ public class MainActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER);
         bar.setPadding(0, dp(4), 0, dp(6));
+        bar.addView(button("扫描", v -> refreshLibrary()));
         bar.addView(button("换目录", v -> pickRomTree()));
-        bar.addView(button("刷新", v -> refreshLibrary()));
         bar.addView(button("← 返回", v -> showHome()));
         page.addView(bar);
 
@@ -2139,41 +2144,144 @@ public class MainActivity extends Activity {
 
     private void refreshLibrary() {
         if (libraryList == null) return;
-        libraryList.removeAllViews();
-        Uri tree = RomStore.tree(this);
-        List<RomStore.Entry> entries = RomStore.listRoms(this, tree);
-        libraryDir.setText(tree == null
-                ? "还没选目录 · 点「换目录」选一个放 ROM 的文件夹"
-                : "目录里找到 " + entries.size() + " 个可运行的 ROM");
+        ensureLibraryPermission();
+        // 先用已有索引画一次（快、离线也有东西看），再后台全量扫描，扫完重画
+        rebuildLibraryView();
+        startLibraryScan();
+    }
 
-        if (entries.isEmpty()) {
+    /** 按机种分组重画库（阶段 0 的验证视图；二级菜单在 T5 再拆）。 */
+    private void rebuildLibraryView() {
+        if (libraryList == null) return;
+        libraryList.removeAllViews();
+
+        boolean all = Library.hasAllFiles();
+        libraryDir.setText((all ? "受管库 " : "受管库（未授权，暂用应用目录）")
+                + library.rootPathText()
+                + "\n共 " + library.total() + " 款 · 可运行 " + library.runnableCount()
+                + (library.lastScanAt() > 0 ? " · 扫描于 " + timeAgo(library.lastScanAt()) : " · 还没扫过"));
+
+        java.util.LinkedHashMap<SystemDef, java.util.List<RomEntry>> groups = library.grouped();
+        if (groups.isEmpty()) {
             TextView empty = new TextView(this);
-            empty.setText(tree == null ? "未选择目录" : "这个目录下没有 .nds / .3ds / .cci / .cxi / .cia");
+            empty.setText(all
+                    ? "库里还没有 ROM。\n把文件放进 " + library.rootPathText() + "/roms/<机种>/，再点「扫描」"
+                    : "库里还没有 ROM。\n授予「所有文件访问」后，把 ROM 放进 " + library.rootPathText() + "/roms/");
             empty.setTextColor(Color.parseColor("#77FFFFFF"));
             empty.setTextSize(13f);
             empty.setGravity(Gravity.CENTER);
-            empty.setPadding(0, dp(24), 0, 0);
+            empty.setPadding(dp(8), dp(24), dp(8), 0);
             libraryList.addView(empty);
             return;
         }
 
-        String last = RomStore.romName(this);
-        for (RomStore.Entry e : entries) {
-            libraryList.addView(libraryRow(e, last));
+        for (java.util.Map.Entry<SystemDef, java.util.List<RomEntry>> g : groups.entrySet()) {
+            libraryList.addView(systemHeader(g.getKey(), g.getValue().size()));
+            for (RomEntry e : g.getValue()) libraryList.addView(libraryRow(e));
         }
     }
 
-    private android.view.View libraryRow(RomStore.Entry e, String lastName) {
-        boolean is3ds = RomStore.is3dsName(e.name);
-        boolean isLast = e.name != null && e.name.equals(lastName);
+    private android.view.View systemHeader(SystemDef d, int count) {
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(4), dp(14), dp(4), dp(4));
+
+        TextView name = new TextView(this);
+        name.setText(d.label);
+        name.setTextColor(Color.WHITE);
+        name.setTextSize(15f);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        head.addView(name, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tag = new TextView(this);
+        tag.setText(count + " 款 · " + d.modeText());
+        tag.setTextColor(Color.parseColor(d.runnable() ? "#7FCF7F" : "#8AFFFFFF"));
+        tag.setTextSize(11f);
+        head.addView(tag);
+        return head;
+    }
+
+    private static String timeAgo(long ts) {
+        long s = Math.max(0, (System.currentTimeMillis() - ts) / 1000);
+        if (s < 60) return s + " 秒前";
+        if (s < 3600) return (s / 60) + " 分钟前";
+        if (s < 86400) return (s / 3600) + " 小时前";
+        return (s / 86400) + " 天前";
+    }
+
+    private boolean scanning;
+
+    private void startLibraryScan() {
+        if (scanning) return;
+        scanning = true;
+        Thread t = new Thread(() -> {
+            int found = 0;
+            try {
+                library.ensureDirs();
+                found = library.scan(MainActivity.this);
+                library.save();
+            } catch (Throwable e) {
+                CrashLog.note("library-scan", e);
+            }
+            final int n = found;
+            runOnUiThread(() -> {
+                scanning = false;
+                rebuildLibraryView();
+                if (n == 0 && library.total() > 0) {
+                    Toast.makeText(this, "扫描完成，没发现新文件", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }, "library-scan");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private boolean permAsked;
+
+    /** 有全盘权限，扫描/归位才走 java.io.File；没有就退回应用目录 + SAF。 */
+    private void ensureLibraryPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        if (Library.hasAllFiles()) return;
+        if (permAsked) return;
+        permAsked = true;
+        new AlertDialog.Builder(this)
+                .setTitle("授予文件访问权限")
+                .setMessage("库要扫描 /内部存储/DualPane/ 里的 ROM。\n"
+                        + "授予「所有文件访问」后，扫描、整理、去重都走普通文件接口；\n"
+                        + "不授权也能用：退回应用专属目录 + SAF 选目录，但整理功能不可用。")
+                .setPositiveButton("去授权", (d, w) -> {
+                    try {
+                        startActivity(new Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (Throwable t) {
+                        try {
+                            startActivity(new Intent(
+                                    android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                        } catch (Throwable t2) {
+                            Toast.makeText(this, "这台设备没有这个设置页", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                })
+                .setNegativeButton("以后再说", null)
+                .show();
+    }
+
+    private android.view.View libraryRow(RomEntry e) {
+        SystemDef d = e.def();
+        String lastName = RomStore.romName(this);
+        boolean isLast = e.name != null && e.name.equals(lastName) && !e.missing;
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(dp(12), dp(10), dp(12), dp(10));
         android.graphics.drawable.GradientDrawable bg =
                 new android.graphics.drawable.GradientDrawable();
-        bg.setColor(Color.parseColor(isLast ? "#1E2A1E" : "#161616"));
-        bg.setStroke(dp(1), Color.parseColor(isLast ? "#4C7C4C" : "#2A2A2A"));
+        bg.setColor(Color.parseColor(e.missing ? "#1A1414" : (isLast ? "#1E2A1E" : "#161616")));
+        bg.setStroke(dp(1), Color.parseColor(e.missing ? "#5A2A2A"
+                : (isLast ? "#4C7C4C" : "#2A2A2A")));
         bg.setCornerRadius(dp(8));
         row.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -2182,62 +2290,80 @@ public class MainActivity extends Activity {
         row.setLayoutParams(lp);
 
         TextView name = new TextView(this);
-        name.setText((isLast ? "▶ " : "") + e.name);
-        name.setTextColor(Color.WHITE);
+        name.setText((isLast ? "▶ " : "") + e.name + (e.missing ? "（文件不见了）" : ""));
+        name.setTextColor(e.missing ? Color.parseColor("#99FF9999") : Color.WHITE);
         name.setTextSize(15f);
         row.addView(name);
 
         TextView info = new TextView(this);
-        info.setText((is3ds ? "3DS" : "NDS") + " · " + formatSize(e.size)
-                + " · 直接运行（不进 NAND）");
+        info.setText((d == null ? "未分类" : d.tag) + " · " + formatSize(e.size)
+                + " · " + (d == null ? "认不出机种" : d.modeText()));
         info.setTextColor(Color.parseColor("#8AFFFFFF"));
         info.setTextSize(12f);
         info.setPadding(0, dp(3), 0, 0);
         row.addView(info);
 
-        row.setOnClickListener(v -> {
-            if (e.file != null) {
-                // 来自 files/roms 的本地文件：直接按路径载入，不经过 SAF
-                RomStore.saveLocalRom(this, e.file);
-                loadRomFile(e.file);
-            } else {
-                RomStore.saveRom(this, e.uri, e.name);
-                loadRomUri(e.uri, e.name);
-            }
-            showHome();
-        });
+        row.setOnClickListener(v -> openEntry(e));
         row.setOnLongClickListener(v -> {
-            showRomDetail(e, is3ds);
+            showRomDetail(e);
             return true;
         });
         return row;
     }
 
-    private void showRomDetail(RomStore.Entry e, boolean is3ds) {
+    /** 开一条库条目：能跑的按原路径载入，没接入的给明确提示，不静默失败。 */
+    private void openEntry(RomEntry e) {
+        SystemDef d = e.def();
+        if (e.missing) {
+            Toast.makeText(this, "文件不在了，可能被移动或删除。点「扫描」重新索引", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (d == null) {
+            Toast.makeText(this, "认不出这个文件的机种", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!d.runnable()) {
+            Toast.makeText(this, d.label + "：走浏览器通道，" + d.note, Toast.LENGTH_LONG).show();
+            return;
+        }
+        library.markPlayed(e);
+        if (e.path != null) {
+            File f = new File(e.path);
+            if (!f.isFile()) {
+                Toast.makeText(this, "文件不在了", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            RomStore.saveLocalRom(this, f);
+            loadRomFile(f);
+        } else if (e.uri != null) {
+            RomStore.saveRom(this, Uri.parse(e.uri), e.name);
+            loadRomUri(Uri.parse(e.uri), e.name);
+        }
+        library.save();
+        showHome();
+    }
+
+    private void showRomDetail(RomEntry e) {
+        SystemDef d = e.def();
+        String where = e.path != null ? e.path : (e.uri != null ? e.uri : "（没有位置信息）");
         String text = "文件：" + e.name + "\n"
+                + "机种：" + (d == null ? "未分类" : d.label) + "\n"
                 + "大小：" + formatSize(e.size) + "\n"
-                + "内核：" + (is3ds ? "Azahar（3DS）" : "melonDS（NDS）") + "\n"
-                + "运行方式：直接运行——把文件里的程序分区就地映射进内存，"
-                + "不安装、不写入 NAND，换文件不会破坏原来的存档目录。\n"
-                + "存档位置：" + (is3ds
-                ? "saves/sdmc/Nintendo 3DS/<ID>/title/00040000/<程序低位>/（按 program_id 分目录）"
-                : "saves/<ROM 名>.sav")
-                + "\n更新包 / DLC：暂未接入（独立 title，需要「安装到 NAND + 分层查找」，排 P1.5）。"
-                + "所以现在加载的是基础版内容。";
+                + "标识：" + e.romId + "（CRC32 或大小+名哈希，去重靠它）\n"
+                + "位置：" + where + "\n"
+                + "运行：" + (d == null ? "—" : d.modeText()
+                + (d.note == null || d.note.isEmpty() ? "" : "｜" + d.note)) + "\n"
+                + "上次游玩：" + (e.lastPlayed > 0 ? timeAgo(e.lastPlayed) : "没玩过")
+                + (d != null && SystemDef.MODE_NDS.equals(d.mode)
+                ? "\n\n直接运行：把文件里的程序分区就地映射进内存，不安装、不写 NAND，"
+                + "换文件不会破坏原来的存档目录。" : "")
+                + (d != null && SystemDef.MODE_3DS.equals(d.mode)
+                ? "\n\n更新包 / DLC：暂未接入（独立 title，需要「安装到 NAND + 分层查找」）。" : "");
         new AlertDialog.Builder(this)
                 .setTitle("ROM 详情")
                 .setMessage(text)
                 .setPositiveButton("关", null)
-                .setNeutralButton("立即载入", (d, w) -> {
-                    if (e.file != null) {
-                        RomStore.saveLocalRom(this, e.file);
-                        loadRomFile(e.file);
-                    } else {
-                        RomStore.saveRom(this, e.uri, e.name);
-                        loadRomUri(e.uri, e.name);
-                    }
-                    showHome();
-                })
+                .setNeutralButton("立即载入", (dlg, w) -> openEntry(e))
                 .show();
     }
 
@@ -3062,6 +3188,13 @@ public class MainActivity extends Activity {
     private void loadRomUri(Uri uri, String name) {
         releaseEmulator();
         String label = name == null || name.isEmpty() ? "rom" : name;
+        // 机种守卫：认得出来但还没接入的（GBA/街机等），直接给明确提示，
+        // 别让它掉进 NDS 分支报一个「NDS 载入失败」。
+        SystemDef sd = SystemDef.detect(label);
+        if (sd != null && !sd.runnable()) {
+            Toast.makeText(this, sd.label + "：走浏览器通道，" + sd.note, Toast.LENGTH_LONG).show();
+            return;
+        }
         // 载入期间留 in-flight 标记：万一内核段错误把进程杀掉，下次启动能识别出来
         BootTrace.markLoadStart(this, label);
         try {
@@ -3140,6 +3273,11 @@ public class MainActivity extends Activity {
 
     private boolean loadRomFile(File file) {
         releaseEmulator();
+        SystemDef sd = SystemDef.detect(file.getName());
+        if (sd != null && !sd.runnable()) {
+            Toast.makeText(this, sd.label + "：走浏览器通道，" + sd.note, Toast.LENGTH_LONG).show();
+            return false;
+        }
         BootTrace.markLoadStart(this, file.getName());
         try {
             BootTrace.stage(this, "load:file " + file.getName() + " size=" + file.length());
@@ -3659,6 +3797,11 @@ public class MainActivity extends Activity {
         refreshInputPanel();
         // 从游戏画面退回来时，预览应该立刻换成刚玩过的画面
         loadLastPreview();
+        // 从「所有文件访问」设置页回来：库页开着就重扫一次，把新目录吃进来
+        if (pageLibrary != null && pageLibrary.getVisibility() == android.view.View.VISIBLE) {
+            permAsked = false;
+            refreshLibrary();
+        }
     }
 
     @Override
