@@ -866,8 +866,20 @@ public class MainActivity extends Activity {
                 js("var s=document.createElement('style');"
                         + "s.textContent='#dp-menu,#dp-scores,#dp-help{display:none!important}';"
                         + "document.head.appendChild(s);");
-                // 页面里 DP 就绪后自动开局（不要求用户去点）
-                handler.postDelayed(() -> js("window.DP&&DP.start()"), 1200);
+                // 页面里 DP 就绪后自动开局（不要求用户去点）。
+                // 0.1.143：一定带难度。没选过就先弹原生难度选择，不要拿默认档直接开局
+                // —— 以前这里 DP.start() 无参，玩家永远看不到难度选项。
+                handler.postDelayed(() -> {
+                    String tier = mgTier();
+                    if (tier.isEmpty()) {
+                        toggleMgMenu();
+                        mgCursor = MG_I_TIER;
+                        renderMgMenu();
+                        showMgTierPicker();
+                    } else {
+                        js("window.DP&&DP.start('" + tier + "')");
+                    }
+                }, 1200);
             }
         });
         web.addJavascriptInterface(new GameBridge(), "DPBridge");
@@ -1186,7 +1198,14 @@ public class MainActivity extends Activity {
     private TextView mgInfoHint;
     /** 菜单行视图，长度跟随 MG_ITEMS（0.1.101 加「键位映射」时踩过写死 4 的坑） */
     private final TextView[] mgRows = new TextView[MG_ITEMS.length];
-    private static final String[] MG_ITEMS = {"继续游戏", "玩法说明", "键位映射", "通关排行", "重新开局"};
+    private static final String[] MG_ITEMS = {"继续游戏", "难度选择", "玩法说明", "键位映射", "通关排行", "重新开局"};
+    /** 菜单下标常量（以前 switch 里写死 1~4，加一项就全错位） */
+    private static final int MG_I_CONTINUE = 0, MG_I_TIER = 1, MG_I_HELP = 2, MG_I_KEYS = 3,
+            MG_I_SCORES = 4, MG_I_RESTART = 5;
+    /** 难度三档，与网页 DPPose 的 tier 一一对应 */
+    private static final String[] MG_TIERS = {"easy", "normal", "hard"};
+    private static final String[] MG_TIER_NAMES = {
+            "简单 · 1 个部位 · 5 穴", "普通 · 躯干 + 1 个部位 · 9 穴", "困难 · 躯干 + 2 个部位 · 11~13 穴"};
     private int mgCursor;
     private boolean mgMenuOpen;
     private boolean mgCardOpen;
@@ -1337,7 +1356,9 @@ public class MainActivity extends Activity {
             TextView row = mgRows[i];
             if (row == null) continue;
             boolean on = i == mgCursor;
-            row.setText((on ? "▶ " : "　 ") + MG_ITEMS[i]);
+            String label = MG_ITEMS[i];
+            if (i == MG_I_TIER) label = "难度：" + mgTierLabel();
+            row.setText((on ? "▶ " : "　 ") + label);
             row.setTextColor(on ? Color.parseColor("#F0C060") : Color.parseColor("#CFE8DB"));
             android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
             bg.setCornerRadius(dp(8));
@@ -1424,26 +1445,66 @@ public class MainActivity extends Activity {
 
     private void mgConfirm() {
         switch (mgCursor) {
-            case 1:
+            case MG_I_TIER:
+                // 0.1.143：难度以前只挂在网页开始界面，而这里 onPageFinished 会直接
+                // DP.start() 自动开局 —— 等于玩家永远碰不到难度面板。现在原生菜单直接给。
+                showMgTierPicker();
+                break;
+            case MG_I_HELP:
                 mgCardKind = 1;
                 showMgInfo("玩法说明", MG_HELP, "A / B 返回");
                 break;
-            case 2:
+            case MG_I_KEYS:
                 // 0.1.101：键位设置在主页菜单里，不再塞进游戏内按键区
                 closeMgAll();
                 showPadKeyMap();
                 break;
-            case 3:
+            case MG_I_SCORES:
                 showMgScores();
                 break;
-            case 4:
+            case MG_I_RESTART:
                 closeMgAll();
-                js("window.DP&&DP.start()");
+                js("window.DP&&DP.start('" + mgTier() + "')");
                 break;
             default:
                 closeMgAll();
                 break;
         }
+    }
+
+    /** 已选难度（未选过返回空串，交给网页默认 normal） */
+    private String mgTier() {
+        String t = mgPref().getString("tier", "");
+        for (String s : MG_TIERS) if (s.equals(t)) return t;
+        return "";
+    }
+
+    private void setMgTier(String tier) {
+        mgPref().edit().putString("tier", tier).apply();
+        if (mgMenuCard != null) renderMgMenu();
+    }
+
+    private String mgTierLabel() {
+        String t = mgTier();
+        if (t.isEmpty()) return "未选";
+        return t.equals("easy") ? "简单" : t.equals("hard") ? "困难" : "普通";
+    }
+
+    /** 三档难度选择（原生）。选完立刻按该档开局。 */
+    private void showMgTierPicker() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("选择难度")
+                .setItems(new String[]{
+                        MG_TIER_NAMES[0], MG_TIER_NAMES[1], MG_TIER_NAMES[2]
+                }, (d, which) -> {
+                    setMgTier(MG_TIERS[which]);
+                    closeMgAll();
+                    js("window.DP&&DP.start('" + MG_TIERS[which] + "')");
+                    android.widget.Toast.makeText(this,
+                            "难度：" + mgTierLabel(), android.widget.Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", (d, w) -> closeMgAll())
+                .show();
     }
 
     /** 键位映射（物理键 → 小游戏动作）。从游戏内挪到菜单，游戏内只留操作键。 */

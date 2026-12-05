@@ -6731,7 +6731,7 @@
         ctx.save();
         ctx.globalAlpha = snakeFade;
         ctx.strokeStyle = this.darken(headColor, 0.12);
-        ctx.lineWidth = Math.min(cw, ch) * 0.66;
+        ctx.lineWidth = Math.min(cw, ch) * 0.74;
         ctx.lineJoin = "round";
         ctx.lineCap = "round";
         if (game2.burst.active) {
@@ -6771,12 +6771,16 @@
         const color = isGhost ? this.darkenHex(rawColor, 0.45) : rawColor;
         const x = s.x * cw;
         const y = s.y * ch;
-        const pad = cw * 0.12;
+        // 【0.1.143】蛇身不再"一节一节"：
+        //   旧版每格 0.12 的内缩 + 逐格黑描边，在手机大格子上看着像一串珠子。
+        //   现在内缩只留 0.05、圆角加大到 0.28，且只给头部描边，
+        //   相邻格几乎贴住，配合下面那条粗的整条带子读起来才是一条蛇。
+        const pad = cw * 0.05;
         const rx = x + pad;
         const ry = y + pad;
         const rw = cw - 2 * pad;
         const rh = ch - 2 * pad;
-        const radius = Math.max(4, cw * 0.16);
+        const radius = Math.max(3, cw * 0.28);
         const isHead = i === 0;
         ctx.save();
         ctx.globalAlpha = (isGhost ? 0.26 + 0.2 * Math.abs(Math.sin(now / 110 + i * 0.8)) : 1) * snakeFade;
@@ -6795,10 +6799,13 @@
         this.roundRect(ctx, rx, ry, rw, rh, radius);
         ctx.fill();
         ctx.restore();
-        ctx.strokeStyle = "rgba(0,0,0,0.25)";
-        ctx.lineWidth = 1;
-        this.roundRect(ctx, rx, ry, rw, rh, radius);
-        ctx.stroke();
+        // 只有蛇头描一圈边，蛇身靠下面的整条带子衔接（逐格描边会割成一节一节）
+        if (isHead) {
+          ctx.strokeStyle = "rgba(0,0,0,0.25)";
+          ctx.lineWidth = 1;
+          this.roundRect(ctx, rx, ry, rw, rh, radius);
+          ctx.stroke();
+        }
         if (isHead) {
           const dd = DELTA2[game2.snake.direction];
           const m = Math.min(cw, ch);
