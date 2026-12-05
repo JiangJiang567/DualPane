@@ -2793,21 +2793,27 @@ public class MainActivity extends Activity {
 
     private void exportCrashLog() {
         String text = collectCrashText();
-        String trace = BootTrace.tail(this, 60);
+        // 【0.1.134+lib5 精简导出】每一段都限长，整包控制在 ~450KB 以内。
+        // 以前 3DS 阶段日志取 1.2MB、内核日志取 400KB，一次导出接近 1.8MB 字符 ——
+        // 读起来要分段翻，真正有用的只有「最近那次卡顿的几十行」。现在统一改成
+        // 「顶部自动摘要 + 各段尾部最近 N KB」，需要全量时另有「导出完整日志」入口。
+        String trace = BootTrace.tail(this, 400);
         // 内核侧的两个文件：阶段日志 + 段错误快照（原生代码崩了才拿得到，比什么都值钱）
-        String nativeStage = readTextFile(new File(getExternalFilesDir(null), "native-stage.txt"));
-        String nativeCrash = readTextFile(new File(getExternalFilesDir(null), "native-crash.txt"));
-        // 阶段日志跨运行追加、会越写越大。导出只取尾部（最近几分钟），
+        String nativeStage = readTailFile(new File(getExternalFilesDir(null), "native-stage.txt"),
+                128 * 1024);
+        String nativeCrash = readTailFile(new File(getExternalFilesDir(null), "native-crash.txt"),
+                64 * 1024);
+        // 阶段日志跨运行追加、会越写越大。导出只取尾部（最近二三十分钟），
         // 完整文件仍留在设备上，需要时可以用 adb 拉全量。
         String stage3ds = readTailFile(new File(getExternalFilesDir(null), "dp3ds-stage.txt"),
-                1200 * 1024);
+                256 * 1024);
         // 3DS 内核（上游 Common::Log）的日志：Warning 以上。未知服务/未实现函数/同步出错都在这里，
         // 黑屏和卡死时这是唯一能看出「内核自己报了什么」的来源。只取尾部，避免文件很大时导出卡住。
         // 日志目录跟存档目录不一定同一层（LogDir 是相对 user path 的 log/），两个候选都试，取更长的。
         String citraLog = readTailFile(new File(getExternalFilesDir(null),
-                "saves/log/dualpane3ds_log.txt"), 400 * 1024);
+                "saves/log/dualpane3ds_log.txt"), 96 * 1024);
         String citraLog2 = readTailFile(new File(getExternalFilesDir(null),
-                "log/dualpane3ds_log.txt"), 400 * 1024);
+                "log/dualpane3ds_log.txt"), 96 * 1024);
         if (citraLog2.length() > citraLog.length()) citraLog = citraLog2;
         if (text == null && trace.isEmpty() && nativeStage.isEmpty() && nativeCrash.isEmpty()
                 && stage3ds.isEmpty()) {
@@ -2816,20 +2822,121 @@ public class MainActivity extends Activity {
             return;
         }
         pendingExportText = (text == null ? "（没有 Java 崩溃记录，可能死在原生代码）\n" : text)
-                + "\n\n---- 启动/载入阶段追踪 ----\n" + trace
-                + "\n\n---- 内核阶段日志（native-stage.txt） ----\n"
+                + "\n\n" + summarizeForDump(trace, stage3ds)
+                + "\n\n---- 启动/载入阶段追踪（最近 400 行） ----\n" + trace
+                + "\n\n---- 内核阶段日志（native-stage.txt，尾部 128KB） ----\n"
                 + (nativeStage.isEmpty() ? "（空）\n" : nativeStage)
                 + "\n\n---- 内核崩溃快照（native-crash.txt） ----\n"
                 + (nativeCrash.isEmpty() ? "（空：这次不是信号崩溃，或者崩溃前没加载到库）\n" : nativeCrash)
-                + "\n\n---- 3DS 载入阶段（dp3ds-stage.txt，只含尾部最近约 1.2MB） ----\n"
+                + "\n\n---- 3DS 阶段（dp3ds-stage.txt，尾部 256KB） ----\n"
                 + (stage3ds.isEmpty() ? "（空：这次没走 3DS 内核）\n" : stage3ds)
-                + "\n\n---- 3DS 内核日志尾部（dualpane3ds_log.txt，Warning 以上） ----\n"
+                + "\n\n---- 3DS 内核日志尾部（dualpane3ds_log.txt，Warning 以上，96KB） ----\n"
                 + (citraLog.isEmpty() ? "（空）\n" : citraLog);
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("text/plain");
         intent.putExtra(Intent.EXTRA_TITLE, "dualpane-crash.txt");
         startActivityForResult(intent, REQ_CRASH_EXPORT);
+    }
+
+    /**
+     * 【0.1.134+lib5】导出包顶部自动摘要。
+     *
+     * 为什么要有：完整阶段日志动辄上千行，而「越玩越卡」这种问题真正需要的只是
+     * 倍速曲线、最慢的那几次内核调用、RSS 峰值、最后的现场。把这些抽成二十几行放在最前面，
+     * 排查时先看摘要，不够再往下翻细节 —— 也让上传的日志能小一个数量级。
+     */
+    private String summarizeForDump(String trace, String stage3ds) {
+        java.util.List<String> perf = new java.util.ArrayList<>();
+        java.util.List<String> thr = new java.util.ArrayList<>();
+        long rssMax = 0;
+        double peakMax = 0;
+        String peakLine = "";
+        String first = "", last = "";
+        java.util.regex.Pattern tRx = java.util.regex.Pattern.compile("^\\[(\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d)\\]");
+        java.util.regex.Matcher m = tRx.matcher("");
+        for (String line : stage3ds.split("\n")) {
+            if (first.isEmpty()) first = line;
+            if (!line.trim().isEmpty()) last = line;
+            if (line.contains("吞吐：")) {
+                thr.add(line);
+                int i = line.indexOf("RSS=");
+                if (i > 0) {
+                    int j = i + 4;
+                    int k = j;
+                    while (k < line.length() && Character.isDigit(line.charAt(k))) k++;
+                    if (k > j) {
+                        try {
+                            rssMax = Math.max(rssMax, Long.parseLong(line.substring(j, k)));
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+                int p = line.indexOf("单次峰值=");
+                if (p > 0) {
+                    int j = p + 5;
+                    int k = j;
+                    while (k < line.length() && (Character.isDigit(line.charAt(k)) || line.charAt(k) == '.')) k++;
+                    if (k > j) {
+                        try {
+                            double v = Double.parseDouble(line.substring(j, k));
+                            if (v > peakMax) {
+                                peakMax = v;
+                                peakLine = line.trim();
+                            }
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+            } else if (line.contains("perf ") || line.contains("emu-slow")
+                    || line.contains("emu-stall")) {
+                perf.add(line);
+            }
+        }
+        StringBuilder sb = new StringBuilder(1800);
+        sb.append("---- 摘要（自动生成，先看这段；细节在下面各段） ----\n");
+        sb.append("3DS 阶段日志行数=").append(stage3ds.isEmpty() ? 0 : stage3ds.split("\n").length)
+                .append("  RSS 峰值=").append(rssMax > 0 ? rssMax + "MB" : "?").append('\n');
+        if (peakMax > 0) {
+            sb.append("最慢的内核调用：").append(peakLine).append('\n');
+        }
+        // 倍速曲线：每 10 条取一条，最多 12 个点，看得出「什么时候开始掉」
+        if (!thr.isEmpty()) {
+            sb.append("吞吐抽样（倍速 / 迭代 / 峰值ms）：");
+            int step = Math.max(1, thr.size() / 12);
+            for (int i = 0; i < thr.size(); i += step) {
+                String l = thr.get(i);
+                String r = between(l, "倍速=", " ");
+                String it = between(l, "迭代=", " ");
+                String pk = between(l, "单次峰值=", "ms");
+                m.reset(l);
+                String t = m.find() ? m.group(1) : "";
+                sb.append("\n  ").append(t).append("  ").append(r).append(" / ").append(it)
+                        .append(" / ").append(pk);
+            }
+            sb.append('\n');
+        }
+        if (!perf.isEmpty()) {
+            sb.append("Java 侧 perf / 卡顿现场（最多 12 条）：\n");
+            int step = Math.max(1, perf.size() / 12);
+            for (int i = 0; i < perf.size(); i += step) {
+                sb.append("  ").append(perf.get(i).trim()).append('\n');
+            }
+        }
+        if (!last.isEmpty()) {
+            sb.append("日志最后一行：").append(last.trim()).append('\n');
+        }
+        return sb.toString();
+    }
+
+    /** 取 a 与 b 之间的子串，找不到给空串（摘要解析用，不讲究）。 */
+    private static String between(String s, String a, String b) {
+        int i = s.indexOf(a);
+        if (i < 0) return "";
+        i += a.length();
+        int j = s.indexOf(b, i);
+        if (j < 0) j = s.length();
+        return s.substring(i, Math.min(j, s.length())).trim();
     }
 
     @Override
