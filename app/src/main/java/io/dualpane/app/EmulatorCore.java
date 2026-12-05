@@ -320,11 +320,16 @@ public final class EmulatorCore implements CoreSource {
     /** 跑一帧，跑完上下屏位图都可用；返回帧序号，失败为 -1。 */
     public synchronized int stepFrame() {
         if (!ready) return -1;
+        // 0.1.134：和 3DS 侧同一套探针。以前只有 3DS 调 PerfProbe.tick()，
+        // 所以 NDS 的帧率角标永远没有样本（overlayText 返回空串 → 角标不显示）。
+        PerfProbe.tick();
+        final long t0 = System.nanoTime();
         // 0.1.92：GL 渲染器能按倍率出图（2x = 512×384）。尺寸变了要先把
         // 像素数组和 Bitmap 一起扩容，否则 native 侧会因为长度不够直接返回 -1（画面卡住）。
         syncFrameSize();
         int frame = nativeRunFrame(topPixels, bottomPixels);
         if (frame < 0) return -1;
+        final long t1 = System.nanoTime();
         // 帧源行序是自下而上的：在这里统一翻正，主机和副屏都吃同一份像素。
         // 翻转写进独立的输出数组，不在原地翻——原地翻会让界面线程读到「半新半旧」
         // 的一帧（上边已翻、下边还没翻），表现为画面上下抖一下。
@@ -339,6 +344,10 @@ public final class EmulatorCore implements CoreSource {
         lastFrame = frame;
         topBitmap.setPixels(srcTop, 0, fw, 0, 0, fw, fh);
         bottomBitmap.setPixels(srcBottom, 0, fw, 0, 0, fw, fh);
+        final long t2 = System.nanoTime();
+        PerfProbe.add(PerfProbe.CH_CORE, (t1 - t0) / 1000L);
+        PerfProbe.add(PerfProbe.CH_COPY, (t2 - t1) / 1000L);
+        PerfProbe.maybeReport();
         return frame;
     }
 
