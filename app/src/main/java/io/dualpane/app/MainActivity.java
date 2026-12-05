@@ -869,16 +869,12 @@ public class MainActivity extends Activity {
                 // 页面里 DP 就绪后自动开局（不要求用户去点）。
                 // 0.1.143：一定带难度。没选过就先弹原生难度选择，不要拿默认档直接开局
                 // —— 以前这里 DP.start() 无参，玩家永远看不到难度选项。
+                // 0.1.144：用户要求「难度每局都要选」，所以每次进页面都弹，不再沿用上次。
                 handler.postDelayed(() -> {
-                    String tier = mgTier();
-                    if (tier.isEmpty()) {
-                        toggleMgMenu();
-                        mgCursor = MG_I_TIER;
-                        renderMgMenu();
-                        showMgTierPicker();
-                    } else {
-                        js("window.DP&&DP.start('" + tier + "')");
-                    }
+                    toggleMgMenu();
+                    mgCursor = MG_I_TIER;
+                    renderMgMenu();
+                    showMgTierPicker(false);
                 }, 1200);
             }
         });
@@ -1448,7 +1444,7 @@ public class MainActivity extends Activity {
             case MG_I_TIER:
                 // 0.1.143：难度以前只挂在网页开始界面，而这里 onPageFinished 会直接
                 // DP.start() 自动开局 —— 等于玩家永远碰不到难度面板。现在原生菜单直接给。
-                showMgTierPicker();
+                showMgTierPicker(true);
                 break;
             case MG_I_HELP:
                 mgCardKind = 1;
@@ -1463,8 +1459,8 @@ public class MainActivity extends Activity {
                 showMgScores();
                 break;
             case MG_I_RESTART:
-                closeMgAll();
-                js("window.DP&&DP.start('" + mgTier() + "')");
+                // 每局重开都要重新选难度（用户要求），不沿用上一局
+                showMgTierPicker(true);
                 break;
             default:
                 closeMgAll();
@@ -1490,10 +1486,15 @@ public class MainActivity extends Activity {
         return t.equals("easy") ? "简单" : t.equals("hard") ? "困难" : "普通";
     }
 
-    /** 三档难度选择（原生）。选完立刻按该档开局。 */
-    private void showMgTierPicker() {
+    /**
+     * 三档难度选择（原生）。选完立刻按该档开局。
+     *
+     * @param resumeOnCancel 取消时是否把游戏恢复运行（「重新开局」进来时要，首次进入时不要）
+     */
+    private void showMgTierPicker(boolean resumeOnCancel) {
+        if (resumeOnCancel) js("window.DP&&DP.pause()");
         new android.app.AlertDialog.Builder(this)
-                .setTitle("选择难度")
+                .setTitle("选择难度（每局都要选）")
                 .setItems(new String[]{
                         MG_TIER_NAMES[0], MG_TIER_NAMES[1], MG_TIER_NAMES[2]
                 }, (d, which) -> {
@@ -1503,7 +1504,11 @@ public class MainActivity extends Activity {
                     android.widget.Toast.makeText(this,
                             "难度：" + mgTierLabel(), android.widget.Toast.LENGTH_SHORT).show();
                 })
-                .setNegativeButton("取消", (d, w) -> closeMgAll())
+                .setNegativeButton("取消", (d, w) -> {
+                    closeMgAll();
+                    if (resumeOnCancel) js("window.DP&&DP.pause()");
+                })
+                .setCancelable(true)
                 .show();
     }
 

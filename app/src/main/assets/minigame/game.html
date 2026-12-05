@@ -6726,105 +6726,189 @@
         Math.max(0, Math.floor(game2.snake.ghost)),
         Math.max(0, body.length - 1)
       );
+      // 【0.1.144】蛇身改成 PC 版那套「连续真气带」：
+      //   中心线走 Catmull-Rom 平滑 → 按法线撑成四边形带，头粗尾细，沿身逐段取色；
+      //   外层气晕（一条带子 + 泛光）+ 内层实带，尾后拖三片余气。
+      //   不再逐格画圆角方块 —— 那才是「一节一节」的来源。
       if (body.length > 1 && snakeFade > 0.01) {
         const headColor = game2.snake.colors[0] || HEAD_COLOR;
+        const mCell = Math.min(cw, ch);
+        const colorOf = (fi) => {
+          const idx = Math.max(0, Math.min(body.length - 1, Math.round(fi)));
+          const raw = game2.snake.colors[idx] || HEAD_COLOR;
+          return idx < ghostN ? this.darkenHex(raw, 0.45) : raw;
+        };
+        // 中心线取样：相邻两格之间插 4 个 Catmull-Rom 点；跳格（瞬移 / 读档）就地断开
+        const seeds = [];
+        for (let i = body.length - 1; i >= 0; i--) {
+          const s = body[i];
+          if (!s) continue;
+          seeds.push({ x: (s.x + 0.5) * cw, y: (s.y + 0.5) * ch, i });
+        }
+        const cat = (p0, p1, p2, p3, t) => {
+          const t2 = t * t, t3 = t2 * t;
+          return 0.5 * (2 * p1 + (-p0 + p2) * t
+            + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2
+            + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+        };
+        const runs = [];
+        let run = [];
+        for (let k = 0; k < seeds.length; k++) {
+          const p1 = seeds[k], p2 = seeds[k + 1];
+          run.push(p1);
+          if (!p2) break;
+          if (Math.abs(p2.x - p1.x) > cw * 1.6 || Math.abs(p2.y - p1.y) > ch * 1.6) {
+            runs.push(run);
+            run = [];
+            continue;
+          }
+          const p0 = seeds[Math.max(0, k - 1)];
+          const p3 = seeds[Math.min(seeds.length - 1, k + 2)];
+          for (let t = 1; t <= 4; t++) {
+            const u = t / 4;
+            run.push({
+              x: cat(p0.x, p1.x, p2.x, p3.x, u),
+              y: cat(p0.y, p1.y, p2.y, p3.y, u),
+              i: p1.i + (p2.i - p1.i) * u
+            });
+          }
+        }
+        if (run.length) runs.push(run);
+        // 每个采样点求一次法线（前后点平均），相邻四边形共用同一组法线，
+        // 否则拐弯处会出现一排白色小楔形缝（第一版实拍就很明显）。
+        const paths = runs.map((r) => {
+          const n = [];
+          for (let k = 0; k < r.length; k++) {
+            const a = r[Math.max(0, k - 1)], b = r[Math.min(r.length - 1, k + 1)];
+            let dx = b.x - a.x, dy = b.y - a.y;
+            const len = Math.sqrt(dx * dx + dy * dy) || 1;
+            dx /= len; dy /= len;
+            n.push({ x: -dy, y: dx });
+          }
+          return { p: r, n };
+        });
+        // 半宽：头 0.46 格 → 尾 0.15 格，带一点缓慢呼吸，保证不越格
+        const halfAt = (i) => {
+          const t = Math.max(0, Math.min(1, i / Math.max(1, body.length - 1)));
+          return mCell * (0.46 - 0.31 * t) * (1 + 0.05 * Math.sin(now / 220 - i * 0.5));
+        };
+        // 外层气晕：一条粗描边 + 泛光，路径数只有「段数」，手机上很便宜
         ctx.save();
-        ctx.globalAlpha = snakeFade;
-        ctx.strokeStyle = this.darken(headColor, 0.12);
-        ctx.lineWidth = Math.min(cw, ch) * 0.74;
+        ctx.globalAlpha = (game2.burst.active ? 0.34 : 0.2) * snakeFade;
+        ctx.strokeStyle = headColor;
+        ctx.lineWidth = mCell * 1.0;
         ctx.lineJoin = "round";
         ctx.lineCap = "round";
-        if (game2.burst.active) {
-          ctx.shadowColor = headColor;
-          ctx.shadowBlur = 14;
-        }
-        const bandPath = (from, to) => {
+        ctx.shadowColor = headColor;
+        ctx.shadowBlur = game2.burst.active ? 18 : 12;
+        for (const r of paths) {
+          if (r.p.length < 2) continue;
           ctx.beginPath();
-          let prev = null;
-          for (let i = from; i >= to; i--) {
-            const s = body[i];
-            if (!s) continue;
-            const cx = (s.x + 0.5) * cw;
-            const cy = (s.y + 0.5) * ch;
-            const adj = prev ? Math.abs(s.x - prev.x) + Math.abs(s.y - prev.y) <= 1 : false;
-            if (adj) ctx.lineTo(cx, cy);
-            else ctx.moveTo(cx, cy);
-            prev = s;
+          ctx.moveTo(r.p[0].x, r.p[0].y);
+          for (let k = 1; k < r.p.length; k++) ctx.lineTo(r.p[k].x, r.p[k].y);
+          ctx.stroke();
+        }
+        ctx.restore();
+        // 内层实带：逐段四边形 + 逐段取色（幽灵段单独一层，带呼吸闪）
+        const solid = (alpha, ghostOnly) => {
+          ctx.save();
+          ctx.globalAlpha = alpha * snakeFade;
+          for (const r of paths) {
+            const p = r.p, n = r.n;
+            for (let k = 1; k < p.length; k++) {
+              const a = p[k - 1], b = p[k];
+              const mid = (a.i + b.i) / 2;
+              if (ghostOnly ? mid >= ghostN : mid < ghostN) continue;
+              const na = n[k - 1], nb = n[k];
+              const hwA = halfAt(a.i), hwB = halfAt(b.i);
+              ctx.beginPath();
+              ctx.moveTo(a.x + na.x * hwA, a.y + na.y * hwA);
+              ctx.lineTo(b.x + nb.x * hwB, b.y + nb.y * hwB);
+              ctx.lineTo(b.x - nb.x * hwB, b.y - nb.y * hwB);
+              ctx.lineTo(a.x - na.x * hwA, a.y - na.y * hwA);
+              ctx.closePath();
+              ctx.fillStyle = colorOf(mid);
+              ctx.fill();
+            }
+          }
+          ctx.restore();
+        };
+        solid(1, false);
+        if (ghostN > 0) solid(0.3 + 0.18 * Math.abs(Math.sin(now / 150)), true);
+        // 内层气脊：沿中心线的一条细高光，实带才像「气」而不是一根白管子
+        ctx.save();
+        ctx.globalAlpha = 0.5 * snakeFade;
+        ctx.strokeStyle = this.lighten(headColor, 0.5);
+        ctx.lineWidth = mCell * 0.16;
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        ctx.shadowColor = headColor;
+        ctx.shadowBlur = 8;
+        for (const r of paths) {
+          let open = false;
+          ctx.beginPath();
+          for (let k = 0; k < r.p.length; k++) {
+            const q = r.p[k];
+            if (q.i < ghostN) { open = false; continue; }
+            if (!open) { ctx.moveTo(q.x, q.y); open = true; }
+            else ctx.lineTo(q.x, q.y);
           }
           ctx.stroke();
-        };
-        bandPath(body.length - 1, ghostN);
-        if (ghostN > 0) {
-          ctx.save();
-          ctx.globalAlpha = 0.3 + 0.18 * Math.abs(Math.sin(now / 150));
-          bandPath(ghostN, 0);
-          ctx.restore();
         }
         ctx.restore();
+        // 尾后余气
+        if (paths.length) {
+          const r0 = paths[paths.length - 1].p;
+          if (r0.length >= 2) {
+            const a = r0[Math.max(0, r0.length - 3)], b = r0[r0.length - 1];
+            let dx = b.x - a.x, dy = b.y - a.y;
+            const len = Math.sqrt(dx * dx + dy * dy) || 1;
+            dx /= len; dy /= len;
+            for (let k = 1; k <= 3; k++) {
+              ctx.save();
+              ctx.globalAlpha = (0.22 - k * 0.06) * snakeFade;
+              ctx.fillStyle = colorOf(body.length - 1);
+              ctx.beginPath();
+              ctx.arc(b.x + dx * k * mCell * 0.42, b.y + dy * k * mCell * 0.42,
+                mCell * (0.26 - k * 0.05), 0, Math.PI * 2);
+              ctx.fill();
+              ctx.restore();
+            }
+          }
+        }
       }
-      for (let i = body.length - 1; i >= 0; i--) {
-        const s = body[i];
-        if (!visible(s.x, s.y)) continue;
-        if (snakeFade <= 0.01) continue;
-        const rawColor = game2.snake.colors[i] || HEAD_COLOR;
-        const isGhost = i < ghostN;
-        const color = isGhost ? this.darkenHex(rawColor, 0.45) : rawColor;
-        const x = s.x * cw;
-        const y = s.y * ch;
-        // 【0.1.143】蛇身不再"一节一节"：
-        //   旧版每格 0.12 的内缩 + 逐格黑描边，在手机大格子上看着像一串珠子。
-        //   现在内缩只留 0.05、圆角加大到 0.28，且只给头部描边，
-        //   相邻格几乎贴住，配合下面那条粗的整条带子读起来才是一条蛇。
-        const pad = cw * 0.05;
-        const rx = x + pad;
-        const ry = y + pad;
-        const rw = cw - 2 * pad;
-        const rh = ch - 2 * pad;
-        const radius = Math.max(3, cw * 0.28);
-        const isHead = i === 0;
-        ctx.save();
-        ctx.globalAlpha = (isGhost ? 0.26 + 0.2 * Math.abs(Math.sin(now / 110 + i * 0.8)) : 1) * snakeFade;
-        ctx.save();
-        if (game2.burst.active) {
-          ctx.shadowColor = color;
-          ctx.shadowBlur = 12;
-        } else if (isHead) {
-          ctx.shadowColor = color;
-          ctx.shadowBlur = 12;
-        }
-        const grd = ctx.createLinearGradient(x, y, x, y + ch);
-        grd.addColorStop(0, this.lighten(color, isHead ? 0.35 : 0.25));
-        grd.addColorStop(1, isHead ? this.darken(color, 0.08) : color);
-        ctx.fillStyle = grd;
-        this.roundRect(ctx, rx, ry, rw, rh, radius);
-        ctx.fill();
-        ctx.restore();
-        // 只有蛇头描一圈边，蛇身靠下面的整条带子衔接（逐格描边会割成一节一节）
-        if (isHead) {
-          ctx.strokeStyle = "rgba(0,0,0,0.25)";
-          ctx.lineWidth = 1;
-          this.roundRect(ctx, rx, ry, rw, rh, radius);
-          ctx.stroke();
-        }
-        if (isHead) {
-          const dd = DELTA2[game2.snake.direction];
+      // 蛇头：仍是圆角方块 + 两只眼（五行矢量头还没移植），宽度与带子对齐
+      {
+        const s = body[0];
+        if (s && visible(s.x, s.y) && snakeFade > 0.01) {
+          const color = game2.snake.colors[0] || HEAD_COLOR;
           const m = Math.min(cw, ch);
-          const ccx = x + cw / 2;
-          const ccy = y + ch / 2;
-          const fwdOff = m * 0.16;
-          const sideOff = m * 0.17;
-          const px = -dd.y;
-          const py = dd.x;
+          const x = s.x * cw, y = s.y * ch;
+          const pad = cw * 0.07;
+          const radius = Math.max(3, cw * 0.3);
+          ctx.save();
+          ctx.globalAlpha = snakeFade;
+          ctx.shadowColor = color;
+          ctx.shadowBlur = 12;
+          const grd = ctx.createLinearGradient(x, y, x, y + ch);
+          grd.addColorStop(0, this.lighten(color, 0.35));
+          grd.addColorStop(1, this.darken(color, 0.08));
+          ctx.fillStyle = grd;
+          this.roundRect(ctx, x + pad, y + pad, cw - 2 * pad, ch - 2 * pad, radius);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          const dd = DELTA2[game2.snake.direction];
+          const ccx = x + cw / 2, ccy = y + ch / 2;
           ctx.fillStyle = this.isLight(color) ? "#16302a" : "#f2f7f4";
           for (const sgn of [-1, 1]) {
-            const ex = ccx + dd.x * fwdOff + px * sgn * sideOff;
-            const ey = ccy + dd.y * fwdOff + py * sgn * sideOff;
+            const ex = ccx + dd.x * m * 0.16 + (-dd.y) * sgn * m * 0.17;
+            const ey = ccy + dd.y * m * 0.16 + dd.x * sgn * m * 0.17;
             ctx.beginPath();
             ctx.arc(ex, ey, m * 0.075, 0, Math.PI * 2);
             ctx.fill();
           }
+          ctx.restore();
         }
-        ctx.restore();
       }
       if (this.ashFx.length) {
         const ASH_LIFE = 520;
