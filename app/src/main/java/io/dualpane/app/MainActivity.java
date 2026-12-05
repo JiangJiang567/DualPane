@@ -73,6 +73,7 @@ public class MainActivity extends Activity {
     private TextView urlText;
     private TextView deviceText;
     private TextView qrTip;
+    private Button protoBtn;
     private Button backBtn;
     private android.view.View homePage;
     private android.view.View pageSettings;
@@ -412,6 +413,16 @@ public class MainActivity extends Activity {
         qrTip.setGravity(Gravity.CENTER);
         qrTip.setPadding(0, 8, 0, 0);
         sec_stream.addView(qrTip);
+
+        // 0.1.136：副屏协议可切。默认 WebRTC（低延迟、60fps、丢包隐藏），
+        // 老设备/老浏览器认不了 WebRTC 时退回 MJPEG 页，地址和二维码一起跟着变。
+        protoBtn = button("", v -> toggleStreamProto());
+        LinearLayout.LayoutParams protoLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        protoLp.gravity = Gravity.CENTER_HORIZONTAL;
+        protoLp.topMargin = 8;
+        sec_stream.addView(protoBtn, protoLp);
+        refreshProtoLabel();
 
         deviceText = new TextView(this);
         deviceText.setTextColor(UI_ACCENT);
@@ -2329,8 +2340,7 @@ public class MainActivity extends Activity {
     private void refreshStreamInfo() {
         if (urlText == null) return;
         String ip = localIp();
-        String url = ip.isEmpty() ? "（未连 WiFi，先连上局域网）"
-                : "http://" + ip + ":" + MjpegServer.PORT + "/";
+        String url = remoteUrl(ip);
         urlText.setText(url);
 
         if (deviceText != null) {
@@ -2345,6 +2355,36 @@ public class MainActivity extends Activity {
             Bitmap qr = makeQr(url);
             if (qr != null) qrView.setImageBitmap(qr);
         }
+    }
+
+    /**
+     * 副屏入口地址（0.1.136）：默认 WebRTC 页（/rtc-page），
+     * 切到兼容模式时回 MJPEG 页（/）。地址、二维码都跟着这个走。
+     */
+    private String remoteUrl(String ip) {
+        if (ip == null || ip.isEmpty()) return "（未连 WiFi，先连上局域网）";
+        boolean rtc = getSharedPreferences("dp_pref", MODE_PRIVATE)
+                .getBoolean("streamRtc", true);
+        return "http://" + ip + ":" + MjpegServer.PORT + (rtc ? "/rtc-page" : "/");
+    }
+
+    private void refreshProtoLabel() {
+        if (protoBtn == null) return;
+        boolean rtc = getSharedPreferences("dp_pref", MODE_PRIVATE)
+                .getBoolean("streamRtc", true);
+        protoBtn.setText(rtc ? "副屏协议：WebRTC（低延迟 60fps）"
+                : "副屏协议：MJPEG（兼容老设备）");
+    }
+
+    private void toggleStreamProto() {
+        boolean rtc = getSharedPreferences("dp_pref", MODE_PRIVATE)
+                .getBoolean("streamRtc", true);
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                .putBoolean("streamRtc", !rtc).apply();
+        refreshProtoLabel();
+        refreshStreamInfo();
+        Toast.makeText(this, rtc ? "副屏已切到 MJPEG 兼容模式（地址/二维码已更新）"
+                : "副屏已切到 WebRTC（地址/二维码已更新）", Toast.LENGTH_SHORT).show();
     }
 
     // ---- ROM 选择 ----
@@ -3351,7 +3391,7 @@ public class MainActivity extends Activity {
                     : String.format("副屏触摸：x=%.3f y=%.3f（%.1f 秒前）",
                     server.lastTouchX(), server.lastTouchY(), (System.currentTimeMillis() - touch) / 1000f);
 
-            String url = "http://" + ip + ":" + MjpegServer.PORT + "/";
+            String url = remoteUrl(ip);
             if (!url.equals(qrFor)) {
                 qrFor = url;
                 Bitmap qr = makeQr(url);
@@ -3359,7 +3399,7 @@ public class MainActivity extends Activity {
             }
 
             status.setText((romLoaded ? "内核：" + kernelLabel + "\n" : "内核：测试图案（未载入 ROM）\n")
-                    + "副屏打开浏览器访问：\nhttp://" + ip + ":" + MjpegServer.PORT + "\n\n"
+                    + "副屏打开浏览器访问：\n" + remoteUrl(ip) + "\n\n"
                     + "已编码帧：" + server.frameCount() + "\n"
                     + "在线副屏：" + server.clientCount() + "\n"
                     + touchText + "\n"

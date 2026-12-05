@@ -15,7 +15,9 @@ import org.webrtc.MediaStream;
 import org.webrtc.MediaStreamTrack;
 import org.webrtc.PeerConnection;
 import org.webrtc.PeerConnectionFactory;
+import org.webrtc.RtpParameters;
 import org.webrtc.RtpReceiver;
+import org.webrtc.RtpSender;
 import org.webrtc.SdpObserver;
 import org.webrtc.SessionDescription;
 import org.webrtc.SurfaceTextureHelper;
@@ -43,6 +45,8 @@ final class WebRtcBridge {
     private static Context appContext;
 
     private static final List<Session> sessions = new CopyOnWriteArrayList<>();
+    /** 0.1.136：独立推帧线程（60fps），不再受 MJPEG 30fps 产帧节拍限制 */
+    private static volatile Thread pump;
 
     private WebRtcBridge() {}
 
@@ -76,6 +80,13 @@ final class WebRtcBridge {
         init();
         if (factory == null) return null;
 
+        // 0.1.136：副屏页每次切屏都会新建一条 PeerConnection，旧的一直挂着会累积编码器，
+        // 帧率越切越低。这里只保留最新一条，其余主动关掉。
+        while (sessions.size() >= 1) {
+            Session old = sessions.remove(0);
+            old.close();
+        }
+
         Session session = new Session(sid);
         sessions.add(session);
 
@@ -96,11 +107,13 @@ final class WebRtcBridge {
         CoreSource current = EmulatorCoreHolder.core();
         int w = current != null ? current.widthOf(sid) : 256;
         int h = current != null ? current.heightOf(sid) : 192;
-        session.capturer.startCapture(w, h, 30);
+        session.capturer.startCapture(w, h, captureFps());
 
         VideoTrack track = factory.createVideoTrack("dp-" + sid, source);
         track.setEnabled(true);
-        session.pc.addTrack(track, new ArrayList<>());
+        RtpSender sender = session.pc.addTrack(track, new ArrayList<>());
+        applyBitrate(sender, w, h);
+        ensurePump();   // 会话一建就起推帧线程（空闲时会自己退出）
 
         // 先挂轨道再应答，避免 answer 触发 renegotiation
         CountDownLatch setRemote = new CountDownLatch(1);
@@ -150,9 +163,92 @@ final class WebRtcBridge {
         return local == null ? answerSdp[0] : local.description;
     }
 
+    /** 采集帧率：默认 60（动作游戏看手感），dp_pref 里 rtcFps 可改。 */
+    private static int captureFps() {
+        int fps = 60;
+        try {
+            if (appContext != null) {
+                fps = appContext.getSharedPreferences("dp_pref", Context.MODE_PRIVATE)
+                        .getInt("rtcFps", 60);
+            }
+        } catch (Throwable ignored) {}
+        return fps < 15 ? 15 : (fps > 60 ? 60 : fps);
+    }
+
+    /**
+     * 码率上限：WebRTC 默认按带宽慢慢试探，试探期画面很糊。
+     * 这里直接给一个够清晰的起点：约 0.3 bit/像素/帧，钳在 1~8 Mbps；
+     * dp_pref 的 rtcMbps > 0 时按用户值来。
+     */
+    private static void applyBitrate(RtpSender sender, int w, int h) {
+        if (sender == null) return;
+        try {
+            int mbps = 0;
+            if (appContext != null) {
+                mbps = appContext.getSharedPreferences("dp_pref", Context.MODE_PRIVATE)
+                        .getInt("rtcMbps", 0);
+            }
+            int bps = mbps > 0 ? mbps * 1000 * 1000
+                    : (int) (w * (long) h * captureFps() * 0.3);
+            if (bps < 1_000_000) bps = 1_000_000;
+            if (bps > 8_000_000) bps = 8_000_000;
+
+            RtpParameters params = sender.getParameters();
+            if (params == null) return;
+            if (params.encodings == null || params.encodings.isEmpty()) {
+                // encodings 是 final 列表，只能往里加，不能整体替换
+                params.encodings.add(new RtpParameters.Encoding("dp0", true, 1.0));
+            }
+            RtpParameters.Encoding enc = params.encodings.get(0);
+            enc.maxBitrateBps = bps;
+            enc.minBitrateBps = Math.max(300_000, bps / 3);
+            enc.maxFramerate = captureFps();
+            // 动作游戏宁可掉一点清晰度也不能掉帧
+            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE;
+            sender.setParameters(params);
+        } catch (Throwable ignored) {}
+    }
+
+    /** 推帧线程：独立于 MJPEG 的 30fps 产帧节拍，按采集帧率从内核取最新一帧。 */
+    private static void ensurePump() {
+        Thread t = pump;
+        if (t != null && t.isAlive()) return;
+        t = new Thread(() -> {
+            long frameNs = 1_000_000_000L / Math.max(captureFps(), 1);
+            long next = System.nanoTime();
+            while (!sessions.isEmpty()) {
+                CoreSource core = EmulatorCoreHolder.core();
+                if (core != null && core.isReady()) {
+                    for (Session s : sessions) {
+                        try {
+                            Bitmap src = core.frame(s.sid);
+                            if (src == null) src = core.top();
+                            if (src != null && s.capturer != null) {
+                                s.capturer.push(src, System.nanoTime());
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                next += frameNs;
+                long sleepNs = next - System.nanoTime();
+                if (sleepNs < 0) { next = System.nanoTime(); sleepNs = 1_000_000L; }
+                try {
+                    Thread.sleep(Math.max(1, sleepNs / 1_000_000L));
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+            pump = null;
+        }, "rtc-pump");
+        t.setDaemon(true);
+        pump = t;
+        t.start();
+    }
+
     /** 每编完一帧就喂给所有在线会话；没有会话时直接返回，不浪费转换开销。 */
     static void feed(CoreSource core) {
         if (core == null || sessions.isEmpty()) return;
+        if (pump != null && pump.isAlive()) return; // 0.1.136：推帧已交给 rtc-pump
         long ts = System.nanoTime();
         for (Session s : sessions) {
             Bitmap src = core.frame(s.sid);

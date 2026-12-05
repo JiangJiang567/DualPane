@@ -130,7 +130,9 @@
   let pc = null;
   let dc = null;
   let frames = 0;
+  let totalFrames = 0;
   let lastFpsAt = Date.now();
+  let startedAt = 0;
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -146,7 +148,22 @@
     return '屏幕';
   }
 
+  // 0.1.136：WebRTC 起不来（老浏览器/内网站点限制/主机拒答）就自动回退 MJPEG，
+  // 不要让副屏停在「协商中…」黑屏。
+  function fallback(reason) {
+    hud.textContent = reason + '，1.2 秒后切 MJPEG…';
+    setTimeout(() => { location.href = '/?sid=' + encodeURIComponent(sid); }, 1200);
+  }
+
   async function start() {
+    try {
+      await startInner();
+    } catch (e) {
+      fallback('WebRTC 不可用（' + ((e && e.message) || e) + '）');
+    }
+  }
+
+  async function startInner() {
     btnTop.classList.toggle('on', sid === TOP_SID);
     btnBottom.classList.toggle('on', sid === BOT_SID);
     if (pc) { try { pc.close(); } catch (_) {} pc = null; dc = null; }
@@ -181,6 +198,7 @@
     if (!res.ok) { hud.textContent = '主机拒绝协商（status ' + res.status + '）'; return; }
     const answerSdp = await res.text();
     await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+    startedAt = Date.now();
   }
 
   // 用 requestVideoFrameCallback 精确统计帧率，同时把帧画到 canvas
@@ -201,6 +219,7 @@
             ctx.fillRect(0, 0, cv.width, cv.height);
             ctx.drawImage(v, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
             frames++;
+            totalFrames++;
           }
           if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(draw);
           else requestAnimationFrame(draw);
@@ -217,6 +236,11 @@
     lastFpsAt = now;
     if (pc && pc.connectionState === 'connected') {
       hud.textContent = `WebRTC · ${labelOf(sid)} · ${fps} fps`;
+    }
+    // 12 秒还没收到任何一帧就当协商失败，自动退 MJPEG
+    if (startedAt && totalFrames === 0 && now - startedAt > 12000) {
+      startedAt = 0;
+      fallback('12 秒未收到画面');
     }
   }, 1000);
 
