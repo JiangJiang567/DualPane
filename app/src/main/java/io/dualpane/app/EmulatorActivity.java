@@ -2295,23 +2295,73 @@ public class EmulatorActivity extends Activity {
         panelBody.removeAllViews();
         if (level == 1) buildLevel1();
         else if (level == 2) buildLevel2();
+        else if (level == 4) buildLevel4();
         else buildLevel3();
     }
 
+    /**
+     * 一级面板（0.1.135 改版）：只给「场景卡片」。
+     * 之前的 A/B/C + 主屏 + 上屏/下屏 + 比例 + 缝± + 按版式重排 + 单上/单下/横排/一大一小
+     * 一共二十多个按钮，语义互相覆盖（都在说位置和大小），用户得先分清谁覆盖谁。
+     * 现在一级只有：掌机单屏 / 双屏并排 / 一大一小 / 手柄模式 + 两个动作（拖动微调、按键设置），
+     * 数值级的东西（比例、缝、逐屏 x/y/宽/高、导出、朝向）全部收进「高级」。
+     */
     private void buildLevel1() {
-        panelTitle.setText("布局调整");
+        panelTitle.setText("屏幕与按键");
+
         LinearLayout row1 = row();
-        row1.addView(pbtn("A 并排", appliedLayoutMode == DisplayProfile.MODE_A,
-                () -> setLayoutMode(DisplayProfile.MODE_A)));
-        row1.addView(pbtn("B 一大一小", appliedLayoutMode == DisplayProfile.MODE_B,
-                () -> setLayoutMode(DisplayProfile.MODE_B)));
+        row1.addView(pbtn("掌机·单屏", !padOnly && appliedLayoutMode == DisplayProfile.MODE_POCKET,
+                () -> {
+                    // 已经在这个场景里再点一次 = 切换看哪块屏（少开一次二级页）
+                    if (!padOnly && appliedLayoutMode == DisplayProfile.MODE_POCKET) {
+                        boolean pt = layoutSpec != null && layoutSpec.profile().pocketTop;
+                        setPocketTop(!pt);
+                    } else {
+                        setHostMode(DisplayProfile.MODE_POCKET);
+                    }
+                }));
+        row1.addView(pbtn("双屏·并排", !padOnly && appliedLayoutMode == DisplayProfile.MODE_A,
+                () -> setHostMode(DisplayProfile.MODE_A)));
         panelBody.addView(row1);
+
         LinearLayout row2 = row();
-        row2.addView(pbtn("C 单上屏", appliedLayoutMode == DisplayProfile.MODE_C_TOP,
-                () -> setLayoutMode(DisplayProfile.MODE_C_TOP)));
-        row2.addView(pbtn("C 单下屏", appliedLayoutMode == DisplayProfile.MODE_C_BOTTOM,
-                () -> setLayoutMode(DisplayProfile.MODE_C_BOTTOM)));
+        row2.addView(pbtn("一大一小", !padOnly && appliedLayoutMode == DisplayProfile.MODE_B,
+                () -> setHostMode(DisplayProfile.MODE_B)));
+        row2.addView(pbtn("手柄模式 " + (padOnly ? "开" : "关"), padOnly, () -> enterPadMode()));
         panelBody.addView(row2);
+
+        // 掌机模式下要能指定看哪块屏：NDS 很多游戏菜单在下屏，3DS 不少游戏主画面在上屏
+        if (!padOnly && appliedLayoutMode == DisplayProfile.MODE_POCKET) {
+            boolean pt = layoutSpec != null && layoutSpec.profile().pocketTop;
+            LinearLayout rowP = row();
+            rowP.addView(pbtn("看上屏", pt, () -> setPocketTop(true)));
+            rowP.addView(pbtn("看下屏", !pt, () -> setPocketTop(false)));
+            panelBody.addView(rowP);
+        }
+
+        panelBody.addView(gap());
+        LinearLayout row3 = row();
+        row3.addView(pbtn(layoutMode ? "拖动微调 开" : "拖动微调", layoutMode, () -> toggleLayoutMode()));
+        row3.addView(pbtn("按键设置", false, () -> showPanel(3)));
+        panelBody.addView(row3);
+
+        LinearLayout row4 = row();
+        row4.addView(pbtn("高级（尺寸/朝向/导出）", false, () -> showPanel(4)));
+        row4.addView(pbtn("关闭", false, () -> showPanel(0)));
+        panelBody.addView(row4);
+
+        TextView tip = new TextView(this);
+        tip.setTextColor(Color.parseColor("#99FFFFFF"));
+        tip.setTextSize(10f);
+        tip.setPadding(dp(2), dp(6), 0, 0);
+        tip.setText("选一个场景就能玩；要精调就开「拖动微调」→ 长按屏幕或按键直接拖。\n"
+                + "比例/缝/逐屏坐标/导出这些不常用的在「高级」里。");
+        panelBody.addView(tip);
+    }
+
+    /** 高级：低频但必要的能力都在这里，不再占一级页面 */
+    private void buildLevel4() {
+        panelTitle.setText("高级 · 尺寸与朝向");
 
         // B 模式主副大小一键互换；只改大小归属，不改画幅、不触发旋转。
         LinearLayout rowMain = row();
@@ -2327,19 +2377,19 @@ public class EmulatorActivity extends Activity {
         row3.addView(pbtn("比例 " + AdjustBus.aspectName(AdjustBus.aspect), true, () -> {
             AdjustBus.nextAspect();
             layoutScreens();
-            showPanel(1);
+            showPanel(4);
         }));
         row3.addView(pbtn("缝 −", false, () -> {
             AdjustBus.setGap(AdjustBus.gap - 5);
             layoutScreens();
-            showPanel(1);
+            showPanel(4);
         }));
         row3.addView(pbtn(AdjustBus.gap + "", true, () -> {
         }));
         row3.addView(pbtn("缝 +", false, () -> {
             AdjustBus.setGap(AdjustBus.gap + 5);
             layoutScreens();
-            showPanel(1);
+            showPanel(4);
         }));
         panelBody.addView(row3);
 
@@ -2347,7 +2397,7 @@ public class EmulatorActivity extends Activity {
         row3b.addView(pbtn("按版式重排", false, () -> {
             seedLayout(appliedLayoutMode < 0 ? DisplayProfile.MODE_A : appliedLayoutMode);
             layoutScreens();
-            showPanel(1);
+            showPanel(4);
         }));
         panelBody.addView(row3b);
 
@@ -2363,21 +2413,13 @@ public class EmulatorActivity extends Activity {
         }));
         panelBody.addView(row3c);
 
-        // 0.1.111-fix4：主机显示模式（含手柄模式）
-        LinearLayout rowModeA = row();
-        rowModeA.addView(pbtn("单上屏", !padOnly && appliedLayoutMode == DisplayProfile.MODE_C_TOP,
+        // 0.1.135：单屏只显一块（给副屏/竖排游戏用），一级不再出现，收到这里
+        LinearLayout rowOnly = row();
+        rowOnly.addView(pbtn("只显上屏", !padOnly && appliedLayoutMode == DisplayProfile.MODE_C_TOP,
                 () -> setHostMode(DisplayProfile.MODE_C_TOP)));
-        rowModeA.addView(pbtn("单下屏", !padOnly && appliedLayoutMode == DisplayProfile.MODE_C_BOTTOM,
+        rowOnly.addView(pbtn("只显下屏", !padOnly && appliedLayoutMode == DisplayProfile.MODE_C_BOTTOM,
                 () -> setHostMode(DisplayProfile.MODE_C_BOTTOM)));
-        rowModeA.addView(pbtn("横排等大", !padOnly && appliedLayoutMode == DisplayProfile.MODE_A,
-                () -> setHostMode(DisplayProfile.MODE_A)));
-        panelBody.addView(rowModeA);
-        LinearLayout rowModeB = row();
-        rowModeB.addView(pbtn("一大一小", !padOnly && appliedLayoutMode == DisplayProfile.MODE_B,
-                () -> setHostMode(DisplayProfile.MODE_B)));
-        rowModeB.addView(pbtn("手柄模式 " + (padOnly ? "开" : "关"), padOnly,
-                () -> enterPadMode()));
-        panelBody.addView(rowModeB);
+        panelBody.addView(rowOnly);
 
         // 0.1.111-fix3：上下颠倒在像素层统一修正，主机和副屏一起翻，
         // 这里只留一颗总开关；单屏微调不再暴露，避免两处叠加翻两次。
@@ -2390,15 +2432,9 @@ public class EmulatorActivity extends Activity {
                             .putBoolean("ndsflipv", v).apply();
                     toast(v ? "画面翻转：开（主机+副屏）" : "画面翻转：关（主机+副屏）");
                     layoutScreens();
-                    showPanel(1);
+                    showPanel(4);
                 }));
         panelBody.addView(rowFlip);
-
-        LinearLayout row4 = row();
-        row4.addView(pbtn("按键设置", false, () -> showPanel(3)));
-        row4.addView(pbtn(layoutMode ? "布局模式 开" : "布局模式", layoutMode,
-                () -> toggleLayoutMode()));
-        panelBody.addView(row4);
 
         LinearLayout row5 = row();
         row5.addView(pbtn("导出布局参数", false, () -> exportLayout()));
@@ -2437,7 +2473,7 @@ public class EmulatorActivity extends Activity {
             AdjustBus.resetAll();
             layoutScreens();
             applyKeyOverrides();
-            showPanel(1);
+            showPanel(4);
         }));
         row6.addView(pbtn("关闭", false, () -> showPanel(0)));
         panelBody.addView(row6);
@@ -2465,7 +2501,7 @@ public class EmulatorActivity extends Activity {
         PerGameOrientation.set(this, pid, next);
         Emulator3DS.setScreenRotate(next);
         toast("本游戏朝向：" + PerGameOrientation.label(next) + "（已记住）");
-        showPanel(1); // 重建面板以刷新按钮文案（showPanel 会先 removeAllViews）
+        showPanel(panelLevel == 4 ? 4 : 1); // 重建面板刷新文案（showPanel 会先 removeAllViews）
     }
 
     private void buildLevel2() {
@@ -2575,51 +2611,32 @@ public class EmulatorActivity extends Activity {
         panelTitle.setText("按键设置");
         setKeyEdit(true);
 
-        // 旋转是「全部按键一起转」（0.1.63 用户口径）：单键只调位置，不单独调方向
+        // 旋转是「全部按键一起转」（0.1.63 用户口径）：单键只调位置，不单独调方向。
+        // 0.1.135：原来「−90 / 当前值 / +90 / 全部归零」四个按钮合成一个循环按钮。
         float[] first = keyPad.keys().isEmpty() ? new float[]{0f, 0f, 0f}
                 : AdjustBus.key((String) keyPad.keys().get(0)[0]);
+        int curDeg = Math.round(first[2]);
         LinearLayout r1 = row();
-        r1.addView(pbtn("全体 −90°", false, () -> {
-            rotateAllKeys(-90);
+        r1.addView(pbtn("整体旋转 " + curDeg + "°", curDeg != 0, () -> {
+            int next = (curDeg + 90) % 360;
+            rotateAllKeys(next - curDeg);
             showPanel(3);
         }));
-        r1.addView(pbtn("全体 " + ((int) first[2]) + "°", true, () -> {
-        }));
-        r1.addView(pbtn("全体 +90°", false, () -> {
-            rotateAllKeys(90);
+        boolean marksOn = dirLabels != null && dirLabels.getVisibility() == View.VISIBLE;
+        r1.addView(pbtn("方向标记 " + (marksOn ? "开" : "关"), marksOn, () -> {
+            if (dirLabels != null) {
+                dirLabels.setVisibility(marksOn ? View.GONE : View.VISIBLE);
+                dirLabels.invalidate();
+            }
             showPanel(3);
         }));
         panelBody.addView(r1);
 
-        LinearLayout r1b = row();
-        r1b.addView(pbtn("全部归零", false, () -> {
-            rotateAllKeys(-((int) first[2]));
-            showPanel(3);
-        }));
-        r1b.addView(pbtn("位置复位", false, () -> {
-            AdjustBus.resetKeys();
-            applyKeyOverrides();
-            showPanel(3);
-        }));
-        panelBody.addView(r1b);
-
-        LinearLayout r2 = row();
-        r2.addView(pbtn("方向标记 关", false, () -> {
-            dirLabels.setVisibility(View.GONE);
-            showPanel(3);
-        }));
-        r2.addView(pbtn("方向标记 开", false, () -> {
-            dirLabels.setVisibility(View.VISIBLE);
-            dirLabels.invalidate();
-            showPanel(3);
-        }));
-        panelBody.addView(r2);
-
         // 0.1.72：虚拟键显隐策略 + 物理键录制入口
-        LinearLayout r2b = row();
+        LinearLayout r2 = row();
         String visLabel = "虚拟键：" + ("auto".equals(keysMode) ? "自动"
                 : ("always".equals(keysMode) ? "常显" : "常隐"));
-        r2b.addView(pbtn(visLabel, false, () -> {
+        r2.addView(pbtn(visLabel, false, () -> {
             keysMode = "auto".equals(keysMode) ? "always"
                     : ("always".equals(keysMode) ? "hidden" : "auto");
             getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
@@ -2628,11 +2645,17 @@ public class EmulatorActivity extends Activity {
             refreshKeyVisibility();
             showPanel(3);
         }));
-        r2b.addView(pbtn("按键映射", false, () ->
+        r2.addView(pbtn("按键映射", false, () ->
                 startActivity(new Intent(this, InputMappingActivity.class))));
-        panelBody.addView(r2b);
+        panelBody.addView(r2);
 
+        // 位置复位 / 导出：低频，放最后一行
         LinearLayout r3 = row();
+        r3.addView(pbtn("位置复位", false, () -> {
+            AdjustBus.resetKeys();
+            applyKeyOverrides();
+            showPanel(3);
+        }));
         r3.addView(pbtn("导出按键布局", false, () -> exportKeys()));
         panelBody.addView(r3);
 
@@ -2640,9 +2663,8 @@ public class EmulatorActivity extends Activity {
         tip.setTextColor(Color.parseColor("#99FFFFFF"));
         tip.setTextSize(10f);
         tip.setPadding(dp(2), dp(6), 0, 0);
-        tip.setText("0.1.72：按键全部正立、半透明压画面；接手柄/键盘后自动隐藏，停手 3 秒恢复。\n"
-                + "「按键映射」里可为键盘/手柄键位录制绑定到 3DS 各键。\n"
-                + "布局模式下长按任意按键可拖位置；导出按键布局会带上 input_mapping。");
+        tip.setText("按键半透明压画面；接手柄/键盘后自动隐藏，停手 3 秒恢复。\n"
+                + "开「拖动微调」后长按任意按键即可拖位置；「按键映射」里可为键盘/手柄录制绑定。");
         panelBody.addView(tip);
 
         panelBody.addView(gap());
@@ -2704,13 +2726,24 @@ public class EmulatorActivity extends Activity {
         layoutSpec.mode = mode;
         layoutSpec.save(this);
         applyLayout(true);
-        showPanel(1);
+        showPanel(panelLevel == 4 ? 4 : 1);
     }
 
     /** 0.1.111-fix4：选择主机显示模式（单上/单下/并排/一大一小），顺手退出手柄模式。 */
     private void setHostMode(int mode) {
         padOnly = false;
         setLayoutMode(mode);
+    }
+
+    /** 0.1.135：掌机模式指定看哪块屏（NDS 菜单多在下屏，3DS 主画面多在上屏） */
+    private void setPocketTop(boolean top) {
+        if (layoutSpec == null) return;
+        layoutSpec.profile().pocketTop = top;
+        layoutSpec.mode = DisplayProfile.MODE_POCKET;
+        layoutSpec.save(this);
+        padOnly = false;
+        applyLayout(true);
+        showPanel(panelLevel == 4 ? 4 : 1);
     }
 
     /** 0.1.111-fix4：手柄模式——主机不画屏，两块屏交给副屏，主机只留按键。 */
@@ -2736,7 +2769,7 @@ public class EmulatorActivity extends Activity {
         layoutSpec.mode = DisplayProfile.MODE_B;
         layoutSpec.save(this);
         applyLayout(true);
-        showPanel(1);
+        showPanel(panelLevel == 4 ? 4 : 1);
         toast(layoutSpec.mainBottom ? "B2：下屏大、上屏小" : "B1：上屏大、下屏小");
     }
 
