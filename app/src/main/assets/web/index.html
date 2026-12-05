@@ -124,6 +124,7 @@
   <button id="adjBtn">调整</button>
   <button id="btnRtc">WebRTC</button>
   <button id="btnWs">低延迟</button>
+  <button id="latBtn">测延迟</button>
   <button id="tuneBtn">参数</button>
   <button id="fs">全屏</button>
 </div>
@@ -136,6 +137,8 @@
   <input type="range" id="fps" min="10" max="60" step="5" value="30">
   <label>画质 <span class="val" id="qVal">70</span></label>
   <input type="range" id="q" min="30" max="95" step="5" value="70">
+  <label>音频延迟 <span class="val" id="adVal">0</span> ms</label>
+  <input type="range" id="ad" min="0" max="250" step="10" value="0">
   <label>存档</label>
   <div style="display:flex;gap:8px;align-items:center">
     <button class="mini" id="expSave">导出</button>
@@ -723,6 +726,159 @@
     e.stopPropagation();
     adjBox.style.display = 'none';
   });
+
+  // ---- 副屏声音（0.1.138：MJPEG 页也出声）----
+  let audioWs = null, actx = null, audioRate = 48000, audioGain = null;
+  let audioHoldUntil = 0, audioDelayMs = 0;
+  const audioQ = [];
+
+  function connectAudio() {
+    if (audioWs) return;
+    try {
+      audioWs = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws-audio');
+      audioWs.binaryType = 'arraybuffer';
+      audioWs.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          try {
+            const h = JSON.parse(ev.data);
+            if (h && h.rate) audioRate = h.rate;
+          } catch (_) {}
+          return;
+        }
+        audioQ.push({ data: new Int16Array(ev.data), off: 0 });
+        while (audioQ.length > 6) audioQ.shift();   // 丢旧不排队，别越放越晚
+      };
+      audioWs.onclose = () => { audioWs = null; setTimeout(connectAudio, 1500); };
+      audioWs.onerror = () => { try { audioWs.close(); } catch (_) {} };
+    } catch (_) {
+      audioWs = null;
+    }
+  }
+
+  function ensureAudio() {
+    if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try {
+      actx = new AC({ sampleRate: audioRate });
+    } catch (_) {
+      try { actx = new AC(); } catch (__) { return; }
+    }
+    const sp = actx.createScriptProcessor(2048, 1, 2);
+    audioGain = actx.createGain();
+    audioGain.gain.value = 1;
+    sp.onaudioprocess = (ev) => {
+      const l = ev.outputBuffer.getChannelData(0);
+      const r = ev.outputBuffer.getChannelData(1);
+      if (!audioHoldUntil && audioQ.length) audioHoldUntil = actx.currentTime + audioDelayMs / 1000;
+      if (audioHoldUntil && actx.currentTime < audioHoldUntil) { l.fill(0); r.fill(0); return; }
+      let i = 0;
+      while (i < l.length && audioQ.length) {
+        const c = audioQ[0];
+        const total = c.data.length / 2;
+        const n = Math.min(l.length - i, total - c.off);
+        for (let k = 0; k < n; k++) {
+          l[i + k] = c.data[(c.off + k) * 2] / 32768;
+          r[i + k] = c.data[(c.off + k) * 2 + 1] / 32768;
+        }
+        c.off += n;
+        i += n;
+        if (c.off >= total) audioQ.shift();
+      }
+      for (; i < l.length; i++) { l[i] = 0; r[i] = 0; }
+    };
+    const osc = actx.createOscillator();
+    const silent = actx.createGain();
+    silent.gain.value = 0;
+    osc.connect(silent);
+    silent.connect(sp);
+    sp.connect(audioGain);
+    audioGain.connect(actx.destination);
+    osc.start();
+    if (actx.state === 'suspended') actx.resume();
+    connectAudio();
+  }
+
+  window.addEventListener('pointerdown', ensureAudio);
+
+  // 音频延迟滑杆（和 WebRTC 页共用同一个本地值）
+  const adEl = document.getElementById('ad');
+  const adValEl = document.getElementById('adVal');
+  audioDelayMs = parseInt(localStorage.getItem('dp.audioDelay') || '0', 10) || 0;
+  adEl.value = String(audioDelayMs);
+  adValEl.textContent = String(audioDelayMs);
+  adEl.addEventListener('input', () => {
+    audioDelayMs = +adEl.value;
+    adValEl.textContent = adEl.value;
+    localStorage.setItem('dp.audioDelay', String(audioDelayMs));
+    audioHoldUntil = 0;
+  });
+
+  // ---- 延迟标尺：MJPEG 页同样适用，量的是「主机闪白 → 我看到白」----
+  const latCv = document.createElement('canvas');
+  const latCtx = latCv.getContext('2d', { willReadFrequently: true });
+  function sampleFlash() {
+    const src = (mode === 'top' || mode === 'bottom') ? img : img;   // 单屏取主图即可
+    if (!src || !src.naturalWidth) return false;
+    if (latCv.width !== src.naturalWidth || latCv.height !== src.naturalHeight) {
+      latCv.width = src.naturalWidth;
+      latCv.height = src.naturalHeight;
+    }
+    try {
+      latCtx.drawImage(src, 0, 0);
+      const x = Math.max(0, Math.floor(latCv.width * 0.05));
+      const y = Math.max(0, Math.floor(latCv.height * 0.05));
+      const d = latCtx.getImageData(x, y, 1, 1).data;
+      return d[0] > 200 && d[1] > 200 && d[2] > 200;
+    } catch (_) { return false; }
+  }
+
+  function measureOnce() {
+    return new Promise(resolve => {
+      const t0 = performance.now();
+      fetch('/api/flash', { method: 'POST' }).catch(() => {});
+      const deadline = t0 + 2500;
+      const tick = () => {
+        if (sampleFlash()) { resolve(performance.now() - t0); return; }
+        if (performance.now() > deadline) { resolve(-1); return; }
+        setTimeout(tick, 8);   // MJPEG 没有 rAF 帧回调，用短定时器轮询
+      };
+      tick();
+    });
+  }
+
+  async function runLatency() {
+    hud.textContent = 'DualPane · 延迟测试中…';
+    const vals = [];
+    for (let i = 0; i < 5; i++) {
+      const v = await measureOnce();
+      if (v > 0) vals.push(v);
+      await new Promise(r => setTimeout(r, 180));
+    }
+    if (!vals.length) { hud.textContent = 'DualPane · 测不到标记'; return; }
+    vals.sort((a, b) => a - b);
+    const mid = vals[Math.floor(vals.length / 2)];
+    const suggest = Math.max(0, Math.min(250, Math.round(mid - 40)));
+    hud.textContent = `DualPane · 延迟 ${mid.toFixed(0)}ms（最好 ${vals[0].toFixed(0)}ms）`;
+    adEl.value = String(suggest);
+    adValEl.textContent = String(suggest);
+    audioDelayMs = suggest;
+    localStorage.setItem('dp.audioDelay', String(suggest));
+    audioHoldUntil = 0;
+  }
+  document.getElementById('latBtn').addEventListener('click', e => { e.stopPropagation(); runLatency(); });
+
+  // ---- 报到：让主机设备页看见这台副屏 ----
+  function reportDevice() {
+    fetch('/api/device/hello', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'id=' + encodeURIComponent(CID) + '&kind=display&name=' +
+        encodeURIComponent((navigator.userAgent.match(/(Android|iPhone|iPad|Windows|Mac)/) || ['副屏'])[0] + '·MJPEG')
+    }).catch(() => {});
+  }
+  reportDevice();
+  setInterval(reportDevice, 8000);
 
   (async () => {
     await loadScreens();

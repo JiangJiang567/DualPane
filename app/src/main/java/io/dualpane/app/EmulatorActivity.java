@@ -153,6 +153,8 @@ public class EmulatorActivity extends Activity {
     private static final String KEY_BG_DOWN = KeyPadSkin.BG_DOWN;
     private String topSid = "nds.top";
     private String bottomSid = "nds.bottom";
+    /** 0.1.138：单屏内核（NES）只画一块屏 */
+    private boolean singleScreen;
     private int lastShown = -1;
     /** 0.1.96：内核致命错误提示只显示一次，别每帧刷 TextView。 */
     private boolean fatalShown;
@@ -454,13 +456,19 @@ public class EmulatorActivity extends Activity {
         if (c != null && c.isReady()) {
             topSid = c.sids()[0];
             bottomSid = c.touchSid();
+            // 0.1.138：NES 这类单屏内核只占一块屏，下屏直接收起，别留一块黑
+            singleScreen = c instanceof NesCore;
+            if (singleScreen) {
+                topView.setDefaultAspect(256f / 240f);
+            }
             Bitmap t = c.snapshotLive(topSid);
             Bitmap b = c.snapshotLive(bottomSid);
             if (t != null) topView.setBitmap(t);
             if (b != null) bottomView.setBitmap(b);
             hintBase = c instanceof Emulator3DS
                     ? "Azhar · 下屏可触摸"
-                    : "melonDS · 下屏可触摸 · 存档自动回写";
+                    : (singleScreen ? "FCEUmm · 单屏 · 双打支持 P1/P2"
+                    : "melonDS · 下屏可触摸 · 存档自动回写");
         } else {
             hintBase = "没有运行中的内核，回上一页载入 ROM";
         }
@@ -636,6 +644,7 @@ public class EmulatorActivity extends Activity {
         boolean pocketTop = layoutSpec != null && layoutSpec.profile().pocketTop;
         boolean showTop = pocket ? pocketTop : (mode != LayoutSpec.MODE_BOTTOM_ONLY);
         boolean showBottom = pocket ? !pocketTop : (mode != LayoutSpec.MODE_TOP_ONLY);
+        if (singleScreen) { showTop = true; showBottom = false; }
         if (padOnly) { showTop = false; showBottom = false; }
         topView.setVisibility(showTop ? View.VISIBLE : View.INVISIBLE);
         bottomView.setVisibility(showBottom ? View.VISIBLE : View.INVISIBLE);
@@ -693,6 +702,11 @@ public class EmulatorActivity extends Activity {
             ScreenView v = sid == AdjustBus.TOP ? topView : bottomView;
             setRect(v, Math.round(logicOx + lx * sx), Math.round(logicOy + ly * sy),
                     Math.max(1, Math.round(lw * sx)), Math.max(1, Math.round(lh * sy)));
+        }
+        if (singleScreen) {
+            // 单屏内核（NES）：整块画布都给上屏，ScreenView 内部按 256:240 等比居中
+            setRect(topView, Math.round(logicOx), Math.round(logicOy),
+                    Math.max(1, Math.round(cw * sx)), Math.max(1, Math.round(ch * sy)));
         }
         lastGeomSig = geomSignature();
         positionQuickMenu();

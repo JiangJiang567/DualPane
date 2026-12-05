@@ -2402,9 +2402,15 @@ public class MainActivity extends Activity {
 
     private void refreshDeviceLabel() {
         if (devBtn == null) return;
-        int n = Devices.snapshot().size();
-        devBtn.setText(n == 0 ? "已连接设备：无（副屏打开网页后自动登记）"
-                : "已连接设备：" + n + " 台（点此分配角色）");
+        java.util.List<Devices.Dev> list = Devices.snapshot();
+        int online = 0;
+        for (Devices.Dev d : list) if (Devices.online(d)) online++;
+        if (list.isEmpty()) {
+            devBtn.setText("已连接设备：无（副屏打开网页后自动登记）");
+        } else {
+            devBtn.setText("已连接设备：" + online + " 台在线 / 共 " + list.size()
+                    + " 台 · 画面 " + WebRtcBridge.sessionCount() + " 路（点此分配角色）");
+        }
     }
 
     /** 角色分配：显示设备 / 手柄 P1~P4。点一下轮换，改完立刻回到列表。 */
@@ -2420,8 +2426,9 @@ public class MainActivity extends Activity {
             Devices.Dev d = list.get(i);
             String role;
             if (d.role >= 1) role = "虚拟手柄 P" + d.role;
-            else role = "display".equals(d.kind) ? "显示设备" : "显示设备（未分配）";
-            items[i] = d.name + "  ·  " + role + "\n点一下切换角色";
+            else role = "显示设备";
+            items[i] = (Devices.online(d) ? "● " : "○ ") + d.name + "  ·  " + role
+                    + (Devices.online(d) ? "" : "（离线）") + "\n点一下切换角色";
         }
         new AlertDialog.Builder(this)
                 .setTitle("设备与角色（点一下切换）")
@@ -2435,7 +2442,30 @@ public class MainActivity extends Activity {
                             Toast.LENGTH_SHORT).show();
                     showDeviceRoles();
                 })
+                .setNeutralButton("踢出设备…", (dlg, w) -> showKickDialog())
                 .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** 踢出：主机主动断开某台设备（摘记录 + 关画面通道 + 90 秒内拒绝重连）。 */
+    private void showKickDialog() {
+        java.util.List<Devices.Dev> list = Devices.snapshot();
+        if (list.isEmpty()) return;
+        String[] items = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            Devices.Dev d = list.get(i);
+            items[i] = d.name + (Devices.online(d) ? "（在线）" : "（离线）");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("踢出一台设备")
+                .setItems(items, (dlg, which) -> {
+                    Devices.Dev d = list.get(which);
+                    Devices.kick(d.id);
+                    refreshDeviceLabel();
+                    Toast.makeText(this, "已断开 " + d.name + "（90 秒内不会自动连回）",
+                            Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", null)
                 .show();
     }
 
@@ -3111,6 +3141,10 @@ public class MainActivity extends Activity {
         // 载入期间留 in-flight 标记：万一内核段错误把进程杀掉，下次启动能识别出来
         BootTrace.markLoadStart(this, label);
         try {
+            if (isNesName(label)) {
+                prepareNes(uri, label);
+                return;
+            }
             if (RomStore.is3dsName(label)) {
                 prepare3ds(uri, label);
                 return;
@@ -3151,11 +3185,56 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** NES/FC 家族：FCEUmm 认这三种扩展名（合集/单卡都在这）。 */
+    private static boolean isNesName(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(java.util.Locale.ROOT);
+        return n.endsWith(".nes") || n.endsWith(".unf") || n.endsWith(".unif") || n.endsWith(".fds");
+    }
+
+    /**
+     * NES/FC 走 libretro，内核要的是真实路径（need_fullpath），SAF 的 fd 用不了，
+     * 所以先整份拷进应用目录再载入。ROM 小（通常几十 KB~几 MB），一次拷贝几乎没有等待感。
+     */
+    private void prepareNes(Uri uri, String name) {
+        final String label = name == null || name.isEmpty() ? "game.nes" : name;
+        final String safe = label.replaceAll("[\\\\/:*?\"<>|]", "_");
+        new Thread(() -> {
+            File dir = new File(getFilesDir(), "nes-roms");
+            if (!dir.exists() && !dir.mkdirs()) {
+                runOnUiThread(() -> Toast.makeText(this, "建不了 nes-roms 目录", Toast.LENGTH_LONG).show());
+                return;
+            }
+            File target = new File(dir, safe);
+            boolean ok = copyUriToFile(uri, target, percent -> { });
+            runOnUiThread(() -> {
+                if (ok && target.length() > 0) loadRomFile(target);
+                else Toast.makeText(this, "NES ROM 拷贝失败，检查文件是否可读", Toast.LENGTH_LONG).show();
+            });
+        }, "nes-copy").start();
+    }
+
     private boolean loadRomFile(File file) {
         releaseEmulator();
         BootTrace.markLoadStart(this, file.getName());
         try {
             BootTrace.stage(this, "load:file " + file.getName() + " size=" + file.length());
+            if (isNesName(file.getName())) {
+                // 0.1.138：NES/FC 走 libretro（FCEUmm），单屏 + 双手柄端口
+                File saveDir = new File(getFilesDir(), "nes");
+                if (!saveDir.exists()) saveDir.mkdirs();
+                final NesCore nes = new NesCore(file.getAbsolutePath(), saveDir.getAbsolutePath());
+                BootTrace.stage(this, "load:nes native-load 返回 " + nes.isReady());
+                if (nes.isReady()) {
+                    attach(nes, file.getName());
+                } else {
+                    Toast.makeText(this, "NES 载入失败：看看是不是 .nes/.unf/.fds 文件",
+                            Toast.LENGTH_LONG).show();
+                    nes.release();
+                }
+                refreshRomText();
+                return nes.isReady();
+            }
             if (RomStore.is3dsName(file.getName())) {
                 final Emulator3DS core3 = new Emulator3DS();
                 final boolean ok3 = core3.loadRom(file.getAbsolutePath());
@@ -3187,8 +3266,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void attach(CoreSource core, String name) {
-        emulator = core;
+    private void attach(CoreSource core, String name) {        emulator = core;
         kernelLabel = core instanceof Emulator3DS
                 ? "Azahar（软渲染 · 3DS · 音频待接）"
                 : "melonDS（软渲染 · 存档自动回写）";

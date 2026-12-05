@@ -88,9 +88,16 @@ public final class MjpegServer {
 
     private static void pushUnion() {
         MjpegServer s = instance;
-        int client = s != null ? s.unionKeyMask() : 0;
         CoreSource c = EmulatorCoreHolder.core();
-        if (c != null && c.isReady()) c.setKeyMask(hostMask | rtcMask | client);
+        if (c == null || c.isReady() == false) return;
+        int common = hostMask | rtcMask | (s != null ? s.unionFor(0) : 0);
+        // P1 端口：主机界面 + 副屏按键 + 虚拟手柄 pad1 一起按
+        int p1 = common | (s != null ? s.unionFor(1) : 0);
+        c.setKeyMask(p1);
+        // P2~P4：只有 libretro 多端口内核（NES 起）真的吃，其它内核默认忽略
+        for (int slot = 2; slot <= Devices.MAX_SLOT; slot++) {
+            c.setKeyMaskFor(slot - 1, s != null ? s.unionFor(slot) : 0);
+        }
     }
 
     /** 推流参数：帧率与 JPEG 质量，改完立即生效 */
@@ -376,7 +383,11 @@ public final class MjpegServer {
                 respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
             } else if (path.startsWith("/api/rtc/offer")) {
                 byte[] body = readBody(in, contentLength);
-                String sdp = WebRtcBridge.answer(resolveSid(path), new String(body, StandardCharsets.UTF_8));
+                // 0.1.138：cid 标记「同一个副屏页」，让多块副屏能同时在线；
+                // 同一页切上/下屏复用 cid，只顶掉自己那一路。
+                String cid = queryParam(path, "cid");
+                String sdp = WebRtcBridge.answer(cid, resolveSid(path),
+                        new String(body, StandardCharsets.UTF_8));
                 if (sdp == null) {
                     out.write(("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 9\r\nConnection: close\r\n\r\nrtc error")
                             .getBytes(StandardCharsets.UTF_8));
@@ -404,6 +415,11 @@ public final class MjpegServer {
                 String form = new String(readBody(in, contentLength), StandardCharsets.UTF_8);
                 respond(out, "application/json; charset=utf-8",
                         Devices.handleRole(form).getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/api/device/kick")) {
+                String form = new String(readBody(in, contentLength), StandardCharsets.UTF_8);
+                String id = queryParam("?" + form, "id");
+                respond(out, "application/json; charset=utf-8",
+                        Devices.kick(id).getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/api/devices")) {
                 respond(out, "application/json; charset=utf-8",
                         Devices.listJson().getBytes(StandardCharsets.UTF_8));
@@ -860,14 +876,19 @@ public final class MjpegServer {
         return sb.append("]}").toString();
     }
 
-    /** 并集：只算 10 秒内有心跳的副屏，掉线的设备不会把键卡住 */
-    private int unionKeyMask() {
+    /** 并集：只算 10 秒内有心跳的副屏，掉线的设备不会把键卡住。
+     *  slot = 0 表示普通副屏页（不含虚拟手柄席位）；1~4 只算对应席位的 padN。 */
+    private int unionFor(int slot) {
         long now = System.currentTimeMillis();
         int out = 0;
         for (Map.Entry<String, Integer> e : keyMasks.entrySet()) {
             String k = e.getKey();
-            // 只有 P1 有对应的内核端口；P2~P4 等多端口核心
-            if (k.startsWith("pad") && !"pad1".equals(k)) continue;
+            boolean isPad = k.startsWith("pad");
+            if (slot == 0) {
+                if (isPad) continue;                 // 普通副屏
+            } else {
+                if (!("pad" + slot).equals(k)) continue;   // 只认本席位
+            }
             Long t = keyTimes.get(k);
             if (t != null && now - t < 10_000) out |= e.getValue();
         }
@@ -887,6 +908,23 @@ public final class MjpegServer {
         String sid = sidOf(path);
         if (sid != null) return sid;
         return core != null && core.isReady() ? core.primarySid() : "nds.top";
+    }
+
+    /** 从 query 里取一个参数（没有就返回 null）。 */
+    private static String queryParam(String path, String key) {
+        int q = path.indexOf('?');
+        if (q < 0) return null;
+        for (String pair : path.substring(q + 1).split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            if (!pair.substring(0, eq).equals(key)) continue;
+            try {
+                return URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private void handleTouch(OutputStream out, byte[] body) throws IOException {

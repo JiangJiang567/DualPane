@@ -45,6 +45,9 @@ final class WebRtcBridge {
     private static Context appContext;
 
     private static final List<Session> sessions = new CopyOnWriteArrayList<>();
+    /** 0.1.138：最多同时挂几块副屏（每路一个编码器，多了主机会扛不住） */
+    private static final int MAX_SESSIONS = 4;
+    private static volatile SurfaceTextureHelper captureHelper;
     /** 0.1.136：独立推帧线程（60fps），不再受 MJPEG 30fps 产帧节拍限制 */
     private static volatile Thread pump;
 
@@ -75,19 +78,27 @@ final class WebRtcBridge {
         return factory != null;
     }
 
-    /** 浏览器把 offer SDP 丢过来，这里返回 answer SDP。 */
-    static String answer(String sid, String offerSdp) throws InterruptedException {
+    /** 浏览器把 offer SDP 丢过来，这里返回 answer SDP。
+     *  cid 标识「同一个副屏页」：同一页换屏只顶掉自己，不同页各占一路。 */
+    static String answer(String cid, String sid, String offerSdp) throws InterruptedException {
         init();
         if (factory == null) return null;
+        final String key = (cid == null || cid.isEmpty()) ? sid : cid;
 
-        // 0.1.136：副屏页每次切屏都会新建一条 PeerConnection，旧的一直挂着会累积编码器，
-        // 帧率越切越低。这里只保留最新一条，其余主动关掉。
-        while (sessions.size() >= 1) {
+        // 0.1.138：多块副屏可同时在线。同一个副屏页重连（刷新/切屏）只顶掉自己那一路，
+        // 别的副屏保持不动；超过 4 路才淘汰最老的，避免编码器无限堆。
+        for (Session s : sessions) {
+            if (s.key.equals(key)) {
+                sessions.remove(s);
+                s.close();
+            }
+        }
+        while (sessions.size() >= MAX_SESSIONS) {
             Session old = sessions.remove(0);
             old.close();
         }
 
-        Session session = new Session(sid);
+        Session session = new Session(key, sid);
         sessions.add(session);
 
         PeerConnection.Observer observer = new PeerObserver(session);
@@ -100,7 +111,11 @@ final class WebRtcBridge {
         if (session.pc == null) return null;
 
         // 视频源：给每路会话单独一个采集器，帧由 feed() 推
-        SurfaceTextureHelper helper = SurfaceTextureHelper.create("rtc-capture", eglBase.getEglBaseContext());
+        SurfaceTextureHelper helper = captureHelper;
+        if (helper == null) {
+            helper = SurfaceTextureHelper.create("rtc-capture", eglBase.getEglBaseContext());
+            captureHelper = helper;   // 多路会话共用一条采集线程
+        }
         VideoSource source = factory.createVideoSource(false);
         session.capturer = new BitmapCapturer(sid);
         session.capturer.initialize(helper, appContext, source.getCapturerObserver());
@@ -263,6 +278,22 @@ final class WebRtcBridge {
         sessions.clear();
     }
 
+    /** 当前在线副屏路数（主机设备页用来显示「画面正在被谁看」）。 */
+    static int sessionCount() {
+        return sessions.size();
+    }
+
+    /** 踢掉某一路（按 cid）。设备页断开设备时调用。 */
+    static void closeKey(String key) {
+        if (key == null) return;
+        for (Session s : sessions) {
+            if (s.key.equals(key)) {
+                sessions.remove(s);
+                s.close();
+            }
+        }
+    }
+
     static void onInputMessage(String json) {
         float x = -1f, y = -1f;
         String action = "move";
@@ -306,11 +337,12 @@ final class WebRtcBridge {
     }
 
     static final class Session {
+        final String key;
         final String sid;
         PeerConnection pc;
         BitmapCapturer capturer;
 
-        Session(String sid) { this.sid = sid; }
+        Session(String key, String sid) { this.key = key; this.sid = sid; }
 
         void close() {
             try {

@@ -144,6 +144,13 @@
   let startedAt = 0;
   let lastRect = null;      // 视频在 canvas 上的绘制矩形（延迟标尺采样点）
   let audioDelayMs = 0;     // 音频额外延迟，用来对齐「声音比画面早到」的差值
+  // 本页面的连接身份：设备 id 持久化（刷新不变），主机按它分配角色、也能按它踢掉
+  let devId = localStorage.getItem('dp_dev_id');
+  if (!devId) {
+    devId = 'd' + Math.random().toString(36).slice(2, 8);
+    localStorage.setItem('dp_dev_id', devId);
+  }
+  let pageId = devId;
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -201,7 +208,8 @@
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
 
-    const res = await fetch('/api/rtc/offer?sid=' + encodeURIComponent(sid), {
+    const res = await fetch('/api/rtc/offer?sid=' + encodeURIComponent(sid)
+      + '&cid=' + encodeURIComponent(pageId), {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: offer.sdp
@@ -541,30 +549,35 @@
   document.getElementById('latBtn').addEventListener('click', e => { e.stopPropagation(); runLatency(); });
   document.getElementById('padMode').addEventListener('click', e => {
     e.stopPropagation();
-    location.href = '/pad-page?player=' + (localStorage.getItem('dp_slot') || '1');
+    location.href = '/pad-page?player=' + (localStorage.getItem('dp_slot') || '1')
+      + '&stick=' + (is3ds ? '1' : '0');
   });
 
   // ---- 音频延迟滑杆（音画同步）----
   const ad = document.getElementById('ad');
   const adVal = document.getElementById('adVal');
+  // 记住上次调好的补偿值：下次连上来直接用，不用每次手点
+  audioDelayMs = parseInt(localStorage.getItem('dp.audioDelay') || '0', 10) || 0;
+  if (audioDelayMs > 0) { ad.value = String(audioDelayMs); adVal.textContent = String(audioDelayMs); }
   ad.addEventListener('input', () => {
     audioDelayMs = +ad.value;
     adVal.textContent = ad.value;
+    localStorage.setItem('dp.audioDelay', String(audioDelayMs));
     audioHoldUntil = 0;
   });
 
   // ---- 报到：主机能看到这台设备，并给它分配角色 ----
-  let devId = localStorage.getItem('dp_dev_id');
-  if (!devId) {
-    devId = 'd' + Math.random().toString(36).slice(2, 8);
-    localStorage.setItem('dp_dev_id', devId);
-  }
   function hello() {
     fetch('/api/device/hello', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: 'id=' + encodeURIComponent(devId) + '&kind=display&name=' +
         encodeURIComponent((navigator.userAgent.match(/(Android|iPhone|iPad|Windows|Mac)/) || ['设备'])[0])
+    }).then(r => r.json()).then(j => {
+      if (j && j.blocked) {
+        hud.textContent = '已被主机断开，90 秒后自动重连…';
+        try { if (pc) pc.close(); } catch (_) {}
+      }
     }).catch(() => {});
   }
   hello();

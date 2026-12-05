@@ -202,6 +202,14 @@ public interface CoreSource {
      *  第二步会换成与内核无关的「动作集合」，这里先保持现有行为。 */
     void setKeyMask(int mask);
 
+    /**
+     * 0.1.138：多手柄端口。port 0 = P1，1 = P2 ……
+     * 只有 libretro 内核（NES 起）真有两把端口，其余内核默认只把端口 0 当输入。
+     */
+    default void setKeyMaskFor(int port, int mask) {
+        if (port == 0) setKeyMask(mask);
+    }
+
     /** 摇杆：x/y 归一化到 -1..1（右/上为正）。NDS 没有摇杆，默认忽略。 */
     default void setCirclePad(float x, float y) {}
 

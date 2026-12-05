@@ -25,6 +25,11 @@ final class Devices {
     static final int MAX_SLOT = 4;
 
     private static final Map<String, Dev> map = new LinkedHashMap<>();
+    /** 被主机踢掉设备：90 秒内再来报到直接拒绝，避免刚踢完又自动连回来 */
+    private static final Map<String, Long> blocked = new LinkedHashMap<>();
+    private static final long BLOCK_MS = 90_000;
+    /** 多久没心跳算掉线（页面 8 秒一次心跳） */
+    static final long OFFLINE_MS = 20_000;
 
     private Devices() {}
 
@@ -40,6 +45,13 @@ final class Devices {
         Map<String, String> f = parse(form);
         String id = f.get("id");
         if (id == null || id.isEmpty()) id = "dev" + (map.size() + 1);
+        Long until = blocked.get(id);
+        if (until != null) {
+            if (System.currentTimeMillis() < until) {
+                return "{\"ok\":false,\"blocked\":true}";
+            }
+            blocked.remove(id);
+        }
         Dev d = map.get(id);
         if (d == null) {
             d = new Dev();
@@ -80,6 +92,15 @@ final class Devices {
         return toJson(d);
     }
 
+    /** 主机主动踢掉一台设备：摘掉记录、关掉它的画面通道、90 秒内拒绝重连。 */
+    static synchronized String kick(String id) {
+        if (id == null || id.isEmpty()) return "{\"ok\":false}";
+        map.remove(id);
+        blocked.put(id, System.currentTimeMillis() + BLOCK_MS);
+        WebRtcBridge.closeKey(id);   // 副屏页的 cid 就是设备 id
+        return "{\"ok\":true}";
+    }
+
     static synchronized String listJson() {
         JSONArray arr = new JSONArray();
         long now = System.currentTimeMillis();
@@ -108,7 +129,12 @@ final class Devices {
         m.put("name", d.name);
         m.put("kind", d.kind);
         m.put("role", d.role);
+        m.put("online", System.currentTimeMillis() - d.seenAt < OFFLINE_MS);
         return m;
+    }
+
+    static boolean online(Dev d) {
+        return System.currentTimeMillis() - d.seenAt < OFFLINE_MS;
     }
 
     private static String toJson(Dev d) {

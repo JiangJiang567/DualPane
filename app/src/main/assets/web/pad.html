@@ -94,6 +94,9 @@
   const params = new URLSearchParams(location.search);
   let slot = parseInt(params.get('player') || localStorage.getItem('dp_slot') || '1', 10);
   if (!(slot >= 1 && slot <= 4)) slot = 1;
+  // 摇杆只有 3DS 内核吃（NDS/NES 没有模拟输入），主机没要就别占地方
+  const wantStick = params.get('stick') === '1';
+  if (!wantStick) document.getElementById('stick').style.display = 'none';
 
   const hud = document.getElementById('hud');
   const toastEl = document.getElementById('toast');
