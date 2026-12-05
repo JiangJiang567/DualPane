@@ -217,8 +217,16 @@ public final class MjpegServer {
      * 现在内核按 60Hz 跑，推流想多少帧就多少帧，只是少编几张图。
      */
     private void emuClock() {
-        final long periodMs = 1000L / 60;
-        long next = System.currentTimeMillis();
+        // 这条线程就是「模拟器的心脏」，被后台活抢占一点，NDS（CPU 软渲染）立刻掉帧、
+        // 音频供给跟着断，听起来就是拖长不连贯。给到 DISPLAY 级，别让普通线程抢走时间片。
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+        } catch (Throwable ignored) {
+        }
+        // 之前用 1000/60 = 16（整数截断），实际推成 62.5Hz，比真机快 4%，
+        // 音频越攒越多直到爆缓冲。改成纳秒绝对值，60.0Hz。
+        final long periodNanos = 16_666_667L;
+        long next = SystemClock.elapsedRealtimeNanos();
         while (running) {
             CoreSource c = core;
             if (c == null || !c.isReady()) {
@@ -227,7 +235,7 @@ public final class MjpegServer {
                 } catch (InterruptedException e) {
                     return;
                 }
-                next = System.currentTimeMillis();
+                next = SystemClock.elapsedRealtimeNanos();
                 lastTickAt = SystemClock.elapsedRealtime();
                 continue;
             }
@@ -248,16 +256,20 @@ public final class MjpegServer {
                     CrashLog.watch("emu-slow", "单次 stepFrame 耗时 " + cost + "ms（正常应 ≤ 17ms）", emuThread);
                 }
             }
-            next += periodMs;
-            long sleep = next - System.currentTimeMillis();
-            if (sleep < 1) {
-                next = System.currentTimeMillis();
-                sleep = 1;
+            next += periodNanos;
+            long nowNanos = SystemClock.elapsedRealtimeNanos();
+            if (next < nowNanos - periodNanos * 4) {
+                // 落后 4 帧以上就别追了：追帧会把音频挤成一股，不如从当前时间重新起步
+                next = nowNanos;
             }
-            try {
-                Thread.sleep(sleep);
-            } catch (InterruptedException e) {
-                return;
+            long sleepNanos = next - SystemClock.elapsedRealtimeNanos();
+            if (sleepNanos > 500_000L) {
+                // 留不到 1ms 就不睡了，直接进下一轮（避免 Thread.sleep(0) 变成纯忙等）
+                try {
+                    Thread.sleep(sleepNanos / 1_000_000L);
+                } catch (InterruptedException e) {
+                    return;
+                }
             }
         }
     }

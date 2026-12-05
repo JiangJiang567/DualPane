@@ -44,6 +44,15 @@ final class Library {
     private boolean lastScanHadAllFiles;
     private long lastScanAt;
     private int lastScanFiles;
+    /**
+     * 扫描取消标志。NDS 是 CPU 软渲染 + 60Hz 时钟推进，任何后台 CPU/IO 都会先伤到它，
+     * 所以进游戏前必须能把扫描立刻掐掉，别让哈希和遍历跟帧节拍抢核。
+     */
+    private volatile boolean cancelRequested;
+
+    void requestCancel() {
+        cancelRequested = true;
+    }
 
     Library(Context context) {
         this.app = context.getApplicationContext();
@@ -115,6 +124,12 @@ final class Library {
      * 返回扫描到的条目数。
      */
     int scan(Context context) {
+        // 先把自己的优先级压到后台，别跟 60Hz 帧时钟抢核
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        } catch (Throwable ignored) {
+        }
+        cancelRequested = false;
         LinkedHashMap<String, RomEntry> next = new LinkedHashMap<>();
         lastScanHadAllFiles = hasAllFiles();
 
@@ -145,6 +160,7 @@ final class Library {
 
         // 合并上次的游玩记录 / 收藏 / CRC 缓存
         for (RomEntry e : next.values()) {
+            if (cancelRequested) return -1;
             RomEntry old = map.get(e.key());
             if (old != null) {
                 e.lastPlayed = old.lastPlayed;
@@ -155,6 +171,8 @@ final class Library {
             }
             if (e.romId == null) e.romId = computeId(e);
         }
+
+        if (cancelRequested) return -1;
 
         // 上次有、这次没有 → 标 missing，不直接删（文件可能只是暂时拔了卡）
         for (RomEntry old : map.values()) {
@@ -181,10 +199,11 @@ final class Library {
     }
 
     private void walk(File dir, LinkedHashMap<String, RomEntry> out, int depth) {
-        if (depth > SCAN_MAX_DEPTH || dir == null) return;
+        if (depth > SCAN_MAX_DEPTH || dir == null || cancelRequested) return;
         File[] kids = dir.listFiles();
         if (kids == null) return;
         for (File f : kids) {
+            if (cancelRequested) return;
             if (f == null) continue;
             if (f.isDirectory()) {
                 String n = f.getName();
@@ -215,6 +234,7 @@ final class Library {
 
     /** CRC32 会在 <16MB 的文件上算；更大的用「大小 + 名哈希」，保证扫描快。 */
     private String computeId(RomEntry e) {
+        if (cancelRequested) return fallbackId(e.name, e.size);
         if (e.path != null && e.size > 0 && e.size <= CRC_LIMIT) {
             String crc = crc32Hex(new File(e.path));
             if (crc != null) return "c" + crc;

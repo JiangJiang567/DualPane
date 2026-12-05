@@ -2107,7 +2107,7 @@ public class MainActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER);
         bar.setPadding(0, dp(4), 0, dp(6));
-        bar.addView(button("扫描", v -> refreshLibrary()));
+        bar.addView(button("扫描", v -> refreshLibrary(true)));
         bar.addView(button("换目录", v -> pickRomTree()));
         bar.addView(button("浏览器通道", v -> showEmuUrl()));
         bar.addView(button("← 返回", v -> showHome()));
@@ -2146,10 +2146,22 @@ public class MainActivity extends Activity {
     }
 
     private void refreshLibrary() {
+        refreshLibrary(false);
+    }
+
+    /**
+     * @param force 用户主动点「扫描」时为 true；进库自动触发时 false，
+     *              30 秒内扫过就跳过——NDS 是 CPU 软渲染，别为了重画一次库去抢核。
+     */
+    private void refreshLibrary(boolean force) {
         if (libraryList == null) return;
         ensureLibraryPermission();
         // 先用已有索引画一次（快、离线也有东西看），再后台全量扫描，扫完重画
         rebuildLibraryView();
+        if (!force && library.lastScanAt() > 0
+                && System.currentTimeMillis() - library.lastScanAt() < 30_000L) {
+            return;
+        }
         startLibraryScan();
     }
 
@@ -2218,6 +2230,8 @@ public class MainActivity extends Activity {
 
     private void startLibraryScan() {
         if (scanning) return;
+        // 内核在跑就不扫：NDS 软渲染 + 60Hz 时钟，后台 IO/哈希会直接表现成掉帧和音频断续
+        if (emulator != null && emulator.isReady()) return;
         scanning = true;
         Thread t = new Thread(() -> {
             int found = 0;
@@ -3229,6 +3243,8 @@ public class MainActivity extends Activity {
             Toast.makeText(this, sd.label + "：走浏览器通道，" + sd.note, Toast.LENGTH_LONG).show();
             return;
         }
+        // 立刻掐掉库扫描：NDS 软渲染对 CPU 抢占极敏感，哈希线程必须让路
+        if (library != null) library.requestCancel();
         // 载入期间留 in-flight 标记：万一内核段错误把进程杀掉，下次启动能识别出来
         BootTrace.markLoadStart(this, label);
         try {
@@ -3312,6 +3328,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, sd.label + "：走浏览器通道，" + sd.note, Toast.LENGTH_LONG).show();
             return false;
         }
+        if (library != null) library.requestCancel();
         BootTrace.markLoadStart(this, file.getName());
         try {
             BootTrace.stage(this, "load:file " + file.getName() + " size=" + file.length());

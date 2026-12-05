@@ -112,6 +112,12 @@ final class AudioOut {
         current = this;
         short[] buffer = new short[FRAMES * 2];
         thread = new Thread(() -> {
+            // 音频线程优先级提到 URGENT_AUDIO：NDS 音频是按帧成块冒出来的，
+            // 只要这条线程被普通线程挤掉几次，就会听成「拉长、不连贯」。
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+            } catch (Throwable ignored) {
+            }
             while (running) {
                 int n = this.core == null ? 0 : this.core.readAudio(buffer, FRAMES);
                 if (n > 0) {
@@ -130,8 +136,9 @@ final class AudioOut {
                         }
                     }
                 } else {
+                    // 没数据（内核这一帧还没产出音频）就别忙等：睡 1ms 再来，4ms 会明显拖出空档
                     try {
-                        Thread.sleep(4);
+                        Thread.sleep(1);
                     } catch (InterruptedException e) {
                         break;
                     }
