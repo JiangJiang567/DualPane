@@ -972,10 +972,8 @@ public class MainActivity extends Activity {
         headRow.addView(reg("switchP", padSwitchBtn), swLp);
         leftCol.addView(headRow, colLp(0, dp(28)));
 
-        DirStick stick = new DirStick(this);
-        stick.setCallback(this::gameDir);
-        leftCol.addView(reg("stickP", stick), colLp(dp(92), dp(92)));
-
+        // 0.1.139：这里原来有一颗 92dp 的方向摇杆，正压在十字键上方，拇指一挪就误触。
+        // 内置小游戏的方向本来就是「保持式四向」，十字键够用，摇杆直接去掉。
         int c = dp(30);
         android.widget.GridLayout dpad = new android.widget.GridLayout(this);
         dpad.setColumnCount(3);
@@ -1196,7 +1194,7 @@ public class MainActivity extends Activity {
             "目标：按序踩完全部穴位点亮终点，蛇头进入终点格即通关。\n"
                     + "通关还必须「蛇身仍压着起点」—— 蛇尾离开起点时终点会熄灭，"
                     + "吃食变长可以把起点重新接上。\n\n"
-                    + "方向：十字键 / 左摇杆\n"
+                    + "方向：十字键\n"
                     + "呼吸（A）：按住，在判定区内松开；命中降紊乱，失误涨紊乱\n"
                     + "爆气（B）：进入加速窗口，可撞碎障碍；每格削身长，紊乱 +5\n"
                     + "疾行（X）：按住以最快速度移动，松开恢复\n"
@@ -1674,82 +1672,8 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 简易方向摇杆：拖动时按角度给出四向，松手不复位（小游戏方向是保持式） */
-    private static final class DirStick extends android.view.View {
-        interface OnDir { void onDir(String d); }
-
-        private final Paint stickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint capPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private float cx, cy, radius, capX, capY;
-        private OnDir cb;
-        private String last;
-
-        DirStick(android.content.Context ctx) {
-            super(ctx);
-            setLayerType(LAYER_TYPE_SOFTWARE, null);
-            stickPaint.setStyle(Paint.Style.STROKE);
-            stickPaint.setStrokeWidth(ctx.getResources().getDisplayMetrics().density * 2f);
-            stickPaint.setColor(android.graphics.Color.parseColor("#4A6B57"));
-            capPaint.setColor(android.graphics.Color.parseColor("#8C1B2129"));
-        }
-
-        void setCallback(OnDir c) { cb = c; }
-
-        @Override
-        protected void onSizeChanged(int w, int h, int ow, int oh) {
-            cx = w / 2f;
-            cy = h / 2f;
-            radius = Math.min(w, h) / 2f - 2;
-            capX = cx;
-            capY = cy;
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            canvas.drawCircle(cx, cy, radius, stickPaint);
-            canvas.drawCircle(capX, capY, radius * 0.42f, capPaint);
-            canvas.drawCircle(capX, capY, radius * 0.42f, stickPaint);
-        }
-
-        @Override
-        public boolean onTouchEvent(android.view.MotionEvent e) {
-            switch (e.getActionMasked()) {
-                case android.view.MotionEvent.ACTION_DOWN:
-                case android.view.MotionEvent.ACTION_MOVE: {
-                    float dx = e.getX() - cx;
-                    float dy = e.getY() - cy;
-                    double dist = Math.hypot(dx, dy);
-                    float max = radius * 0.58f;
-                    if (dist > max && dist > 0) {
-                        dx = (float) (dx * max / dist);
-                        dy = (float) (dy * max / dist);
-                    }
-                    capX = cx + dx;
-                    capY = cy + dy;
-                    if (dist > radius * 0.30f) {
-                        String d;
-                        if (Math.abs(dx) > Math.abs(dy)) d = dx > 0 ? "right" : "left";
-                        else d = dy > 0 ? "down" : "up";
-                        if (!d.equals(last)) {
-                            last = d;
-                            if (cb != null) cb.onDir(d);
-                        }
-                    }
-                    invalidate();
-                    return true;
-                }
-                case android.view.MotionEvent.ACTION_UP:
-                case android.view.MotionEvent.ACTION_CANCEL:
-                    capX = cx;
-                    capY = cy;
-                    last = null;
-                    invalidate();
-                    return true;
-                default:
-                    return false;
-            }
-        }
-    }
+    // 0.1.139：DirStick（小游戏方向摇杆）已删除——它常年压在十字键上方，
+    // 拇指一挪就误触。小游戏方向是「保持式四向」，十字键足够，摇杆不做。
 
     private int dp(float v) {
         return Math.round(android.util.TypedValue.applyDimension(
