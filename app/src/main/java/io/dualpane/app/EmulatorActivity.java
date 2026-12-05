@@ -894,6 +894,8 @@ public class EmulatorActivity extends Activity {
         private boolean pixelPerfect = true;
         /** 0.1.131：整数倍缩放。开启后按 floor(可用倍数) 绘制并居中，像素在屏幕上严格等大 */
         private boolean integerScale = false;
+        /** 0.1.134：整数倍取不到 2 倍时的兜底——等比铺满 + 最近邻（等价于「硬边但不缩幅」） */
+        private boolean forceNearest = false;
         /** 手动方向的额外旋转（0/90/180/270），叠加在内核已经算好的朝向上 */
         int extraRot;
         /** 手动左右镜像（在显示平面里翻，触控也一起跟着翻） */
@@ -1239,6 +1241,7 @@ public class EmulatorActivity extends Activity {
 
         private void buildMatrix() {
             mtx.reset();
+            forceNearest = false;
             if (bmp == null || getWidth() == 0 || getHeight() == 0) {
                 matrixDirty = false;
                 return;
@@ -1256,7 +1259,17 @@ public class EmulatorActivity extends Activity {
                 float s = Math.min(sx, sy);
                 // 0.1.131：整数倍档——向下取整到整数倍，像素严格等大（4.4 倍会变成 4 倍，
                 // 多出来的边距由 postTranslate 到中心自然留黑）。小于 1 倍时保持原样，别缩成 0。
-                if (integerScale && s >= 1f) s = (float) Math.floor(s);
+                // 0.1.134：只能取到 1 倍时（例如 1.9 倍被取成 1 倍，画面会缩成屏幕中间一小块），
+                // 改为「最近邻等比铺满」——硬边和整数倍一样，但画幅不吃亏。
+                forceNearest = false;
+                if (integerScale && s >= 1f) {
+                    float f = (float) Math.floor(s);
+                    if (f >= 2f) {
+                        s = f;
+                    } else {
+                        forceNearest = true;
+                    }
+                }
                 sx = s;
                 sy = s;
             }
@@ -1277,7 +1290,7 @@ public class EmulatorActivity extends Activity {
             // 也要走 shader（内部会切成 FILTER_PLAIN 直通档），否则色彩档形同虚设。
             boolean drawn = drawFiltered(canvas);
             if (!drawn) {
-                paint.setFilterBitmap(!pixelPerfect);
+                paint.setFilterBitmap(!(pixelPerfect || forceNearest));
                 canvas.drawBitmap(bmp, mtx, paint);
             }
             if (highlight) {
@@ -1910,6 +1923,20 @@ public class EmulatorActivity extends Activity {
             setQuickText(tintBtn, "◐", "色彩", tintName(next));
         });
         addQuickRow(tintBtn);
+
+        // 0.1.134：3DS 内部渲染倍率也放进游戏内面板（主页「视频」分组里那个藏得太深）
+        if (core instanceof Emulator3DS) {
+            TextView qBtn = quickItem("▣", "画质", Emulator3DS.quality() + "x");
+            qBtn.setOnClickListener(v -> {
+                int q = Emulator3DS.quality();
+                q = q >= 3 ? 1 : q + 1;
+                Emulator3DS.setQuality(q);
+                getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("q3ds", q).apply();
+                setQuickText(qBtn, "▣", "画质", q + "x");
+                toast("画质 " + q + "x：点「重启游戏」后生效");
+            });
+            addQuickRow(qBtn);
+        }
 
         // 0.1.113：实时帧率角标开关
         TextView fpsBtn = quickItem("◷", "帧率角标", fpsOverlayOn ? "显示" : "关闭");
