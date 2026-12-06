@@ -707,6 +707,12 @@ public final class MjpegServer {
             } else if (path.startsWith("/api/settings")) {
                 byte[] body = readBody(in, contentLength);
                 handleSettings(out, body, requestLine.startsWith("POST"));
+            } else if (path.startsWith("/api/caps")) {
+                // C-2：DP-Stream v1 能力协商
+                handleCaps(out, path);
+            } else if (path.startsWith("/caps-page")) {
+                // C-2：协议自测页（浏览器里把 caps → ws 帧 → 整数倍上屏 走一遍）
+                respond(out, "text/html; charset=utf-8", readAsset("web/caps.html"));
             } else if (path.startsWith("/api/perf")) {
                 byte[] body = readBody(in, contentLength);
                 handlePerf(out, body, requestLine.startsWith("POST"));
@@ -946,6 +952,68 @@ public final class MjpegServer {
                 + ",\"scale\":" + pickScale(400, 240)
                 + ",\"fps\":" + fps + ",\"q\":" + quality()
                 + ",\"wire\":" + wiredPeer + "}";
+    }
+
+    /**
+     * C-2：能力协商（DP-Stream v1 §3.4）。
+     * 客户端报自身条件，主机回「建议怎么发帧」；默认只建议不改状态，
+     * 除非带 apply=1 —— 免得一块副屏把别的副屏的参数一起改了。
+     */
+    private void handleCaps(OutputStream out, String path) throws IOException {
+        noteViewport(path);
+        String sid = resolveSid(path);
+        boolean ready = core != null && core.isReady();
+        int fw = ready ? core.widthOf(sid) : 400;
+        int fh = ready ? core.heightOf(sid) : 240;
+        if (fw <= 0) fw = 400;
+        if (fh <= 0) fh = 240;
+
+        String decoder = queryParam(path, "decoder");       // 空 = 老客户端/浏览器
+        String sharp = queryParam(path, "sharp");
+        String audio = queryParam(path, "audio");
+        String clientMax = queryParam(path, "max_fps");
+        if (clientMax == null) clientMax = queryParam(path, "maxfps");
+
+        int wantFps = fps;
+        if (clientMax != null) {
+            try {
+                int v = Integer.parseInt(clientMax.trim());
+                if (v >= 5 && v < wantFps) wantFps = v;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+
+        // 放大倍率按「这块屏的字面尺寸」算，而不是写死 400x240
+        int scale = pickScale(fw, fh);
+        // 声明了自己会解码/上屏的客户端，主机直发原生帧即可（老默认仍是 2×）
+        int send = decoder != null && !decoder.isEmpty() ? 1 : sendScale;
+        int q = quality();
+
+        String mode;
+        if (sharp != null && sharp.contains("fsr1")) mode = "fsr1";
+        else if (sharp != null && sharp.contains("unsharp")) mode = "unsharp3x3";
+        else if (decoder != null && !decoder.isEmpty() && scale >= 1) mode = "nearest";
+        else mode = "bilinear";
+
+        boolean apply = "1".equals(queryParam(path, "apply"));
+        if (apply) {
+            setSendScale(send);
+            setPerf(wantFps, jpegQuality);
+            if (onSettingsChanged != null) onSettingsChanged.run();
+        }
+
+        String json = "{\"ok\":true,\"sid\":\"" + jsonEscape(sid) + "\""
+                + ",\"send\":" + send
+                + ",\"scale\":" + scale
+                + ",\"q\":" + q
+                + ",\"fps\":" + wantFps
+                + ",\"mode\":\"" + mode + "\""
+                + ",\"audio\":\"" + (audio == null || audio.isEmpty() ? "" : "pcm_s16le_48k") + "\""
+                + ",\"wire\":" + wiredPeer
+                + ",\"vw\":" + viewW + ",\"vh\":" + viewH
+                + ",\"frameW\":" + fw + ",\"frameH\":" + fh
+                + ",\"applied\":" + apply + "}";
+        respond(out, "application/json", json.getBytes(StandardCharsets.UTF_8));
     }
 
     /** 推流参数：GET 读、POST 写（form: fps=5..60, q=30..95, scale=1|2）。 */
@@ -1228,11 +1296,21 @@ public final class MjpegServer {
         return amp < 0 ? v : v.substring(0, amp);
     }
 
-    /** 请求里没带 sid 时，落到当前内核的主屏。 */
+    /** 请求里没带 sid 时，落到当前内核的主屏。
+     *  另支持别名：sid=bottom/touch → 可触摸屏，sid=top/main → 主屏（C-2 单屏模式）。 */
     private String resolveSid(String path) {
         String sid = sidOf(path);
-        if (sid != null) return sid;
-        return core != null && core.isReady() ? core.primarySid() : "nds.top";
+        boolean ready = core != null && core.isReady();
+        if (sid != null) {
+            if ("bottom".equals(sid) || "touch".equals(sid)) {
+                return ready ? core.touchSid() : "nds.bottom";
+            }
+            if ("top".equals(sid) || "main".equals(sid)) {
+                return ready ? core.primarySid() : "nds.top";
+            }
+            return sid;
+        }
+        return ready ? core.primarySid() : "nds.top";
     }
 
     /** 从 query 里取一个参数（没有就返回 null）。 */

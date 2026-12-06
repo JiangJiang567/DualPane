@@ -490,6 +490,14 @@ public class MainActivity extends Activity {
         sec_stream.addView(sendScaleBtn, sendLp);
         refreshSendScaleLabel();
 
+        // C-2：协议自测页（浏览器里把 /api/caps → /ws 帧 → 整数倍上屏 走一遍）
+        Button capsBtn = button("协议自测页（caps）", v -> showCapsUrl());
+        LinearLayout.LayoutParams capsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        capsLp.gravity = Gravity.CENTER_HORIZONTAL;
+        capsLp.topMargin = 4;
+        sec_stream.addView(capsBtn, capsLp);
+
         deviceText = new TextView(this);
         deviceText.setTextColor(UI_ACCENT);
         deviceText.setTextSize(13f);
@@ -3159,8 +3167,31 @@ public class MainActivity extends Activity {
         return "http://" + ip + ":" + MjpegServer.PORT + (rtc ? "/rtc-page" : "/");
     }
 
-    private void refreshSendScaleLabel() {
-        if (sendScaleBtn == null) return;
+    /** C-2：协议自测页地址（浏览器里验证 caps → ws 帧 → 整数倍上屏） */
+    private void showCapsUrl() {
+        String ip = localIp();
+        if (ip == null || ip.isEmpty() || "设备IP".equals(ip)) ip = usbIp();
+        final String url = (ip == null || ip.isEmpty())
+                ? "（未连网络，先连 WiFi 或 USB 共享）"
+                : "http://" + ip + ":" + MjpegServer.PORT + "/caps-page";
+        new AlertDialog.Builder(this)
+                .setTitle("协议自测页（DP-Stream v1）")
+                .setMessage(url + "\n\n副屏浏览器打开这个地址：\n"
+                        + "· 报视口/帧率/锐化能力 → 调 /api/caps 拿主机建议（send/scale/mode）\n"
+                        + "· 「开始收帧」走 /ws?sid=bottom，按整数倍最近邻上屏\n"
+                        + "· 底部 HUD 看倍率与 KB/s，用来判断这台设备吃不吃得住")
+                .setPositiveButton("复制地址", (d, w) -> {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(
+                            android.content.ClipData.newPlainText("caps", url));
+                    Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void refreshSendScaleLabel() {        if (sendScaleBtn == null) return;
         boolean native1 = server != null && server.sendScale() == 1;
         sendScaleBtn.setText(native1
                 ? "副屏发帧：原生 1×（副屏自己放大/锐化）"

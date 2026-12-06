@@ -21,7 +21,7 @@
 | 屏幕清单 | `GET /api/screens` | HTTP JSON | 已实现 |
 | 性能/发帧参数 | `GET/POST /api/perf` | HTTP form+JSON | 已实现 |
 | 视口自报 | `GET /api/viewport?w=&h=` | HTTP JSON | 已实现 |
-| 能力协商（新） | `GET /api/caps` | HTTP JSON | **待补（C-2）** |
+| 能力协商 | `GET /api/caps` | HTTP JSON | 已实现（C-2） |
 | 帧（二进制） | `WS /ws?sid=<sid>` | WebSocket | 已实现 |
 | 帧（兼容） | `GET /stream?sid=&w=&h=` | MJPEG multipart | 已实现 |
 | 帧（浏览器） | `POST /api/rtc/offer?cid=&sid=` | WebRTC | 已实现 |
@@ -32,6 +32,7 @@
 | 对时 | `GET /api/time` | HTTP JSON | 已实现 |
 | 设备席位 | `/api/device/hello`、`/api/device/role`、`/api/devices`、`/api/device/kick` | HTTP | 已实现 |
 | 共享资源 | `GET /asset/<name>` | HTTP | 已实现（仅 `assets/web/` 平铺文件名） |
+| 协议自测页 | `GET /caps-page` | HTML | 已实现（C-2，浏览器里走一遍 caps → 帧） |
 
 端口默认 8080，可在主机设置页改（1024~65535）。
 
@@ -39,7 +40,7 @@
 
 ```
 1. GET  /api/screens                    → 选 sid（下屏带 touch=true）
-2. GET  /api/caps?w=640&h=480&dpr=1     → 拿 send/scale/q/fps（待补；缺失时用 /api/perf）
+2. GET  /api/caps?w=640&h=480&dpr=1     → 拿 send/scale/q/fps/mode（缺失时退回 /api/perf）
 3. WS   /ws?sid=nds.bottom              → 收 JPEG 帧
 4. WS   /ws-audio                       → 收 PCM（可不开）
 5. POST /api/touch | /api/key           → 回传输入
@@ -89,7 +90,7 @@
 | `wire` | 1 = 判定为 USB/有线对端（画质优先 q≥92、像素上限 200 万） |
 | `qeff` | 实际生效的 JPEG 质量 |
 
-### 3.4 `GET /api/caps`（待补，C-2）
+### 3.4 `GET /api/caps`（已实现，C-2）
 
 ```json
 {
@@ -103,13 +104,25 @@
 }
 ```
 
-响应（主机建议值，客户端可再协商一次）：
+响应（主机建议值）：
 
 ```json
-{"sid":"nds.bottom","send":1,"scale":3,"q":88,"fps":30,"mode":"nearest","audio":"pcm_s16le_48k"}
+{"ok":true,"sid":"nds.bottom","send":1,"scale":3,"q":88,"fps":30,"mode":"nearest",
+ "audio":"pcm_s16le_48k","wire":0,"vw":960,"vh":720,"frameW":320,"frameH":240,"applied":true}
 ```
 
-规则：字段缺失 = 不支持；主机不认识 `client` 就退回 3.3 的老参数，不报错。
+| 字段 | 含义 |
+|---|---|
+| `send` | 声明了 `decoder` 的客户端回 1（主机直发原生）；未声明则沿用当前全局值（默认 2） |
+| `scale` | 按这块屏的字面尺寸与视口算的倍率（`pickScale(frameW, frameH)`） |
+| `mode` | `fsr1` / `unsharp3x3` / `nearest` / `bilinear`，按 `sharp` 声明与倍率挑一个 |
+| `audio` | 声明 `audio` 后回 `pcm_s16le_48k`，否则空串 |
+| `applied` | 只有带 `apply=1` 才为 true：主机顺手 `setSendScale` + `setPerf` |
+
+规则：
+- 字段缺失 = 不支持；主机不认识 `client` 就退回 3.3 的老参数，不报错。
+- **默认只建议不落盘**（`apply` 缺省 0）——一块副屏不该改掉别的副屏的发帧方式。
+- `sid` 支持别名：`bottom`/`touch` = 当前可触摸屏，`top`/`main` = 主屏（单屏模式用）。
 
 ## 4. 帧通道
 
@@ -294,7 +307,7 @@ websocat ws://<主机IP>:8080/ws?sid=nds.bottom > /tmp/frames.bin
 | 编号 | 内容 | 状态 |
 |---|---|---|
 | C-1 | 本文档 | 已出稿（v1.0-draft） |
-| C-2 | 主机补 `/api/caps`、`?sid=bottom` 单屏模式 | 待做 |
+| C-2 | 主机 `/api/caps` + `sid=bottom/top` 别名 + `/caps-page` 自测页 | 已做（0.1.141+lib23） |
 | C-3 | Switch 客户端（3× 整数） | 待做 |
 | C-4 | 开源掌机客户端（SDL2，2× / 锐化） | 待做 |
 | C-5 | PSV 客户端（2× + HUD） | 待做 |

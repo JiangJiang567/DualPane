@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DP-Stream v1 · 协议自测</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; background:#0b0f0d; color:#cfe8db; font:13px/1.5 -apple-system,"Segoe UI",sans-serif; }
+  header { padding:10px 12px; border-bottom:1px solid #1d2b23; display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+  h1 { font-size:15px; margin:0; color:#f0c060; font-weight:700; }
+  .tip { color:#7d9b8c; font-size:12px; }
+  .panel { padding:10px 12px; display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px 12px; align-items:end; }
+  label { display:flex; flex-direction:column; gap:3px; font-size:11.5px; color:#8fb5a2; }
+  input, select { background:#131a16; color:#eafff3; border:1px solid #26382e; border-radius:6px; padding:5px 7px; font:inherit; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  button { background:#1f4e79; color:#eafff3; border:0; border-radius:6px; padding:7px 14px; font:inherit; cursor:pointer; }
+  button.alt { background:#2fae74; }
+  button:active { filter:brightness(1.2); }
+  pre { margin:0 12px; padding:8px 10px; background:#101713; border:1px solid #1d2b23; border-radius:6px;
+        font-size:11.5px; color:#b8e0cc; white-space:pre-wrap; word-break:break-all; min-height:44px; }
+  #stage { margin:12px; background:#000; border:1px solid #1d2b23; border-radius:8px; display:flex;
+           align-items:center; justify-content:center; overflow:hidden; height:60vh; }
+  canvas { image-rendering:pixelated; max-width:100%; max-height:100%; }
+  #hud { position:fixed; left:12px; bottom:12px; background:#0b0f0dd9; border:1px solid #1d2b23;
+         border-radius:6px; padding:5px 9px; font-size:11.5px; color:#8fb5a2; }
+</style>
+</head>
+<body>
+<header>
+  <h1>DP-Stream v1 · 协议自测</h1>
+  <span class="tip">走一遍：上报能力 → 拿建议 → 收 WS 帧 → 整数倍上屏</span>
+</header>
+
+<div class="panel">
+  <label>视口宽（设备像素）<input id="w" type="number" min="80" value="640"></label>
+  <label>视口高（设备像素）<input id="h" type="number" min="60" value="480"></label>
+  <label>目标屏<select id="sid"><option value="bottom">下屏（可触摸）</option><option value="top">上屏</option></select></label>
+  <label>客户端帧率上限<select id="fps"><option>30</option><option>24</option><option>20</option><option>15</option></select></label>
+  <label>本机锐化能力<select id="sharp">
+    <option value="nearest,unsharp3x3">nearest + unsharp3x3</option>
+    <option value="nearest,unsharp3x3,fsr1">nearest + unsharp3x3 + fsr1</option>
+    <option value="nearest">仅 nearest</option>
+    <option value="">无（只能双线性）</option>
+  </select></label>
+  <label>解码器<select id="decoder"><option value="jpeg">libjpeg-turbo</option><option value="">未声明（按老客户端）</option></select></label>
+</div>
+
+<div class="panel" style="padding-top:0">
+  <div class="row">
+    <button onclick="negotiate(true)">协商并应用（apply=1）</button>
+    <button class="alt" onclick="negotiate(false)">只协商</button>
+    <button onclick="startFrames()">开始收帧</button>
+    <button onclick="stopFrames()">停止</button>
+  </div>
+</div>
+
+<pre id="out">点「协商并应用」看主机返回的 JSON。</pre>
+<div id="stage"><canvas id="cv" width="320" height="240"></canvas></div>
+<div id="hud">未连接</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const cv = $('cv'), ctx = cv.getContext('2d', { alpha: false });
+
+// 默认按真实设备像素填充（浏览器里这就是副屏自报的视口）
+$('w').value = Math.round((window.screen.width || 640) * (window.devicePixelRatio || 1));
+$('h').value = Math.round((window.screen.height || 480) * (window.devicePixelRatio || 1));
+
+let ws = null, frames = 0, bytes = 0, t0 = 0, lastBitmap = null, drawing = false;
+
+function capsQuery(apply) {
+  const p = new URLSearchParams({
+    client: 'caps-test', ver: '1.0',
+    w: $('w').value, h: $('h').value, dpr: String(window.devicePixelRatio || 1),
+    max_fps: $('fps').value, decoder: $('decoder').value,
+    sharp: $('sharp').value, audio: 'pcm_s16le_48k',
+    sid: $('sid').value
+  });
+  if (apply) p.set('apply', '1');
+  return p.toString();
+}
+
+async function negotiate(apply) {
+  try {
+    const r = await fetch('/api/caps?' + capsQuery(apply));
+    const j = await r.json();
+    $('out').textContent = JSON.stringify(j, null, 2);
+    return j;
+  } catch (e) {
+    $('out').textContent = '协商失败：' + e;
+    return null;
+  }
+}
+
+function fitCanvas(fw, fh) {
+  const box = $('stage').getBoundingClientRect();
+  // 整数倍最近邻：k = floor(min(可用宽/帧宽, 可用高/帧高))，不足 1 就按 1
+  const k = Math.max(1, Math.floor(Math.min(box.width / fw, box.height / fh)));
+  cv.width = fw * k;
+  cv.height = fh * k;
+  cv.style.width = (fw * k) + 'px';
+  cv.style.height = (fh * k) + 'px';
+  ctx.imageSmoothingEnabled = false;
+  return k;
+}
+
+function startFrames() {
+  stopFrames();
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  ws = new WebSocket(proto + location.host + '/ws?sid=' + encodeURIComponent($('sid').value));
+  ws.binaryType = 'blob';
+  frames = 0; bytes = 0; t0 = performance.now();
+  $('hud').textContent = '连接中…';
+  ws.onopen = () => { $('hud').textContent = '已连接 · 等第一帧'; };
+  ws.onclose = () => { $('hud').textContent = '连接已关闭（' + frames + ' 帧）'; };
+  ws.onerror = () => { $('hud').textContent = 'WS 出错'; };
+  ws.onmessage = ev => {
+    if (typeof ev.data === 'string') return;   // 忽略文本控制消息
+    bytes += ev.data.size;
+    frames++;
+    createImageBitmap(ev.data).then(bmp => {
+      lastBitmap = bmp;
+      if (!drawing) requestDraw();
+    }).catch(() => {});
+  };
+  setInterval(tick, 500);
+}
+
+function requestDraw() {
+  if (!lastBitmap) return;
+  drawing = true;
+  const k = fitCanvas(lastBitmap.width, lastBitmap.height);
+  ctx.drawImage(lastBitmap, 0, 0, cv.width, cv.height);
+  $('hud').textContent = '倍率 ' + k + '× · ' + lastBitmap.width + '×' + lastBitmap.height
+    + ' → ' + cv.width + '×' + cv.height;
+  drawing = false;
+}
+
+function tick() {
+  if (!ws) return;
+  const dt = (performance.now() - t0) / 1000;
+  if (dt < 0.5) return;
+  const line = 'fps ' + (frames / dt).toFixed(1) + ' · 累计 ' + frames + ' 帧 · '
+    + (bytes / 1024 / dt).toFixed(0) + ' KB/s';
+  $('hud').textContent = (lastBitmap ? $('hud').textContent.split(' · ')[0] + ' · ' : '') + line;
+}
+
+function stopFrames() {
+  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+}
+
+window.addEventListener('resize', () => { if (lastBitmap) requestDraw(); });
+</script>
+</body>
+</html>
