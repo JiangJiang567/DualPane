@@ -66,7 +66,11 @@ public final class MjpegServer {
 
     static void setLibrary(Library lib) {
         library = lib;
+        saveStore = lib == null ? null : new SaveStore(lib);
     }
+
+    /** 存档真源（T4-1），跟着库一起建。 */
+    private static volatile SaveStore saveStore;
 
     /**
      * 主机端软键合并入口。
@@ -500,6 +504,10 @@ public final class MjpegServer {
             } else if (path.startsWith("/api/save/import")) {
                 byte[] body = readBody(in, contentLength);
                 handleSaveImport(out, body);
+            } else if (path.startsWith("/api/save")) {
+                // T4-1：存档真源（battery.srm + meta.json）。GET 取档 / POST 上传，seq 只增不减。
+                byte[] body = requestLine.startsWith("POST") ? readBody(in, contentLength) : null;
+                handleSaveStore(out, path, requestLine, body);
             } else if (path.startsWith("/api/key")) {
                 byte[] body = readBody(in, contentLength);
                 handleKey(out, body);
@@ -1174,6 +1182,75 @@ public final class MjpegServer {
             }
         } else {
             notFound(out, "entry has no location");
+        }
+    }
+
+    // ---------------- 存档真源（T4-1） ----------------
+
+    /**
+     * `/api/save?sys=<system>&id=<romId>[&seq=n][&src=dev]`
+     *  - GET  → 200 battery.srm（ETag: s<seq>-<size>，没有档就是 0 字节 + ETag s0-0）
+     *  - POST → body 即存档字节；seq 旧于已存值返回 409 + latestSeq，不覆盖
+     * `/api/save/meta?sys=&id=` 只回 meta（seq / size / at / source / etag）。
+     */
+    private void handleSaveStore(OutputStream out, String path, String requestLine,
+                                 byte[] body) throws IOException {
+        SaveStore store = saveStore;
+        if (store == null) {
+            notFound(out, "library not ready");
+            return;
+        }
+        String sys = queryParam(path, "sys");
+        String id = queryParam(path, "id");
+        if (sys == null || id == null || sys.isEmpty() || id.isEmpty()) {
+            notFound(out, "need sys and id");
+            return;
+        }
+        if (path.startsWith("/api/save/meta")) {
+            respond(out, "application/json; charset=utf-8",
+                    store.metaJson(sys, id).getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if (requestLine.startsWith("POST") || requestLine.startsWith("PUT")) {
+            if (body == null || body.length == 0) {
+                respond(out, "application/json; charset=utf-8",
+                        "{\"ok\":false,\"err\":\"empty body\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            long seq = longParam(path, "seq");
+            String src = queryParam(path, "src");
+            long next = store.write(sys, id, body, seq, src);
+            if (next <= 0) {
+                long latest = store.seq(sys, id);
+                respond(out, "application/json; charset=utf-8",
+                        ("{\"ok\":false,\"err\":\"stale seq\"," + "\"latestSeq\":" + latest + "}")
+                                .getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            respond(out, "application/json; charset=utf-8",
+                    ("{\"ok\":true,\"seq\":" + next + ",\"size\":" + body.length + "}")
+                            .getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        byte[] data = store.read(sys, id);
+        if (data == null) data = new byte[0];
+        long seq = store.seq(sys, id);
+        out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream"
+                + "\r\nContent-Length: " + data.length
+                + "\r\nETag: \"" + SaveStore.etag(seq, data.length) + "\""
+                + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        out.write(data);
+        out.flush();
+    }
+
+    private static long longParam(String path, String key) {
+        String v = queryParam(path, key);
+        if (v == null || v.isEmpty()) return 0;
+        try {
+            return Long.parseLong(v.trim());
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 

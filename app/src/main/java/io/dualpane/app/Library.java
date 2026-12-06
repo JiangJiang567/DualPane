@@ -294,6 +294,19 @@ final class Library {
         return map.size();
     }
 
+    /**
+     * 同内容（romId 相同）的条目数（T6-1 去重标记）。
+     *
+     * 只打标不删：同一份 ROM 的三个副本在库里是三行、各自能玩，旁边标「重复 ×3」，
+     * 让用户自己决定删哪个 —— 自动删文件属于「自动整理」，明确不做。
+     */
+    int sameContent(String romId) {
+        if (romId == null || romId.isEmpty()) return 1;
+        int n = 0;
+        for (RomEntry e : map.values()) if (romId.equals(e.romId)) n++;
+        return Math.max(1, n);
+    }
+
     int runnableCount() {
         int n = 0;
         for (RomEntry e : map.values()) {

@@ -2476,7 +2476,10 @@ public class MainActivity extends Activity {
         row.setLayoutParams(lp);
 
         TextView name = new TextView(this);
-        name.setText((isLast ? "▶ " : "") + e.name + (e.missing ? "（文件不见了）" : ""));
+        // T6-1：同内容多副本只打标不删，用户自己决定留哪个
+        int dup = library == null ? 1 : library.sameContent(e.romId);
+        name.setText((isLast ? "▶ " : "") + e.name + (e.missing ? "（文件不见了）" : "")
+                + (dup > 1 ? "　重复 ×" + dup : ""));
         name.setTextColor(e.missing ? Color.parseColor("#99FF9999") : Color.WHITE);
         name.setTextSize(15f);
         row.addView(name);
