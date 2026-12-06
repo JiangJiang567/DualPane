@@ -76,6 +76,7 @@ public class MainActivity extends Activity {
     private TextView qrTip;
     private Button protoBtn;
     private Button audioBtn;
+    private Button portBtn;
     private Button devBtn;
     private Button backBtn;
     private android.view.View homePage;
@@ -86,6 +87,9 @@ public class MainActivity extends Activity {
     private String libSystem;
     /** 二级列表排序：0 名称 / 1 最近 / 2 收藏。 */
     private int libSort = 1;
+    /** T5-1 搜索：非空时跨机种平铺结果，忽略 libSystem 层级。 */
+    private String libQuery = "";
+    private android.widget.EditText libSearch;
     private TextView libraryDir;
     private LinearLayout libraryPageRoot;
     /** 游戏库索引（T0-1）：受管根 + 三路扫描 + library.json 持久化 */
@@ -447,6 +451,15 @@ public class MainActivity extends Activity {
         sec_stream.addView(audioBtn, audioLp);
         refreshAudioLabel();
 
+        // 0.1.136+lib17：监听端口可改（默认 8080，有些路由器/别的服务会占）
+        portBtn = button("", v -> editPort());
+        LinearLayout.LayoutParams portLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        portLp.gravity = Gravity.CENTER_HORIZONTAL;
+        portLp.topMargin = 8;
+        sec_stream.addView(portBtn, portLp);
+        refreshPortLabel();
+
         deviceText = new TextView(this);
         deviceText.setTextColor(UI_ACCENT);
         deviceText.setTextSize(13f);
@@ -466,6 +479,13 @@ public class MainActivity extends Activity {
         //（原代码在这里用了还没 new 的 server，一启动就空指针）
         try {
             server = new MjpegServer(getAssets());
+
+            // 端口：上次改过就用上次的（1024~65535，非法值忽略）
+            int savedPort = getSharedPreferences("dp_pref", MODE_PRIVATE)
+                    .getInt("port", MjpegServer.PORT);
+            if (savedPort >= MjpegServer.PORT_MIN && savedPort <= MjpegServer.PORT_MAX) {
+                MjpegServer.PORT = savedPort;
+            }
 
             // 摇杆手感参数：启动读盘，面板改动后落盘
             StickTuning.load(this);
@@ -2255,6 +2275,34 @@ public class MainActivity extends Activity {
         bar.addView(button("← 返回", v -> showHome()));
         page.addView(bar);
 
+        // T5-1：搜索框（跨机种，边打边筛）
+        libSearch = new android.widget.EditText(this);
+        libSearch.setHint("搜 ROM 名，跨机种");
+        libSearch.setText(libQuery == null ? "" : libQuery);
+        libSearch.setTextColor(Color.WHITE);
+        libSearch.setHintTextColor(Color.parseColor("#66FFFFFF"));
+        libSearch.setTextSize(14f);
+        libSearch.setSingleLine(true);
+        libSearch.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        libSearch.setBackgroundColor(Color.parseColor("#161616"));
+        libSearch.setPadding(dp(10), dp(7), dp(10), dp(7));
+        android.widget.LinearLayout.LayoutParams slp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.setMargins(0, 0, 0, dp(6));
+        libSearch.setLayoutParams(slp);
+        libSearch.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
+            @Override public void onTextChanged(CharSequence s, int st, int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                libQuery = s == null ? "" : s.toString();
+                if (pageLibrary != null && pageLibrary.getVisibility() == android.view.View.VISIBLE) {
+                    rebuildLibraryView();
+                }
+            }
+        });
+        page.addView(libSearch);
+
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         libraryList = new LinearLayout(this);
         libraryList.setOrientation(LinearLayout.VERTICAL);
@@ -2319,6 +2367,14 @@ public class MainActivity extends Activity {
                 + (library.lastScanAt() > 0 ? " · 扫描于 " + timeAgo(library.lastScanAt()) : " · 还没扫过"));
 
         java.util.LinkedHashMap<SystemDef, java.util.List<RomEntry>> groups = library.grouped();
+
+        // T5-1 搜索优先：有关键词就跨机种平铺，忽略二级层级（搜完清空才回到机种卡）
+        String q = libQuery == null ? "" : libQuery.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!q.isEmpty()) {
+            renderLibrarySearch(q, groups);
+            return;
+        }
+
         if (groups.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText(all
@@ -2333,6 +2389,11 @@ public class MainActivity extends Activity {
         }
 
         boolean rendered = false;
+        if (libSystem == null) {
+            // T5-1 最近玩横排：只在顶层出现，进二级或搜索时不占地方
+            android.view.View recent = recentPlayedRow(groups);
+            if (recent != null) libraryList.addView(recent);
+        }
         for (java.util.Map.Entry<SystemDef, java.util.List<RomEntry>> g : groups.entrySet()) {
             // T5 二级导航：先给「机种卡片」，点进去才是 ROM 列表；libSystem 记住停在哪一层
             if (libSystem == null) {
@@ -2351,6 +2412,99 @@ public class MainActivity extends Activity {
             libSystem = null;
             rebuildLibraryView();
         }
+    }
+
+    /** T5-1：搜索结果的平铺列表（跨机种）。 */
+    private void renderLibrarySearch(String q,
+            java.util.LinkedHashMap<SystemDef, java.util.List<RomEntry>> groups) {
+        java.util.List<RomEntry> hits = new java.util.ArrayList<>();
+        for (java.util.List<RomEntry> list : groups.values()) {
+            for (RomEntry e : list) {
+                if (e.name != null && e.name.toLowerCase(java.util.Locale.ROOT).contains(q)) hits.add(e);
+            }
+        }
+        TextView head = new TextView(this);
+        head.setTextColor(Color.parseColor("#99FFFFFF"));
+        head.setTextSize(12f);
+        head.setPadding(dp(4), dp(6), dp(4), dp(6));
+        head.setText(hits.isEmpty() ? "没找到含「" + libQuery.trim() + "」的 ROM"
+                : "搜索「" + libQuery.trim() + "」· " + hits.size() + " 款");
+        libraryList.addView(head);
+        sortLibrary(hits);
+        for (RomEntry e : hits) libraryList.addView(libraryRow(e));
+    }
+
+    /** T5-1：顶层「最近玩」横排，最多 10 款，点一下直接开。 */
+    private android.view.View recentPlayedRow(
+            java.util.LinkedHashMap<SystemDef, java.util.List<RomEntry>> groups) {
+        java.util.List<RomEntry> all = new java.util.ArrayList<>();
+        for (java.util.List<RomEntry> list : groups.values()) {
+            for (RomEntry e : list) {
+                if (e.lastPlayed > 0 && !e.missing) all.add(e);
+            }
+        }
+        if (all.isEmpty()) return null;
+        all.sort((a, b) -> Long.compare(b.lastPlayed, a.lastPlayed));
+        int n = Math.min(10, all.size());
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(8), 0, dp(2));
+
+        TextView head = new TextView(this);
+        head.setText("最近玩");
+        head.setTextColor(Color.parseColor("#B3FFFFFF"));
+        head.setTextSize(13f);
+        head.setPadding(dp(4), 0, dp(4), dp(6));
+        box.addView(head);
+
+        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout strip = new LinearLayout(this);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < n; i++) strip.addView(recentChip(all.get(i)));
+        hs.addView(strip);
+        box.addView(hs);
+        return box;
+    }
+
+    private android.view.View recentChip(RomEntry e) {
+        LinearLayout chip = new LinearLayout(this);
+        chip.setOrientation(LinearLayout.VERTICAL);
+        chip.setPadding(dp(10), dp(8), dp(10), dp(8));
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor("#1B1B1B"));
+        bg.setStroke(dp(1), Color.parseColor("#333333"));
+        bg.setCornerRadius(dp(8));
+        chip.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(132),
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, dp(8), 0);
+        chip.setLayoutParams(lp);
+
+        TextView name = new TextView(this);
+        name.setText(e.name);
+        name.setTextColor(Color.WHITE);
+        name.setTextSize(13f);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        chip.addView(name);
+
+        SystemDef d = e.def();
+        TextView tag = new TextView(this);
+        tag.setText(d == null ? "未分类" : d.tag);
+        tag.setTextColor(Color.parseColor("#88FFFFFF"));
+        tag.setTextSize(11f);
+        tag.setPadding(0, dp(3), 0, 0);
+        chip.addView(tag);
+
+        chip.setOnClickListener(v -> openEntry(e));
+        chip.setOnLongClickListener(v -> {
+            showRomDetail(e);
+            return true;
+        });
+        return chip;
     }
 
     /** 顶层机种卡：机种名 + 款数 + 运行方式，点进去看二级列表。 */
@@ -2771,6 +2925,48 @@ public class MainActivity extends Activity {
         boolean rtc = getSharedPreferences("dp_pref", MODE_PRIVATE)
                 .getBoolean("streamRtc", true);
         return "http://" + ip + ":" + MjpegServer.PORT + (rtc ? "/rtc-page" : "/");
+    }
+
+    private void refreshPortLabel() {
+        if (portBtn == null) return;
+        portBtn.setText("端口：" + MjpegServer.PORT + "（点改）");
+    }
+
+    /** 改监听端口：落盘 + 当场重开监听（不重启 App、不断老连接）。 */
+    private void editPort() {
+        final android.widget.EditText input = new android.widget.EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setText(String.valueOf(MjpegServer.PORT));
+        input.setSelection(input.getText().length());
+        new AlertDialog.Builder(this)
+                .setTitle("副屏端口")
+                .setMessage("范围 1024~65535，默认 8080。\n"
+                        + "改完会在新端口重开监听，副屏地址和二维码跟着变；"
+                        + "已经连着的老连接不受影响，重新打开副屏页即可。")
+                .setView(input)
+                .setPositiveButton("改", (d, w) -> {
+                    int p;
+                    try {
+                        p = Integer.parseInt(input.getText().toString().trim());
+                    } catch (Throwable t) {
+                        Toast.makeText(this, "端口要填数字", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (p < MjpegServer.PORT_MIN || p > MjpegServer.PORT_MAX) {
+                        Toast.makeText(this, "端口要在 " + MjpegServer.PORT_MIN + "~"
+                                + MjpegServer.PORT_MAX + " 之间", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("port", p).apply();
+                    boolean ok = server != null && server.setPort(p);
+                    if (!ok && p != MjpegServer.PORT) MjpegServer.PORT = p;
+                    refreshPortLabel();
+                    refreshStreamInfo();
+                    Toast.makeText(this, "端口改为 " + MjpegServer.PORT + "，副屏请用新地址",
+                            Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void refreshProtoLabel() {

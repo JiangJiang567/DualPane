@@ -35,7 +35,13 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class MjpegServer {
 
-    public static final int PORT = 8080;
+    /**
+     * 监听端口。原来是写死的常量，遇到「路由器/别的服务占了 8080」就只能等更新；
+     * 现在设置里可改（1024~65535），改完当场重开监听，不用重启 App。
+     */
+    public static volatile int PORT = 8080;
+    public static final int PORT_MIN = 1024;
+    public static final int PORT_MAX = 65535;
     /** 推流参数可在网页里改（/api/perf），默认 30fps / q70 */
 
     private final AssetManager assets;
@@ -507,18 +513,52 @@ public final class MjpegServer {
     }
 
     private void acceptLoop() {
-        try {
-            serverSocket = new ServerSocket(PORT);
-            while (running) {
-                Socket socket = serverSocket.accept();
-                Thread t = new Thread(() -> handle(socket), "conn");
-                t.setDaemon(true);
-                t.start();
+        // 外面套一层：改端口时只是 close 掉旧 socket，这里会用新端口重新 bind，
+        // 不重启服务、不打断正在跑的模拟器和已经连着的老连接。
+        while (running) {
+            ServerSocket ss = null;
+            try {
+                ss = new ServerSocket(PORT);
+                serverSocket = ss;
+                while (running) {
+                    Socket socket = ss.accept();
+                    Thread t = new Thread(() -> handle(socket), "conn");
+                    t.setDaemon(true);
+                    t.start();
+                }
+            } catch (IOException e) {
+                // 端口被占用 / 被主动关掉（改端口）——下轮重试，别把监视线程弄死
+                if (!running) break;
+                CrashLog.note("http-acceptor", e);
+            } finally {
+                try {
+                    if (ss != null) ss.close();
+                } catch (IOException ignored) {
+                }
+                if (serverSocket == ss) serverSocket = null;
             }
-        } catch (IOException e) {
-            // 端口被占用或已关闭
+            if (!running) break;
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                return;
+            }
         }
     }
+
+    /** 改端口并重开监听；非法值直接忽略（返回 false）。 */
+    public boolean setPort(int port) {
+        if (port < PORT_MIN || port > PORT_MAX || port == PORT) return false;
+        PORT = port;
+        try {
+            ServerSocket ss = serverSocket;
+            if (ss != null) ss.close();
+        } catch (IOException ignored) {
+        }
+        return true;
+    }
+
+    public int port() { return PORT; }
 
     private void handle(Socket socket) {
         try {
