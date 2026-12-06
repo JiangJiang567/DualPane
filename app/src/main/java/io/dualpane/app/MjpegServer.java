@@ -38,6 +38,19 @@ public final class MjpegServer {
     /** 被编码线程和主线程同时读写：volatile 保证可见性，读的地方都先取局部快照 */
     private volatile CoreSource core;
     private final ByteArrayOutputStream jpegOut = new ByteArrayOutputStream(64 * 1024);
+    /**
+     * 副屏 MJPEG 编码前先做 2 倍平滑放大（0.1.134+lib14）。
+     *
+     * 原因：3DS/NDS 抓帧就是 400×240 / 256×192，浏览器把这 400 像素拉到 1080p 是 2.7 倍
+     * 最近邻，像素大小不均、边缘发毛；JPEG 的 8×8 DCT 块也被一起放大，看着最糊。
+     * 先在服务端 2 倍双线性（GPU 不可用，走 Canvas FILTER_BITMAP），浏览器只剩 1.3~1.7 倍，
+     * 块效应被摊开、字口干净很多。放大用缓存 Bitmap，不每帧分配。
+     */
+    private static final int MJPEG_UPSCALE = 2;
+    private android.graphics.Bitmap upBuf;
+    private final android.graphics.Canvas upCanvas = new android.graphics.Canvas();
+    private final android.graphics.Paint upPaint =
+            new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
 
     /** sid -> 最新一帧 JPEG；内核换（NDS/3DS）时上层不用改 */
     private final Map<String, byte[]> latestBySid = new ConcurrentHashMap<>();
@@ -120,7 +133,8 @@ public final class MjpegServer {
 
     /** 推流参数：帧率与 JPEG 质量，改完立即生效 */
     private volatile int fps = 30;
-    private volatile int jpegQuality = 70;
+    /** 副屏 MJPEG 画质：70 时细线/文字最先烂，提到 88（局域网带宽够，单帧约 40~70KB）。 */
+    private volatile int jpegQuality = 88;
     /** 状态面板用：当前内核与 ROM 名 */
     private volatile String kernelLabel = "";
     private volatile String romLabel = "";
@@ -358,7 +372,7 @@ public final class MjpegServer {
                 android.graphics.Bitmap bmp = c.frame(sid);
                 if (bmp != null) {
                     FlashMark.apply(bmp);
-                    latestBySid.put(sid, compress(bmp));
+                    latestBySid.put(sid, compressForStream(bmp));
                 }
             }
             WebRtcBridge.feed(c);
@@ -374,6 +388,27 @@ public final class MjpegServer {
         jpegOut.reset();
         bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, jpegQuality, jpegOut);
         return jpegOut.toByteArray();
+    }
+
+    /** MJPEG 专用：小画幅帧先 2 倍平滑放大再压，副屏在大屏上才不糊。 */
+    private byte[] compressForStream(android.graphics.Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        // 宽屏 3DS 的上屏是 800×240，已经够大；只放大 400/320/256 这一档
+        if (MJPEG_UPSCALE <= 1 || w > 640) return compress(bmp);
+        int uw = w * MJPEG_UPSCALE;
+        int uh = h * MJPEG_UPSCALE;
+        try {
+            if (upBuf == null || upBuf.getWidth() != uw || upBuf.getHeight() != uh) {
+                upBuf = android.graphics.Bitmap.createBitmap(uw, uh,
+                        android.graphics.Bitmap.Config.ARGB_8888);
+            }
+            upCanvas.setBitmap(upBuf);
+            upCanvas.drawBitmap(bmp, null, new android.graphics.Rect(0, 0, uw, uh), upPaint);
+            return compress(upBuf);
+        } catch (Throwable t) {
+            return compress(bmp);
+        }
     }
 
     private void acceptLoop() {

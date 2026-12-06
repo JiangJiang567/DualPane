@@ -27,9 +27,10 @@
   #screen, #bottomImg {
     width: 100%; height: 100%; max-width: 100%; max-height: 100%;
     object-fit: contain;
-    /* 像素画放大用最近邻：DS/3DS 都是低分辨率，双线性会把边缘糊成一团 */
-    image-rendering: pixelated;
-    -ms-interpolation-mode: nearest-neighbor;
+    /* 0.1.134+lib14：服务端已把 400×240 / 256×192 的帧 2 倍平滑放大再压 JPEG，
+       这里只剩 1.3~1.7 倍，用平滑放大（auto）比最近邻顺眼；
+       最近邻在非整数倍下会让像素大小不均、边缘发毛，正是之前"最糊"的来源之一。 */
+    image-rendering: auto;
     touch-action: none;
   }
   /* 自由摆放：主机把每屏的 x/y/w/h 报过来，这里直接按百分比落位（0.1.63 上游模型） */

@@ -204,8 +204,10 @@ final class WebRtcBridge {
                         .getInt("rtcMbps", 0);
             }
             int bps = mbps > 0 ? mbps * 1000 * 1000
-                    : (int) (w * (long) h * captureFps() * 0.3);
-            if (bps < 1_000_000) bps = 1_000_000;
+                    // 0.1.134+lib14：0.3 系数对 400×240 只剩 864kbps，细线/文字直接被压掉；
+                    // 提到 0.6（≈1.7Mbps）局域网完全吃得下，副屏锐度肉眼可辨。
+                    : (int) (w * (long) h * captureFps() * 0.6);
+            if (bps < 1_500_000) bps = 1_500_000;
             if (bps > 8_000_000) bps = 8_000_000;
 
             RtpParameters params = sender.getParameters();
@@ -218,8 +220,9 @@ final class WebRtcBridge {
             enc.maxBitrateBps = bps;
             enc.minBitrateBps = Math.max(300_000, bps / 3);
             enc.maxFramerate = captureFps();
-            // 动作游戏宁可掉一点清晰度也不能掉帧
-            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE;
+            // 0.1.134+lib14：原来 MAINTAIN_FRAMERATE 会在带宽紧时先降清晰度（越玩越糊）；
+            // 改 BALANCED，帧率可让一点，画质别掉档。
+            params.degradationPreference = RtpParameters.DegradationPreference.BALANCED;
             sender.setParameters(params);
         } catch (Throwable ignored) {}
     }
@@ -425,12 +428,19 @@ final class WebRtcBridge {
                     yBuf.put(j * yStride + i, (byte) Math.max(0, Math.min(255, y)));
                 }
             }
+            // 0.1.134+lib14：色度按 2×2 平均取，不再只取左上角那一个点。
+            // 原来一个点代表 4 个像素，字口和细线会拖出红/蓝边，副屏看着发糊发脏。
             for (int j = 0; j < h / 2; j++) {
                 for (int i = 0; i < w / 2; i++) {
-                    int c = argb[(j * 2) * w + (i * 2)];
-                    int r = (c >> 16) & 0xFF;
-                    int g = (c >> 8) & 0xFF;
-                    int b = c & 0xFF;
+                    int c0 = argb[(j * 2) * w + (i * 2)];
+                    int c1 = argb[(j * 2) * w + (i * 2 + 1)];
+                    int c2 = argb[(j * 2 + 1) * w + (i * 2)];
+                    int c3 = argb[(j * 2 + 1) * w + (i * 2 + 1)];
+                    int r = (((c0 >> 16) & 0xFF) + ((c1 >> 16) & 0xFF)
+                            + ((c2 >> 16) & 0xFF) + ((c3 >> 16) & 0xFF) + 2) >> 2;
+                    int g = (((c0 >> 8) & 0xFF) + ((c1 >> 8) & 0xFF)
+                            + ((c2 >> 8) & 0xFF) + ((c3 >> 8) & 0xFF) + 2) >> 2;
+                    int b = ((c0 & 0xFF) + (c1 & 0xFF) + (c2 & 0xFF) + (c3 & 0xFF) + 2) >> 2;
                     int u = (int) (-0.169 * r - 0.331 * g + 0.500 * b + 128);
                     int v = (int) (0.500 * r - 0.419 * g - 0.081 * b + 128);
                     uBuf.put(j * uStride + i, (byte) Math.max(0, Math.min(255, u)));
