@@ -454,6 +454,38 @@ public final class EmulatorCore implements CoreSource {
 
     private static native void nativeSetSaveDir(String dir);
 
+    /** 0.1.143：查内核兼容表（ROMList）。返回 {命中, 表里ROM大小, SaveMemType}。 */
+    private static native int[] nativeLookupRom(String gameCode);
+
+    /** 0.1.143：强制存档类型（-1 = 按表），必须在 nativeInit/nativeInitFd 之前设。 */
+    private static native void nativeSetSaveOverride(int type);
+
+    /** 0.1.143：头校验不过也继续载入（汉化/魔改 ROM 用）。 */
+    private static native void nativeSetForceLoad(boolean on);
+
+    /** 查表；老 so 没有这个符号时返回空表，不影响载入。 */
+    static int[] lookupRom(String gameCode) {
+        try {
+            return nativeLookupRom(gameCode == null ? "" : gameCode);
+        } catch (Throwable t) {
+            return new int[]{0, 0, 0};
+        }
+    }
+
+    static void setSaveOverride(int type) {
+        try {
+            nativeSetSaveOverride(type);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void setForceLoad(boolean on) {
+        try {
+            nativeSetForceLoad(on);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private native String nativeLastError();
 
     private native boolean nativeInit(String romPath);

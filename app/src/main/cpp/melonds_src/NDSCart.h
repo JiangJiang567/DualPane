@@ -245,6 +245,12 @@ private:
 /// or \c nullptr if the ROM data couldn't be parsed.
 std::unique_ptr<CartCommon> ParseROM(const u8* romdata, u32 romlen, void* userdata = nullptr, std::optional<NDSCartArgs>&& args = std::nullopt);
 std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen, void* userdata = nullptr, std::optional<NDSCartArgs>&& args = std::nullopt);
+
+/// 【DualPane 0.1.143】兼容性开关（由 JNI 层在载入前写入）
+/// - gSaveOverride: >=0 时强制这个 SaveMemType（0~10，见 CartRetail 的 sramlengths），-1 = 按 ROMList 表
+/// - gForceLoad: true 时 ValidateROM 不过也继续（汉化/魔改头专用，风险自负）
+extern int gSaveOverride;
+extern bool gForceLoad;
 }
 
 #endif

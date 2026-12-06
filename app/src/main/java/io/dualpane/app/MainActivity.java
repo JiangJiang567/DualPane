@@ -2404,6 +2404,7 @@ public class MainActivity extends Activity {
         pm.getMenu().add(0, 4, 3, "归位（按机种归类）");
         pm.getMenu().add(0, 5, 4, "回收站");
         pm.getMenu().add(0, 6, 5, "库信息");
+        pm.getMenu().add(0, 7, 6, "ROM 体检（NDS）");
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: refreshLibrary(true); return true;
@@ -2412,15 +2413,173 @@ public class MainActivity extends Activity {
                 case 4: showReorganizeDialog(); return true;
                 case 5: showTrashDialog(); return true;
                 case 6: showLibraryInfo(); return true;
+                case 7: showRomDiagPicker(); return true;
                 default: return false;
             }
         });
         pm.show();
     }
 
-    /** 库信息：原来挂在列表上方的路径 + 款数，现在按需弹。 */
-    private void showLibraryInfo() {
+    // ===== 0.1.143：NDS ROM 体检 / 存档类型覆盖 / 强制载入 =====
+
+    private android.content.SharedPreferences ndsPrefs() {
+        return getSharedPreferences("dualpane_nds", MODE_PRIVATE);
+    }
+
+    /** GameCode（4 字节，非可打印换 '?'）——prefs 的键，换文件名也不丢设置。 */
+    private static String gameCodeOf(byte[] hdr) {
+        if (hdr == null || hdr.length < 0x10) return "";
+        StringBuilder s = new StringBuilder();
+        for (int i = 0x0C; i < 0x10; i++) {
+            int c = hdr[i] & 0xFF;
+            s.append(c >= 0x20 && c < 0x7F ? (char) c : '?');
+        }
+        return s.toString();
+    }
+
+    /** SAF 文档读 0x200 头：另开一条流读完就关，不动载入用的那个 fd。 */
+    private byte[] readHeaderFromUri(Uri uri) {
+        if (uri == null) return null;
+        byte[] hdr = new byte[0x200];
+        try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return null;
+            int n = in.read(hdr);
+            return n > 0 ? hdr : null;
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /** 读 0x200 字节头：本地文件走 FileInputStream，SAF 另开一条流。 */
+    private byte[] readHeaderBytes(RomStore.Entry e) {
+        if (e == null) return null;
+        if (e.file != null) {
+            byte[] hdr = new byte[0x200];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(e.file)) {
+                int n = in.read(hdr);
+                return n > 0 ? hdr : null;
+            } catch (Exception ex) {
+                return null;
+            }
+        }
+        return readHeaderFromUri(e.uri);
+    }
+
+    private long sizeOfEntry(RomStore.Entry e) {
+        if (e == null) return 0;
+        if (e.file != null) return e.file.length();
+        if (e.uri == null) return 0;
+        try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(e.uri, "r")) {
+            return pfd == null ? 0 : pfd.getStatSize();
+        } catch (Exception ex) {
+            return 0;
+        }
+    }
+
+    /** 载入前把用户给这颗 ROM 设的覆盖项交给内核（每颗 ROM 单独记，换机种不串）。 */
+    private void applyNdsOverrides(byte[] hdr) {
+        String gc = gameCodeOf(hdr);
+        EmulatorCore.setSaveOverride(ndsPrefs().getInt("save_" + gc, -1));
+        EmulatorCore.setForceLoad(ndsPrefs().getBoolean("force_" + gc, false));
+    }
+
+    /** 库页 ⋮ → ROM 体检：先选一颗 NDS ROM。 */
+    private void showRomDiagPicker() {
+        java.util.List<RomStore.Entry> all = RomStore.listRoms(this, RomStore.tree(this));
+        final java.util.List<RomStore.Entry> nds = new java.util.ArrayList<>();
+        for (RomStore.Entry e : all) {
+            if (e.name == null) continue;
+            if (RomStore.is3dsName(e.name) || isNesName(e.name)) continue;
+            nds.add(e);
+        }
+        if (nds.isEmpty()) {
+            Toast.makeText(this, "这个目录里没有 NDS ROM", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] names = new String[nds.size()];
+        for (int i = 0; i < nds.size(); i++) names[i] = nds.get(i).name;
         new AlertDialog.Builder(this)
+                .setTitle("ROM 体检：选一颗 NDS ROM")
+                .setItems(names, (d, i) -> showRomDiag(nds.get(i)))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showRomDiag(RomStore.Entry e) {
+        byte[] hdr = readHeaderBytes(e);
+        RomDiag d = RomDiag.parse(sizeOfEntry(e), hdr);
+        if (d == null) {
+            Toast.makeText(this, "读不到文件头（授权失效或文件被删）", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String gc = d.gameCode;
+        final int ov = ndsPrefs().getInt("save_" + gc, -1);
+        final boolean force = ndsPrefs().getBoolean("force_" + gc, false);
+        String report = d.report(ov, force);
+        new AlertDialog.Builder(this)
+                .setTitle("ROM 体检：" + e.name)
+                .setMessage(report)
+                .setPositiveButton("复制报告", (dd, w) -> {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(
+                            android.content.ClipData.newPlainText("romdiag", report));
+                    Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("调整", (dd, w) -> showNdsTweaks(e, d))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** 调整这颗 ROM 的载入参数：存档类型 + 强制载入。改完立刻回到体检页看新结论。 */
+    private void showNdsTweaks(RomStore.Entry e, RomDiag d) {
+        final String gc = d.gameCode;
+        final int ov = ndsPrefs().getInt("save_" + gc, -1);
+        final boolean force = ndsPrefs().getBoolean("force_" + gc, false);
+        String saveLabel = ov < 0 ? "自动（按兼容表）" : RomDiag.saveName(ov);
+        String[] items = {
+                "存档类型：" + saveLabel,
+                "强制载入：" + (force ? "开" : "关")
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("调整：" + gc)
+                .setItems(items, (dd, which) -> {
+                    if (which == 0) showSaveTypePicker(e, d);
+                    else {
+                        boolean next = !force;
+                        ndsPrefs().edit().putBoolean("force_" + gc, next).apply();
+                        Toast.makeText(this, next ? "已开强制载入：重新载入生效" : "已关强制载入",
+                                Toast.LENGTH_SHORT).show();
+                        showRomDiag(e);
+                    }
+                })
+                .setNegativeButton("返回", (dd, w) -> showRomDiag(e))
+                .show();
+    }
+
+    private void showSaveTypePicker(RomStore.Entry e, RomDiag d) {
+        final String gc = d.gameCode;
+        final int cur = ndsPrefs().getInt("save_" + gc, -1);
+        int checked = 0;
+        for (int i = 0; i < RomDiag.OVERRIDE_VALUES.length; i++) {
+            if (RomDiag.OVERRIDE_VALUES[i] == cur) { checked = i; break; }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("存档类型（" + gc + "）")
+                .setSingleChoiceItems(RomDiag.OVERRIDE_LABELS, checked, (dd, which) -> {
+                    int v = RomDiag.OVERRIDE_VALUES[which];
+                    ndsPrefs().edit().putInt("save_" + gc, v).apply();
+                    dd.dismiss();
+                    Toast.makeText(this, "已设为 " + RomDiag.OVERRIDE_LABELS[which] + "，重新载入生效",
+                            Toast.LENGTH_SHORT).show();
+                    showRomDiag(e);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 库信息：原来挂在列表上方的路径 + 款数，现在按需弹。 */
+    private void showLibraryInfo() {        new AlertDialog.Builder(this)
                 .setTitle("库信息")
                 .setMessage(libraryDir.getText())
                 .setPositiveButton("关闭", null)
@@ -4213,6 +4372,8 @@ public class MainActivity extends Activity {
             try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r")) {
                 if (pfd != null) {
                     long size = pfd.getStatSize();
+                    // 0.1.143：先读 0x200 头拿到 GameCode，把这颗 ROM 的存档类型/强制载入交给内核
+                    applyNdsOverrides(readHeaderFromUri(uri));
                     if (size <= 0) {
                         try (android.content.res.AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
                             size = afd == null ? 0 : afd.getLength();
@@ -4312,10 +4473,16 @@ public class MainActivity extends Activity {
                 refreshRomText();
                 return ok3;
             }
+            // 0.1.143：本地文件路径也按 GameCode 应用「存档类型 / 强制载入」
+            byte[] hdr = new byte[0x200];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+                in.read(hdr);
+            } catch (Exception ignored) {
+            }
+            applyNdsOverrides(hdr);
             EmulatorCore core = new EmulatorCore();
             boolean ok = core.loadRom(file.getAbsolutePath());
-            BootTrace.stage(this, "load:nds native-init 返回 " + ok);
-            if (ok) {
+            BootTrace.stage(this, "load:nds native-init 返回 " + ok);            if (ok) {
                 attach(core, file.getName());
             } else {
                 core.release();

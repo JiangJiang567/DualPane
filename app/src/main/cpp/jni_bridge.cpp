@@ -187,7 +187,18 @@ static void installCrashHandler()
     for (int s : {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE}) sigaction(s, &sa, nullptr);
 }
 
-static u8* readAll(const std::string& path, u32* outLen)
+/** 【0.1.143】melonDS 的 PadToPowerOf2 对非 2 的幂会再分配一块并整份 memcpy。
+ *  ROM 动辄 128~512MB，那样峰值等于 2 份。这里先把目标长度算好、直接读进补齐后的
+ *  缓冲区，ParseROM 拿到的就是 2 的幂 → 零拷贝。（补齐区保持 0，和上游行为一致） */
+static uint32_t padLen(uint64_t size)
+{
+    u32 n = 1;
+    while ((uint64_t)n < size && n < (1u << 30)) n <<= 1;
+    return n;
+}
+
+/** 读文件并补齐到 2 的幂；*outLen 回真实长度，*outPad 回补齐后长度。 */
+static uint8_t* readAllPadded(const std::string& path, uint32_t* outLen, uint32_t* outPad)
 {
     std::ifstream in(path, std::ios::binary);
     if (!in) return nullptr;
@@ -195,15 +206,51 @@ static u8* readAll(const std::string& path, u32* outLen)
     std::streamoff size = in.tellg();
     if (size <= 0 || size > (1024LL << 20)) return nullptr;
     in.seekg(0, std::ios::beg);
-    u8* data = new (std::nothrow) u8[(size_t)size];
+    const u32 pad = padLen((uint64_t)size);
+    u8* data = new (std::nothrow) u8[(size_t)pad];
     if (!data) return nullptr;
+    memset(data, 0, pad);
     if (!in.read((char*)data, size)) { delete[] data; return nullptr; }
     *outLen = (u32)size;
+    *outPad = pad;
     return data;
 }
 
-/** 存档路径：<存档目录>/<ROM 名>.sav，存在就先灌进卡带再 Reset。 */
-static void applySave(const std::string& name)
+/** 【0.1.143】ROM 头逐项体检：返回空串=通过，否则是中文原因。
+ *  与 melonDS::NDSCart::ValidateROM 同规则，但带上具体数值，方便用户/日志定位。 */
+static std::string headerProblem(const uint8_t* data, uint32_t realLen)
+{
+    if (data == nullptr) return "数据为空";
+    if (realLen < 0x170) return "文件小于 0x170 字节，连 NDS 头都不完整";
+    melonDS::NDSHeader h{};
+    memcpy(&h, data, sizeof(h));
+    char buf[256];
+    if (h.ARM9ROMOffset < 0x200)
+    {
+        snprintf(buf, sizeof(buf), "ARM9 偏移异常（0x%X < 0x200）", h.ARM9ROMOffset);
+        return buf;
+    }
+    if ((uint64_t)h.ARM9ROMOffset + h.ARM9Size > realLen)
+    {
+        snprintf(buf, sizeof(buf), "ARM9 段越界（0x%X + 0x%X > 文件 0x%X）",
+                 h.ARM9ROMOffset, h.ARM9Size, realLen);
+        return buf;
+    }
+    if (h.ARM7ROMOffset < 0x200)
+    {
+        snprintf(buf, sizeof(buf), "ARM7 偏移异常（0x%X < 0x200）", h.ARM7ROMOffset);
+        return buf;
+    }
+    if ((uint64_t)h.ARM7ROMOffset + h.ARM7Size > realLen)
+    {
+        snprintf(buf, sizeof(buf), "ARM7 段越界（0x%X + 0x%X > 文件 0x%X）",
+                 h.ARM7ROMOffset, h.ARM7Size, realLen);
+        return buf;
+    }
+    return "";
+}
+
+/** 存档路径：<存档目录>/<ROM 名>.sav，存在就先灌进卡带再 Reset。 */static void applySave(const std::string& name)
 {
     if (gSaveDir.empty()) { melonDS::Platform::DualPaneSetSavePath(nullptr); return; }
 
@@ -264,9 +311,10 @@ static bool readGlScreen(GLuint tex, int layer, int w, int h, jint* out, size_t 
 static int glScreenW() { return 256 * gQuality; }
 static int glScreenH() { return 192 * gQuality; }
 
-static bool bootFromData(u8* data, u32 len, const std::string& name)
+static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen = 0)
 {
     if (!data || len == 0) { delete[] data; return false; }
+    if (realLen == 0 || realLen > len) realLen = len;
     std::lock_guard<std::mutex> lock(gNdsLock);
     gError.clear();
     // 新内核建之前先把旧的放掉：旧对象里还压着整份 ROM（改动后 128MB 起步），
@@ -276,17 +324,40 @@ static bool bootFromData(u8* data, u32 len, const std::string& name)
     try
     {
         nstage("parse-rom 开始");
-        if (len < 0x170)
+        if (realLen < 0x1000)
         {
-            setError("文件太小，连 NDS 文件头都不够，可能不是 ROM");
+            setError(("文件太小（" + std::to_string(realLen) + " 字节，NDS ROM 至少 4KB），可能不是 ROM").c_str());
             delete[] data;
             return false;
+        }
+        if (realLen > 512u * 1024u * 1024u)
+        {
+            setError(("文件太大（" + std::to_string((long long)realLen >> 20) + "MB，NDS ROM 上限 512MB）").c_str());
+            delete[] data;
+            return false;
+        }
+
+        // 【0.1.143】先按 ValidateROM 的规则逐项查，报具体越界数值；
+        // 开了「强制载入」就只记一条 warn，交给 ParseROM 继续。
+        {
+            std::string hp = headerProblem(data, realLen);
+            if (!hp.empty())
+            {
+                if (!melonDS::NDSCart::gForceLoad)
+                {
+                    setError(("ROM 头校验不过：" + hp).c_str());
+                    nstage(("parse-rom 头部异常 " + hp).c_str());
+                    delete[] data;
+                    return false;
+                }
+                nstage(("强制载入：忽略头部异常 " + hp).c_str());
+            }
         }
 
         auto cart = melonDS::NDSCart::ParseROM(std::unique_ptr<u8[]>(data), len);
         if (!cart)
         {
-            setError("ROM 解析失败：文件头没通过校验，常见原因是下载不完整 / 被她人裁剪过 / 不是标准 .nds");
+            setError("ROM 解析失败：内核拒绝了这份镜像（头结构不合法或版本不受支持）");
             nstage("parse-rom 失败");
             return false;
         }
@@ -389,7 +460,8 @@ static bool bootFromFd(int fd, long long size, const std::string& name)
     try
     {
         nstage((std::string("读取 ROM 开始 size=") + std::to_string(size)).c_str());
-        u8* data = new (std::nothrow) u8[(size_t)size];
+        const u32 pad = padLen((uint64_t)size);
+        u8* data = new (std::nothrow) u8[(size_t)pad];
         if (!data)
         {
             setError(("内存不足：给 ROM 分配缓冲区失败（ROM 约 " +
@@ -397,6 +469,7 @@ static bool bootFromFd(int fd, long long size, const std::string& name)
             nstage("分配 ROM 缓冲失败");
             return false;
         }
+        memset(data, 0, pad);
         ssize_t total = 0;
         while (total < (ssize_t)size)
         {
@@ -419,8 +492,9 @@ static bool bootFromFd(int fd, long long size, const std::string& name)
             nstage("读 ROM 为空");
             return false;
         }
-        nstage((std::string("读取 ROM 完成 实际=") + std::to_string((long long)total)).c_str());
-        return bootFromData(data, (u32)total, name);
+        nstage((std::string("读取 ROM 完成 实际=") + std::to_string((long long)total)
+                + " 补齐后=" + std::to_string((long long)pad)).c_str());
+        return bootFromData(data, pad, name, (u32)total);
     }
     catch (const std::bad_alloc&)
     {
@@ -510,9 +584,9 @@ Java_io_dualpane_app_EmulatorCore_nativeInit(JNIEnv* env, jobject, jstring jRomP
     env->ReleaseStringUTFChars(jRomPath, p);
     if (path.empty()) return JNI_FALSE;
 
-    u32 len = 0;
+    u32 len = 0, pad = 0;
     nstage((std::string("nativeInit 进入 path=") + path).c_str());
-    u8* data = readAll(path, &len);
+    u8* data = readAllPadded(path, &len, &pad);
     if (!data)
     {
         setError("读 ROM 文件失败（路径不可读或超过 1GB）");
@@ -522,7 +596,7 @@ Java_io_dualpane_app_EmulatorCore_nativeInit(JNIEnv* env, jobject, jstring jRomP
 
     // 用文件名推断标题，直启模式下只影响存档命名
     std::string name = path.substr(path.find_last_of('/') + 1);
-    return bootFromData(data, len, name) ? JNI_TRUE : JNI_FALSE;
+    return bootFromData(data, pad, name, len) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -1189,4 +1263,61 @@ extern "C" JNIEXPORT jint JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeFrameHeight(JNIEnv*, jobject)
 {
     return gGl ? glScreenH() : 192;
+}
+
+// ===== 0.1.143：ROM 兼容性开关 + 兼容表查询（供 Java 侧「ROM 体检」用）=====
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSetSaveOverride(JNIEnv*, jclass, jint type)
+{
+    melonDS::NDSCart::gSaveOverride = (type < 0 || type > 10) ? -1 : (int)type;
+    nstage((std::string("存档类型覆盖 ") + std::to_string(melonDS::NDSCart::gSaveOverride)).c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSetForceLoad(JNIEnv*, jclass, jboolean on)
+{
+    melonDS::NDSCart::gForceLoad = (on == JNI_TRUE);
+    nstage(("强制载入 " + std::string(melonDS::NDSCart::gForceLoad ? "开" : "关")).c_str());
+}
+
+/** 返回 {命中, ROMSize, SaveMemType}。GameCode 按内存顺序拼成 u32（'B','2','V','E' → 0x45563242）。 */
+extern "C" JNIEXPORT jintArray JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeLookupRom(JNIEnv* env, jclass, jstring jCode)
+{
+    uint32_t code = 0;
+    if (jCode != nullptr)
+    {
+        const char* p = env->GetStringUTFChars(jCode, nullptr);
+        if (p)
+        {
+            for (int i = 0; i < 4 && p[i]; i++)
+                code |= ((uint32_t)(uint8_t)p[i]) << (8 * i);
+            env->ReleaseStringUTFChars(jCode, p);
+        }
+    }
+
+    jint out[3] = {0, 0, 0};
+    if (code != 0)
+    {
+        // 表按 GameCode 升序，二分即可
+        size_t lo = 0, hi = melonDS::ROMListEntryCount;
+        while (lo < hi)
+        {
+            size_t mid = (lo + hi) / 2;
+            const uint32_t key = melonDS::ROMList[mid].GameCode;
+            if (key == code)
+            {
+                out[0] = 1;
+                out[1] = (jint)melonDS::ROMList[mid].ROMSize;
+                out[2] = (jint)melonDS::ROMList[mid].SaveMemType;
+                break;
+            }
+            if (key < code) lo = mid + 1; else hi = mid;
+        }
+    }
+
+    jintArray arr = env->NewIntArray(3);
+    if (arr) env->SetIntArrayRegion(arr, 0, 3, out);
+    return arr;
 }

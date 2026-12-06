@@ -44,6 +44,10 @@ using Platform::LogLevel;
 namespace NDSCart
 {
 
+// 【DualPane】兼容性开关，见 NDSCart.h 注释
+int gSaveOverride = -1;
+bool gForceLoad = false;
+
 enum
 {
     ROMTransfer_ReceiveData = 0,
@@ -410,8 +414,13 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
 
     if (!ValidateROM(cartromsize, header))
     {
-        Log(LogLevel::Error, "NDSCart: ROM header verification failed\n");
-        return nullptr;
+        if (!gForceLoad)
+        {
+            Log(LogLevel::Error, "NDSCart: ROM header verification failed\n");
+            return nullptr;
+        }
+        // 【DualPane】用户显式开了「强制载入」：头部越界也放过去，后面跑不起来算他的
+        Log(LogLevel::Warn, "NDSCart: ROM header verification failed, forced load\n");
     }
 
     bool dsi = header.IsDSi();
@@ -445,6 +454,14 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
 
     if (romparams.ROMSize != romlen)
         Log(LogLevel::Warn, "!! bad ROM size %d (expected %d) rounded to %d\n", romlen, romparams.ROMSize, cartromsize);
+
+    // 【DualPane】用户在「ROM 体检」里手动指定的存档类型优先于兼容表
+    if (gSaveOverride >= 0)
+    {
+        if (romparams.SaveMemType != (u32)gSaveOverride)
+            Log(LogLevel::Info, "NDSCart: save type overridden %d -> %d\n", romparams.SaveMemType, gSaveOverride);
+        romparams.SaveMemType = (u32)gSaveOverride;
+    }
 
     // generate a ROM ID
     // note: most games don't check the actual value
