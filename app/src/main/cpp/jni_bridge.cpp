@@ -54,6 +54,10 @@ static std::unique_ptr<melonDS::NDS> gNds;
 static std::string gSaveDir;
 static std::string gLastError;
 static u32 gFrame = 0;
+// 【0.1.151】ARM9 PC 轨迹统计（每帧对比，用来区分「真卡死」和「JIT 下 PC 读数不刷新」）
+static std::atomic<u32> gPc9Changes{0};
+static std::atomic<u32> gPc9Min{0xFFFFFFFFu};
+static std::atomic<u32> gPc9Max{0};
 
 namespace {
 /// 冻结值回写（0.1.115）：定义在文件后部的内存扫描器小节里，这里先声明。
@@ -498,7 +502,7 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
         // 【0.1.149】再加三项：安全区处理结果（0~4）、入口处的 ROM 原始指令、ARM9 BIOS 来源。
         // 黑屏时这三项能直接分出「安全区被补丁改过」「入口代码是别的架构」「缺真 BIOS」。
         {
-            char b[400];
+            char b[512];
             const auto* cart = gNds->GetNDSCart();
             const auto& hdr = cart->GetHeader();
             const u8* rom = cart->GetROM();
@@ -510,15 +514,33 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
                 w0 = *(const u32*)&rom[entryOff];
                 w1 = *(const u32*)&rom[entryOff + 4];
             }
+            u32 w2 = 0, w3 = 0;
+            if (entryOff + 16 <= len) {
+                w2 = *(const u32*)&rom[entryOff + 8];
+                w3 = *(const u32*)&rom[entryOff + 12];
+            }
+            // 【0.1.151】ARM7 入口处的指令：黑屏时 ARM7 停在入口+4，需要看它第二条是不是 SWI/等待
+            u32 a7w0 = 0, a7w1 = 0;
+            if (hdr.ARM7ROMOffset + 8 <= len) {
+                a7w0 = *(const u32*)&rom[hdr.ARM7ROMOffset];
+                a7w1 = *(const u32*)&rom[hdr.ARM7ROMOffset + 4];
+            }
+            // 【0.1.151】二进制越界判定：改版/汉化工具常把头部尺寸字段改坏，
+            // ARM9ROMOffset+ARM9Size 超过文件长度时，拷进 RAM 的后半段是垃圾 → 一执行就飞。
+            const bool oob = (unsigned long long)hdr.ARM9ROMOffset + hdr.ARM9Size
+                             > (unsigned long long)len;
             std::snprintf(b, sizeof(b),
                           "rom-info GameCode=%08X 头声明=%uMB 实际=%uMB ARM9=0x%08X@0x%08X "
-                          "ARM7=0x%08X@0x%08X 存档=%uB 安全区=%d 入口字=%08X,%08X BIOS=%s",
+                          "ARM7=0x%08X@0x%08X 存档=%uB 安全区=%d 入口字=%08X,%08X BIOS=%s "
+                          "ARM9尺寸=%u ARM7尺寸=%u 越界=%d 入口4字=%08X,%08X ARM7入口=%08X,%08X",
                           (unsigned)cart->ID(), (unsigned)(hdr.ROMSize >> 20),
                           (unsigned)(len >> 20), (unsigned)hdr.ARM9EntryAddress,
                           (unsigned)hdr.ARM9ROMOffset, (unsigned)hdr.ARM7EntryAddress,
                           (unsigned)hdr.ARM7ROMOffset, (unsigned)gNds->GetNDSSaveLength(),
                           melonDS::NDSCart::gSecureAreaState, (unsigned)w0, (unsigned)w1,
-                          gNds->IsLoadedARM9BIOSKnownNative() ? "真" : "FreeBIOS");
+                          gNds->IsLoadedARM9BIOSKnownNative() ? "真" : "FreeBIOS",
+                          (unsigned)hdr.ARM9Size, (unsigned)hdr.ARM7Size, oob ? 1 : 0,
+                          (unsigned)w2, (unsigned)w3, (unsigned)a7w0, (unsigned)a7w1);
             nstage(b);
         }
 
@@ -535,6 +557,9 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
 #endif
 
         gFrame = 0;
+        gPc9Changes.store(0);
+        gPc9Min.store(0xFFFFFFFFu);
+        gPc9Max.store(0);
         return true;
     }
     catch (const std::bad_alloc&)
@@ -727,17 +752,20 @@ static void ndsCpuProbe(const jint* top, u32 frame)
         for (int i = 0; i < 256 * 192; i += 61)
             if ((top[i] & 0x00FFFFFF) != 0) lit++;
     }
-    char b[320];
+    char b[420];
     std::snprintf(b, sizeof(b),
                   "cpu-probe 帧=%u 上屏亮点=%d/806 ARM9 pc=0x%08X cpsr=0x%08X halt=%u "
-                  "字=%08X,%08X,%08X ARM7 pc=0x%08X halt=%u 存档len=%u",
+                  "字=%08X,%08X,%08X ARM7 pc=0x%08X halt=%u 存档len=%u "
+                  "PC动=%u 范围=0x%08X~0x%08X",
                   (unsigned)frame, lit, (unsigned)gNds->ARM9.R[15],
                   (unsigned)gNds->ARM9.CPSR, (unsigned)gNds->ARM9.Halted,
                   (unsigned)gNds->ARM9Read32(gNds->ARM9.R[15]),
                   (unsigned)gNds->ARM9Read32(gNds->ARM9.R[15] + 4),
                   (unsigned)gNds->ARM9Read32(gNds->ARM9.R[15] + 8),
                   (unsigned)gNds->ARM7.R[15], (unsigned)gNds->ARM7.Halted,
-                  (unsigned)gNds->GetNDSSaveLength());
+                  (unsigned)gNds->GetNDSSaveLength(),
+                  (unsigned)gPc9Changes.load(), (unsigned)gPc9Min.load(),
+                  (unsigned)gPc9Max.load());
     nstage(b);
     nextAt = (nextAt < 4000) ? nextAt * 2 : 0xFFFFFFFFu;
 }
@@ -765,6 +793,21 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
                               : 1;
     for (int i = 0; i < turbo; ++i) {
         gNds->RunFrame();
+        // 【0.1.151】ARM9 PC 变化计数：JIT 下 R[15] 只在块入口刷新，单点采样可能
+        // 长期停在同一个块首（看起来像死机其实在跑）。这里每帧对比一次，
+        // 累计「PC 变过多少次」——为 0 才是真卡死，几十万就是画面层的锅。
+        {
+            const u32 pc = (u32)gNds->ARM9.R[15];
+            static u32 lastPc = 0;
+            if (pc != lastPc) {
+                lastPc = pc;
+                gPc9Changes.fetch_add(1, std::memory_order_relaxed);
+            }
+            static u32 minPc = 0xFFFFFFFFu, maxPc = 0;
+            if (pc < minPc) minPc = pc;
+            if (pc > maxPc) maxPc = pc;
+            gPc9Min.store(minPc); gPc9Max.store(maxPc);
+        }
         // 冻结值每帧回写一次：turbo 时中间帧也会把 HP 之类的派生值改回去，
         // 只压最后一帧的话游戏逻辑自己读到的是被改回来的值。
         ApplyFrozen();
