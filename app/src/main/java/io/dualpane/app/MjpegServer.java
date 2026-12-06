@@ -88,6 +88,32 @@ public final class MjpegServer {
     private final Map<String, byte[]> latestBySid = new ConcurrentHashMap<>();
     private final AtomicLong frameIndex = new AtomicLong();
     private final AtomicInteger clients = new AtomicInteger();
+
+    /**
+     * 0.1.144+lib26：推流连接登记表。
+     *
+     * 之前 {@link #clients} 只增不减，崩溃包里能看到「客户端=79」——不是真有 79 块屏，
+     * 而是页面关掉/车机断网后，只要画面是静止的，服务端永远不去写，也就永远发现不了
+     * 对端没了，线程和计数一起泄漏。这里给每条连接留个句柄，由 conn-reaper 定期探测。
+     */
+    private static final class Conn {
+        final Socket socket;
+        final InputStream in;
+        /** 大于 0 = 正卡在 write/flush 里（毫秒时间戳），写完清 0 */
+        volatile long writingSince;
+
+        Conn(Socket s, InputStream i) {
+            socket = s;
+            in = i;
+        }
+    }
+
+    private final java.util.Set<Conn> conns =
+            java.util.Collections.newSetFromMap(new ConcurrentHashMap<Conn, Boolean>());
+    /** 同时在线推流上限：超了直接 503，别让反复重连把计数堆成两位数 */
+    private static final int MAX_STREAM_CLIENTS = 6;
+    /** 一次 write+flush 卡超过这么久 = 对端已经死了（半开连接），关掉它 */
+    private static final long STUCK_WRITE_MS = 8000;
     private final AtomicLong lastTouchAt = new AtomicLong(0);
     private volatile float lastTouchX = -1f;
     private volatile float lastTouchY = -1f;
@@ -232,6 +258,10 @@ public final class MjpegServer {
         Thread watchdog = new Thread(this::watchdog, "emu-watchdog");
         watchdog.setDaemon(true);
         watchdog.start();
+        // 0.1.144+lib26：死连接回收（客户端计数只增不减的老毛病）
+        Thread reaper = new Thread(this::reapConns, "conn-reaper");
+        reaper.setDaemon(true);
+        reaper.start();
     }
 
     private volatile long lastTickAt = SystemClock.elapsedRealtime();
@@ -661,7 +691,7 @@ public final class MjpegServer {
             } else if (path.startsWith("/stream")) {
                 // 连流时顺手带上副屏的像素宽高（/stream?sid=..&w=..&h=..），出第一帧就是对的分辨率
                 noteViewport(path);
-                streamMjpeg(out, resolveSid(path));
+                streamMjpeg(socket, out, in, resolveSid(path));
             } else if (path.startsWith("/api/time")) {
                 // 0.1.138：给副屏做时钟对齐（延迟标尺/音画同步都靠它）
                 respond(out, "text/plain; charset=utf-8",
@@ -777,11 +807,71 @@ public final class MjpegServer {
         }
     }
 
-    private void streamMjpeg(OutputStream out, String sid) throws Exception {
+    /**
+     * 0.1.144+lib26：回收死连接。
+     *
+     * 三条规则，任一命中就关 socket（关掉之后正在阻塞的 write 会抛异常，
+     * 走到 finally 把计数减回去）：
+     *  1) 卡在 write/flush 超过 8 秒 —— 半开连接，对端已经不收数据了；
+     *  2) 读探测拿到 -1 —— 浏览器正常关闭页面；
+     *  3) 读探测抛 IOException —— 连接被重置/断网。
+     * 静止画面时服务端不写，只能靠 2/3 这条读探测发现对端没了。
+     */
+    private void reapConns() {
+        while (running) {
+            try {
+                Thread.sleep(1500);
+            } catch (InterruptedException e) {
+                return;
+            }
+            long now = SystemClock.elapsedRealtime();
+            for (Conn c : conns) {
+                long w = c.writingSince;
+                if (w > 0 && now - w > STUCK_WRITE_MS) {
+                    closeQuietly(c.socket, "写阻塞超时");
+                    continue;
+                }
+                try {
+                    // 1ms 只是为了让探测本身不占线程；有数据/断开都会立刻返回
+                    c.socket.setSoTimeout(1);
+                    if (c.in.read() < 0) {
+                        closeQuietly(c.socket, "对端已关闭");
+                    }
+                } catch (java.net.SocketTimeoutException alive) {
+                    // 没数据也没断，正常
+                } catch (IOException dead) {
+                    closeQuietly(c.socket, "读异常");
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private void closeQuietly(Socket s, String why) {
+        try {
+            if (s != null) s.close();
+        } catch (IOException ignored) {
+        }
+        try {
+            BootTrace.stage(DualPaneApp.context(), "conn: 回收（" + why + "）剩余=" + clients.get());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void streamMjpeg(Socket socket, OutputStream out, InputStream in, String sid)
+            throws Exception {
+        if (clients.get() >= MAX_STREAM_CLIENTS) {
+            out.write(("HTTP/1.1 503 Service Unavailable\r\n"
+                    + "Content-Length: 21\r\nConnection: close\r\n\r\nstream clients too many").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return;
+        }
         out.write(("HTTP/1.1 200 OK\r\n"
                 + "Content-Type: multipart/x-mixed-replace; boundary=dpframe\r\n"
                 + "Cache-Control: no-cache, no-store\r\n"
                 + "Connection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        Conn conn = new Conn(socket, in);
+        conns.add(conn);
         clients.incrementAndGet();
         try {
             byte[] last = null;
@@ -792,13 +882,19 @@ public final class MjpegServer {
                     continue;
                 }
                 last = frame;
-                out.write(("--dpframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                        + frame.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-                out.write(frame);
-                out.write("\r\n".getBytes(StandardCharsets.UTF_8));
-                out.flush();
+                conn.writingSince = SystemClock.elapsedRealtime();
+                try {
+                    out.write(("--dpframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                            + frame.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                    out.write(frame);
+                    out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                } finally {
+                    conn.writingSince = 0;
+                }
             }
         } finally {
+            conns.remove(conn);
             clients.decrementAndGet();
         }
     }

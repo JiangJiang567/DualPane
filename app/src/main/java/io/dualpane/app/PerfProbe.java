@@ -144,6 +144,19 @@ final class PerfProbe {
                              fps10 / 10.0, snapCoreP50Us / 1000.0, snapCopyP50Us / 1000.0);
     }
 
+    /**
+     * 0.1.144+lib26：画质守卫用的两个读数（先 refreshSnapshot() 再取）。
+     * 直接用快照值，不额外排序；调用频率 1 秒一次，开销可以忽略。
+     */
+    static long coreP50Us() {
+        return snapCoreP50Us;
+    }
+
+    /** fps × 10（整数，省得浮点跨线程看到撕裂值），0 = 还没样本 */
+    static long fps10() {
+        return snapFps10;
+    }
+
     private static long p50(int ch) {
         final int n = fill[ch];
         if (n == 0) return 0;

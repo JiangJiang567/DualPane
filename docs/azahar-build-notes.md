@@ -2256,3 +2256,24 @@ llvm-strip.exe --strip-unneeded src/dualpane_agent/libdualpane3ds.so -o src/dual
   旧代码在其后调 `g_sink->Clear()` 是对已析构对象加锁 + 清 vector。
 
 重链：`ninja dualpane3ds -j3`（6 个对象，23s）→ strip 36,152,616 字节 → `app/src/main/jniLibs/arm64-v8a/`。
+
+## 0.1.144+lib26：内部分辨率支持热切换
+
+真机现场：3DS 投影到车机 + 后台连拍照片后热降频，内核单帧 26ms → 160ms，内部分辨率还停在 x3，
+掉到 6~10fps 且不会自愈。为了做「掉帧自动降档」，倍率必须能运行中改。
+
+改动只有一处（`src/dualpane_agent/jni_3ds.cpp`）：
+
+```cpp
+JNIEXPORT void JNICALL Java_io_dualpane_app_Emulator3DS_nativeSetQuality(JNIEnv*, jclass, jint scale) {
+    g_quality = std::max(1, std::min(4, static_cast<int>(scale)));
+    Settings::values.resolution_factor = static_cast<u32>(g_quality);   // 新增：立即生效
+}
+```
+
+为什么运行中改是安全的：`video_core/rasterizer_cache/rasterizer_cache.h` 的 `TickFrame()` 每帧比
+`renderer.GetResolutionScaleFactor()` 与缓存里的值，一旦不等就 `UnregisterAll()` 重建纹理；
+`RendererBase::GetResolutionScaleFactor()` 每次都现读 `Settings::values.resolution_factor`。
+
+重链：`ninja dualpane3ds -j3`（本次 5 步，约 1 分钟）→ `llvm-strip --strip-unneeded` →
+36,200,560 字节 → `app/src/main/jniLibs/arm64-v8a/libdualpane3ds.so`。

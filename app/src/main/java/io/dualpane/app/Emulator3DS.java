@@ -78,11 +78,18 @@ public final class Emulator3DS implements CoreSource {
         return aa;
     }
 
-    /** 内部渲染倍率（1~4）：载入前设，生效需要重载 ROM。 */
+    /** 内部渲染倍率（1~4）。0.1.144+lib26 起支持运行中改（内核会自己重建纹理缓存）。 */
     private static int quality = 2;
 
     public static void setQuality(int q) {
         quality = Math.max(1, Math.min(4, q));
+        // 载入前只是记着；跑起来之后再调要当场下发，否则自动降档要等重载 ROM 才生效
+        if (libReady) {
+            try {
+                nativeSetQuality(quality);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public static int quality() {

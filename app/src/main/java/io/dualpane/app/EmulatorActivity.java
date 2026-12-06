@@ -18,6 +18,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -175,6 +176,15 @@ public class EmulatorActivity extends Activity {
     /** 0.1.114：加速倍率（1/2/3），按内核各存一份偏好 */
     private int turboSpeed = 1;
     private TextView turboBtn;
+    /** 0.1.144+lib26：3DS 画质按钮（自动降档时要改按钮文字） */
+    private TextView qualityBtn;
+    /** 0.1.144+lib26：画质守卫状态（连续超标次数 / 上次检查时间 / 是否已经提示过最低档） */
+    private long autoQCheckAt;
+    private int autoQHits;
+    private boolean autoQFloorNoted;
+    /** 顶部提示条的临时文案（自动降档等），到点自动回到常规「帧 N」 */
+    private String notice;
+    private long noticeUntil;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -208,11 +218,18 @@ public class EmulatorActivity extends Activity {
                         // 0.1.98：探针报告带上当前档位，方便 adb 抓日志时知道是哪一档的数据
                         PerfProbe.setTag(perfTag());
                     }
-                    hint.setText(hintBase + (geomText.isEmpty() ? "" : " · " + geomText)
-                            + " · 帧 " + f);
+                    // 0.1.144+lib26：临时提示（自动降档等）优先，过点再回到常规「帧 N」
+                    if (notice != null && SystemClock.uptimeMillis() < noticeUntil) {
+                        hint.setText(notice);
+                    } else {
+                        hint.setText(hintBase + (geomText.isEmpty() ? "" : " · " + geomText)
+                                + " · 帧 " + f);
+                    }
                     // 0.1.113：角标每 15 帧（约 0.25s）探一次，内部还有 0.5s 节流，
                     // 文字只在数值真的变了才 setText，避免 60fps 下白刷 UI。
                     if (f % 15 == 0) updateFpsOverlay();
+                    // 0.1.144+lib26：掉帧守卫（内部 1 秒一次，几乎不占时间）
+                    autoQualityGuard();
                 }
             } else if (c instanceof Emulator3DS && !fatalShown) {
                 // 0.1.96：内核异常后已停帧，给个明确提示，别让用户以为画面只是卡了。
@@ -812,6 +829,60 @@ public class EmulatorActivity extends Activity {
             positionFpsOverlay();
         }
         if (fpsOverlay.getVisibility() != View.VISIBLE) fpsOverlay.setVisibility(View.VISIBLE);
+    }
+
+    /**
+     * 0.1.144+lib26：掉帧自动降内部分辨率（只对 3DS 生效）。
+     *
+     * 起因是一份真机崩溃包：画面投到车机 + 后台连拍照片后，手机进热降频，
+     * 内核单帧从 26ms 涨到 160ms，而内部分辨率还停在 x3，越卡越救不回来。
+     *
+     * 规则：连续 3 次采样（约 3 秒）都「内核 &gt; 32ms 且不到 45fps」就降一档，
+     * 降完清空样本重新测；降到 1x 就收手，只提示一次「再慢就是降频，歇会儿」。
+     * 用户自己点「画质」按钮会重置技术指标，不会跟手动选择打架。
+     */
+    private void autoQualityGuard() {
+        if (!(core instanceof Emulator3DS)) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - autoQCheckAt < 1000) return;
+        autoQCheckAt = now;
+        PerfProbe.refreshSnapshot();
+        long coreUs = PerfProbe.coreP50Us();
+        long fps10 = PerfProbe.fps10();
+        if (coreUs <= 0 || fps10 <= 0) return;
+        boolean slow = coreUs > 32_000L && fps10 < 450;
+        if (!slow) {
+            autoQHits = 0;
+            return;
+        }
+        if (++autoQHits < 3) return;
+        autoQHits = 0;
+        int q = Emulator3DS.quality();
+        if (q <= 1) {
+            if (!autoQFloorNoted) {
+                autoQFloorNoted = true;
+                showNotice("已是最低画质 1x，仍然慢就是手机在降频（发热/省电），凉一会儿再玩");
+            }
+            return;
+        }
+        int nq = q - 1;
+        Emulator3DS.setQuality(nq);   // 内部会立刻下发内核，纹理缓存自己重建
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("q3ds", nq).apply();
+        PerfProbe.reset();
+        if (qualityBtn != null) setQuickText(qualityBtn, "▣", "画质", nq + "x");
+        showNotice("持续掉帧（内核 " + (coreUs / 1000) + "ms · " + (fps10 / 10.0)
+                + "fps），内部分辨率已自动降到 " + nq + "x");
+        try {
+            CrashLog.note("auto-quality", new RuntimeException("画质 " + q + "x → " + nq
+                    + "x（内核 " + (coreUs / 1000) + "ms, fps " + (fps10 / 10.0) + "）"));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 顶部临时提示，8 秒后自动回到常规「帧 N」 */
+    private void showNotice(String text) {
+        notice = text;
+        noticeUntil = SystemClock.uptimeMillis() + 8000;
     }
 
     private static float aspectValue(int a) {
@@ -1981,16 +2052,19 @@ public class EmulatorActivity extends Activity {
 
         // 0.1.134：3DS 内部渲染倍率也放进游戏内面板（主页「视频」分组里那个藏得太深）
         if (core instanceof Emulator3DS) {
-            TextView qBtn = quickItem("▣", "画质", Emulator3DS.quality() + "x");
-            qBtn.setOnClickListener(v -> {
+            qualityBtn = quickItem("▣", "画质", Emulator3DS.quality() + "x");
+            qualityBtn.setOnClickListener(v -> {
                 int q = Emulator3DS.quality();
                 q = q >= 3 ? 1 : q + 1;
                 Emulator3DS.setQuality(q);
                 getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("q3ds", q).apply();
-                setQuickText(qBtn, "▣", "画质", q + "x");
-                toast("画质 " + q + "x：点「重启游戏」后生效");
+                setQuickText(qualityBtn, "▣", "画质", q + "x");
+                // 0.1.144+lib26：倍率已支持热切换，不用再重启游戏
+                toast("画质 " + q + "x（立即生效）");
+                autoQHits = 0;
+                autoQFloorNoted = false;
             });
-            addQuickRow(qBtn);
+            addQuickRow(qualityBtn);
         }
 
         // 0.1.113：实时帧率角标开关
