@@ -104,9 +104,19 @@ static void nstage(const char* msg)
 {
     int fd = ::open(diagPath("native-stage.txt").c_str(), O_CREAT | O_WRONLY | O_APPEND, 0644);
     if (fd < 0) return;
-    char line[256];
+    char line[512];
     int n = snprintf(line, sizeof(line), "%s\n", msg);
-    if (n > 0) ::write(fd, line, (size_t)n);
+    // 【0.1.152 真机 SIGABRT 根因】以前这里直接 ::write(fd, line, n)。
+    // snprintf 的返回值是「本该写入的长度」，行被截断时 n > sizeof(line)；
+    // bionic 把 write 换成了 __write_chk(fd, buf, n, bos)，count > bos 直接 abort。
+    // 0.1.151 我把 rom-info 加了四个字段，行一下超过 256 字节 → 每次载入 NDS 都在这里
+    // abort，表现就是「NDS 全部闪退、连 rom-info 都打不出来」。必须按实际长度截断。
+    if (n > 0) {
+        size_t len = static_cast<size_t>(n);
+        if (len > sizeof(line) - 1) len = sizeof(line) - 1;
+        ssize_t w = ::write(fd, line, len);
+        (void)w;
+    }
     ::fsync(fd);
     ::close(fd);
     __android_log_print(ANDROID_LOG_INFO, DP_TAG, "%s", msg);
