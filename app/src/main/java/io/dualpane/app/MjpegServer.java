@@ -1206,29 +1206,104 @@ public final class MjpegServer {
             notFound(out, "need sys and id");
             return;
         }
+        boolean post = requestLine.startsWith("POST") || requestLine.startsWith("PUT");
+
+        // T4-3 会话锁：同一 romId 同时只让一台设备写
+        if (path.startsWith("/api/session")) {
+            String dev = queryParam(path, "dev");
+            String op = queryParam(path, "op");
+            if ("close".equals(op)) {
+                store.release(sys, id, dev);
+                respond(out, "application/json; charset=utf-8",
+                        "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+            } else if ("touch".equals(op)) {
+                store.touch(sys, id, dev);
+                respond(out, "application/json; charset=utf-8",
+                        "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+            } else {
+                respond(out, "application/json; charset=utf-8",
+                        store.acquire(sys, id, dev).getBytes(StandardCharsets.UTF_8));
+            }
+            return;
+        }
+
+        // T4-5 存档槽清单
+        if (path.startsWith("/api/save/slots")) {
+            respond(out, "application/json; charset=utf-8",
+                    store.slotsJson(sys, id).getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
+        // 单个存档槽：GET 读槽、POST 写槽 / use=1 用此槽覆盖当前档 / save=1 把当前档存进此槽
+        if (path.startsWith("/api/save/slot")) {
+            int n = (int) longParam(path, "slot");
+            if (n < 1 || n > SaveStore.MAX_SLOTS) {
+                notFound(out, "slot out of range (1.." + SaveStore.MAX_SLOTS + ")");
+                return;
+            }
+            if (!post) {
+                byte[] slotData = store.readSlot(sys, id, n);
+                if (slotData == null) {
+                    notFound(out, "empty slot");
+                    return;
+                }
+                out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream"
+                        + "\r\nContent-Length: " + slotData.length
+                        + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                out.write(slotData);
+                out.flush();
+                return;
+            }
+            boolean ok;
+            if ("1".equals(queryParam(path, "use"))) {
+                ok = store.useSlot(sys, id, n);
+            } else if ("1".equals(queryParam(path, "save"))) {
+                ok = store.saveCurrentToSlot(sys, id, n);
+            } else {
+                ok = body != null && body.length > 0 && store.writeSlot(sys, id, n, body);
+            }
+            respond(out, "application/json; charset=utf-8",
+                    ("{\"ok\":" + ok + "}").getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
         if (path.startsWith("/api/save/meta")) {
             respond(out, "application/json; charset=utf-8",
                     store.metaJson(sys, id).getBytes(StandardCharsets.UTF_8));
             return;
         }
-        if (requestLine.startsWith("POST") || requestLine.startsWith("PUT")) {
+        if (post) {
             if (body == null || body.length == 0) {
                 respond(out, "application/json; charset=utf-8",
                         "{\"ok\":false,\"err\":\"empty body\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            // 撞档：客户端拿着「打开时那份 ETag」回来，对不上说明这期间别人写过
+            String ifMatch = queryParam(path, "ifmatch");
+            String latest = store.etagOf(sys, id);
+            if (ifMatch != null && !ifMatch.isEmpty() && !ifMatch.equals(latest)) {
+                long latestSeq = store.seq(sys, id);
+                respond(out, "application/json; charset=utf-8",
+                        ("{\"ok\":false,\"err\":\"conflict\",\"latestEtag\":\"" + latest
+                                + "\",\"latestSeq\":" + latestSeq + "}")
+                                .getBytes(StandardCharsets.UTF_8));
                 return;
             }
             long seq = longParam(path, "seq");
             String src = queryParam(path, "src");
             long next = store.write(sys, id, body, seq, src);
             if (next <= 0) {
-                long latest = store.seq(sys, id);
+                long latestSeq = store.seq(sys, id);
                 respond(out, "application/json; charset=utf-8",
-                        ("{\"ok\":false,\"err\":\"stale seq\"," + "\"latestSeq\":" + latest + "}")
+                        ("{\"ok\":false,\"err\":\"stale seq\"," + "\"latestSeq\":" + latestSeq + "}")
                                 .getBytes(StandardCharsets.UTF_8));
                 return;
             }
+            store.touch(sys, id, src);
             respond(out, "application/json; charset=utf-8",
-                    ("{\"ok\":true,\"seq\":" + next + ",\"size\":" + body.length + "}")
+                    ("{\"ok\":true,\"seq\":" + next + ",\"size\":" + body.length
+                            + ",\"etag\":\"" + store.etagOf(sys, id) + "\"}")
                             .getBytes(StandardCharsets.UTF_8));
             return;
         }
