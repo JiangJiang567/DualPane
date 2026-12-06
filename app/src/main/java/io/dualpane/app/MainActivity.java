@@ -2287,6 +2287,8 @@ public class MainActivity extends Activity {
         bar.addView(button("换目录", v -> pickRomTree()));
         bar.addView(button("浏览器通道", v -> showEmuUrl()));
         bar.addView(button("← 返回", v -> showHome()));
+        // T6-2 归位：把散落的 ROM 收进 roms/<机种>/，只同卷移动、可撤销
+        bar.addView(button("归位", v -> showReorganizeDialog()));
         page.addView(bar);
 
         // T5-1：搜索框（跨机种，边打边筛）
@@ -2426,6 +2428,86 @@ public class MainActivity extends Activity {
             libSystem = null;
             rebuildLibraryView();
         }
+    }
+
+    /** T6-2 归位：先给计划（哪些能动、哪些跳过），用户点了才搬。 */
+    private void showReorganizeDialog() {
+        if (library == null) {
+            Toast.makeText(this, "游戏库还没就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final java.util.List<Library.MoveOp> plan = library.movePlan();
+        int movable = 0, skipped = 0;
+        StringBuilder sample = new StringBuilder();
+        for (Library.MoveOp op : plan) {
+            if (op.skip == null) {
+                movable++;
+                if (movable <= 6) {
+                    sample.append("· ").append(op.name).append(" → roms/")
+                            .append(op.system).append("/\n");
+                }
+            } else {
+                skipped++;
+            }
+        }
+        if (movable == 0) {
+            String msg = skipped == 0 ? "所有 ROM 都已经在 roms/<机种>/ 里了，不用归位。"
+                    : skipped + " 个文件没法动（跨卷/同名/不在受管根内），没有可归位的。";
+            new AlertDialog.Builder(this)
+                    .setTitle("归位")
+                    .setMessage(msg)
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        String msg = "可归位 " + movable + " 个文件（同卷 rename，O(1)，不复制不占额外空间）"
+                + (skipped > 0 ? "；跳过 " + skipped + " 个（跨卷/同名/不在受管根内）" : "")
+                + "\n\n" + sample + (movable > 6 ? "…\n" : "")
+                + "\n目标：" + library.rootPathText() + "/roms/<机种>/\n"
+                + "搬完会留一份日志，可用「撤销上次」完整还原。";
+        new AlertDialog.Builder(this)
+                .setTitle("归位散落的 ROM")
+                .setMessage(msg)
+                .setPositiveButton("开始归位", (d, w) -> runReorganize(plan))
+                .setNeutralButton("撤销上次", (d, w) -> runUndoReorganize())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void runReorganize(java.util.List<Library.MoveOp> plan) {
+        Toast.makeText(this, "正在归位…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            int[] r;
+            try {
+                r = library.applyMoves(plan);
+            } catch (Throwable t) {
+                r = new int[]{0, 1, 0};
+            }
+            final int[] res = r;
+            runOnUiThread(() -> {
+                Toast.makeText(this, "归位完成：搬了 " + res[0] + " 个，失败 " + res[1]
+                        + "，跳过 " + res[2], Toast.LENGTH_LONG).show();
+                refreshLibrary(true);
+            });
+        }, "lib-reorganize").start();
+    }
+
+    private void runUndoReorganize() {
+        new Thread(() -> {
+            int[] r;
+            try {
+                r = library.undoLastMove();
+            } catch (Throwable t) {
+                r = new int[]{0, 1};
+            }
+            final int[] res = r;
+            runOnUiThread(() -> {
+                Toast.makeText(this, (res[0] == 0 && res[1] == 0)
+                        ? "没有可撤销的归位记录"
+                        : "撤销完成：还原 " + res[0] + " 个，失败 " + res[1], Toast.LENGTH_LONG).show();
+                refreshLibrary(true);
+            });
+        }, "lib-undo-move").start();
     }
 
     /** T5-1：搜索结果的平铺列表（跨机种）。 */

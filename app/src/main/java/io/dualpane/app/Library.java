@@ -387,6 +387,209 @@ final class Library {
         }
     }
 
+    // ---------------- T6-2 归位（移动） ----------------
+
+    /** 一条归位动作：把 from 搬到 roms/<system>/ 下的 to；skip 非空表示不搬（带原因）。 */
+    static final class MoveOp {
+        RomEntry entry;
+        String from;
+        String to;
+        String name;
+        String system;
+        String skip;
+    }
+
+    /**
+     * 生成归位计划（纯只读，不动物件）。
+     * 边界：只动受管根内的文件、只同卷（SD 卡/别处一律拒绝）、目标同名冲突不覆盖。
+     */
+    List<MoveOp> movePlan() {
+        List<MoveOp> ops = new ArrayList<>();
+        File romsRoot = new File(root(), "roms");
+        String rootPath = root().getAbsolutePath();
+        for (RomEntry e : map.values()) {
+            if (e.path == null || e.missing) continue;
+            SystemDef d = e.def();
+            if (d == null) continue;
+            File src = new File(e.path);
+            if (!src.isFile() || src.length() <= 0) continue;
+            File wantDir = new File(romsRoot, d.id);
+            File parent = src.getParentFile();
+            if (parent != null && parent.getAbsolutePath().equals(wantDir.getAbsolutePath())) continue;
+
+            MoveOp op = new MoveOp();
+            op.entry = e;
+            op.from = src.getAbsolutePath();
+            op.to = new File(wantDir, src.getName()).getAbsolutePath();
+            op.name = src.getName();
+            op.system = d.id;
+            // 受管根以内，或历史的「应用专属 files/roms」都算自家地盘
+            File legacy = app.getExternalFilesDir("roms");
+            boolean underLegacy = legacy != null
+                    && op.from.startsWith(legacy.getAbsolutePath() + File.separator);
+            if (!op.from.startsWith(rootPath + File.separator) && !underLegacy) {
+                op.skip = "不在受管根内";
+            } else if (new File(op.to).exists()) {
+                op.skip = "目标已有同名文件";
+            } else if (!sameVolume(src, wantDir)) {
+                op.skip = "跨卷（SD 卡/别的存储）";
+            }
+            ops.add(op);
+        }
+        return ops;
+    }
+
+    private static String volumeOf(File f) {
+        try {
+            String p = f.getCanonicalPath();
+            String[] parts = p.split("/");
+            if (parts.length >= 3 && "storage".equals(parts[1])) return parts[2];
+            if (p.startsWith("/sdcard")) return "emulated";
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static boolean sameVolume(File a, File b) {
+        File dir = b;
+        while (dir != null && !dir.exists()) dir = dir.getParentFile();
+        if (dir == null) return false;
+        String va = volumeOf(a);
+        String vb = volumeOf(dir);
+        return !va.isEmpty() && va.equals(vb);
+    }
+
+    /** 执行归位：返回 {moved, failed, skipped}，并写一份 move 日志（可撤销）。 */
+    int[] applyMoves(List<MoveOp> ops) {
+        int moved = 0, failed = 0, skipped = 0;
+        File logDir = new File(app.getFilesDir(), "moves");
+        //noinspection ResultOfMethodCallIgnored
+        logDir.mkdirs();
+        File log = new File(logDir, "move-" + System.currentTimeMillis() + ".jsonl");
+        StringBuilder sb = new StringBuilder();
+        for (MoveOp op : ops) {
+            if (op.skip != null) {
+                skipped++;
+                sb.append("{\"skip\":\"").append(esc(op.skip)).append("\",\"from\":\"")
+                        .append(esc(op.from)).append("\"}\n");
+                continue;
+            }
+            File src = new File(op.from);
+            File dst = new File(op.to);
+            File dir = dst.getParentFile();
+            boolean ok = src.isFile() && dir != null
+                    && (dir.isDirectory() || dir.mkdirs()) && src.renameTo(dst);
+            if (ok) {
+                moved++;
+                if (op.entry != null) {
+                    op.entry.path = op.to;
+                    op.entry.name = dst.getName();
+                    op.entry.mtime = dst.lastModified();
+                }
+            } else {
+                failed++;
+            }
+            sb.append("{\"from\":\"").append(esc(op.from)).append("\",\"to\":\"")
+                    .append(esc(op.to)).append("\",\"ok\":").append(ok).append("}\n");
+        }
+        try (FileOutputStream out = new FileOutputStream(log)) {
+            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+        }
+        if (moved > 0) save();
+        return new int[]{moved, failed, skipped};
+    }
+
+    /** 最近一份归位日志（没有则 null）。 */
+    File lastMoveLog() {
+        File dir = new File(app.getFilesDir(), "moves");
+        File[] kids = dir.listFiles();
+        if (kids == null) return null;
+        File best = null;
+        for (File f : kids) {
+            if (f == null || !f.isFile() || !f.getName().startsWith("move-")) continue;
+            if (best == null || f.getName().compareTo(best.getName()) > 0) best = f;
+        }
+        return best;
+    }
+
+    /** 撤销最近一次归位：按日志倒序把文件搬回去。返回 {restored, failed}。 */
+    int[] undoLastMove() {
+        File log = lastMoveLog();
+        if (log == null) return new int[]{0, 0};
+        int restored = 0, failed = 0;
+        try {
+            String text = new String(readAll(log), StandardCharsets.UTF_8);
+            String[] lines = text.split("\n");
+            for (int i = lines.length - 1; i >= 0; i--) {
+                String line = lines[i].trim();
+                if (line.isEmpty() || line.contains("\"skip\"")) continue;
+                String from = field(line, "from");
+                String to = field(line, "to");
+                if (from == null || to == null) continue;
+                File dst = new File(from);
+                File src = new File(to);
+                if (!src.isFile()) continue;
+                File dir = dst.getParentFile();
+                if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) {
+                    failed++;
+                    continue;
+                }
+                if (src.renameTo(dst)) {
+                    restored++;
+                    RomEntry e = byPath(to);
+                    if (e != null) e.path = from;
+                } else {
+                    failed++;
+                }
+            }
+        } catch (Throwable t) {
+            failed++;
+        }
+        if (restored > 0) save();
+        // 日志改名，避免重复撤销
+        //noinspection ResultOfMethodCallIgnored
+        log.renameTo(new File(log.getParentFile(), log.getName() + ".undone"));
+        return new int[]{restored, failed};
+    }
+
+    private RomEntry byPath(String path) {
+        if (path == null) return null;
+        for (RomEntry e : map.values()) {
+            if (path.equals(e.path)) return e;
+        }
+        return null;
+    }
+
+    private static byte[] readAll(File f) {
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[(int) Math.min(f.length(), 8L * 1024 * 1024)];
+            int n = 0, r;
+            while (n < buf.length && (r = in.read(buf, n, buf.length - n)) > 0) n += r;
+            byte[] out = new byte[n];
+            System.arraycopy(buf, 0, out, 0, n);
+            return out;
+        } catch (Throwable t) {
+            return new byte[0];
+        }
+    }
+
+    /** 从一行简单 JSON 里取字符串字段（只用于自己写的 move 日志）。 */
+    private static String field(String line, String key) {
+        String tag = "\"" + key + "\":\"";
+        int at = line.indexOf(tag);
+        if (at < 0) return null;
+        int from = at + tag.length();
+        int to = line.indexOf('"', from);
+        if (to < 0) return null;
+        return line.substring(from, to);
+    }
+
+    private static String esc(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
     void save() {
         try {
             JSONObject root = new JSONObject();
