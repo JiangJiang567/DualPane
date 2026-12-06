@@ -17448,20 +17448,40 @@ var DPPose=(()=>{var j=Object.defineProperty,Ce=Object.defineProperties,Te=Objec
     };
   }
   // 追加自己的入口按钮到主按钮区
+  // 0.1.139：四个入口全部挂在上屏开始界面（排行/说明/键位），下屏 App 菜单不再放小游戏菜单。
+  // 原生侧有 DPBridge 就交给原生弹窗（文案与排行数据都不复制一份），否则退回网页自己的面板。
   var startMain = document.getElementById('start-main');
   if (startMain) {
     var bar = document.createElement('div');
-    bar.style.cssText = 'display:flex;gap:14px;justify-content:center;margin-top:10px;';
-    [['开始游戏', null], ['成绩排行', scorePanel], ['玩法说明', helpPanel]].forEach(function (pair) {
+    bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;justify-content:center;'
+      + 'max-width:330px;margin:10px auto 0;';
+    function nativeOr(method, fallback) {
+      try {
+        if (window.DPBridge && typeof window.DPBridge[method] === 'function') {
+          window.DPBridge[method]();
+          return;
+        }
+      } catch (e) {}
+      fallback();
+    }
+    var entries = [
+      ['开始游戏', function () { diffPanel.classList.add('show'); }],
+      ['成绩排行', function () {
+        nativeOr('openScores', function () { renderScores(); scorePanel.classList.add('show'); });
+      }],
+      ['玩法说明', function () {
+        nativeOr('openHelp', function () { helpPanel.classList.add('show'); });
+      }],
+      ['键位', function () {
+        nativeOr('openKeyMap', function () { settingsPanel.open(); });
+      }]
+    ];
+    entries.forEach(function (pair) {
       var b = document.createElement('button');
       b.textContent = pair[0];
       b.className = 'dp-mini-btn';
-      b.style.cssText = 'font-size:15px;padding:9px 22px;background:#1f4e79;';
-      b.addEventListener('click', function () {
-        if (!pair[1]) { diffPanel.classList.add('show'); return; }
-        if (pair[1] === scorePanel) renderScores();
-        pair[1].classList.add('show');
-      });
+      b.style.cssText = 'font-size:13.5px;padding:8px 15px;margin:0;background:#1f4e79;';
+      b.addEventListener('click', pair[1]);
       bar.appendChild(b);
     });
     startMain.appendChild(bar);

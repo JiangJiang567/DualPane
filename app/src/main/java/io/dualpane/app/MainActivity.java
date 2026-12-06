@@ -96,6 +96,12 @@ public class MainActivity extends Activity {
     private String curRomName = "";
     private Button slotBtn;
     private TextView libraryDir;
+    /** 0.1.139 库页单行头：‹ 返回 / 层级·款数 / 排序 / ⌕ / ⋮ */
+    private TextView libBack;
+    private TextView libHeadTitle;
+    private TextView libSortBtn;
+    private LinearLayout libSearchRow;
+    private TextView libMoreAnchor;
     private LinearLayout libraryPageRoot;
     /** 游戏库索引（T0-1）：受管根 + 三路扫描 + library.json 持久化 */
     private Library library;
@@ -1820,6 +1826,21 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> showPadKeyMap());
         }
 
+        /**
+         * 上屏开始界面的「玩法说明」：文案只有 MG_HELP 一份，
+         * 下屏主页不再放这三个入口，统一从游戏里进。
+         */
+        @android.webkit.JavascriptInterface
+        public void openHelp() {
+            runOnUiThread(() -> showHelpDialog());
+        }
+
+        /** 上屏开始界面的「成绩排行」：数据仍是 dp_minigame 的 clears。 */
+        @android.webkit.JavascriptInterface
+        public void openScores() {
+            runOnUiThread(() -> showScoresDialog());
+        }
+
         @android.webkit.JavascriptInterface
         public void onClear(String json) {
             android.util.Log.i("DualPaneMini", "clear " + json);
@@ -2022,24 +2043,6 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "上屏已切到「气贯长蛇」小游戏", Toast.LENGTH_SHORT).show();
         }), eggLp);
         page.addView(rowB);
-
-        // 0.1.145：小游戏三件套（说明 / 排行 / 键位）也放主页，和游戏内 Start 菜单同源，
-        // 免得非得先开局、再按 Start 才能看到。
-        LinearLayout rowC = new LinearLayout(this);
-        rowC.setOrientation(LinearLayout.HORIZONTAL);
-        rowC.setPadding(0, dp(3), 0, 0);
-        rowC.addView(tileButton("?", "说明", v -> showHelpDialog()),
-                new LinearLayout.LayoutParams(0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        LinearLayout.LayoutParams rankLp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        rankLp.leftMargin = dp(6);
-        rowC.addView(tileButton("◎", "排行", v -> showScoresDialog()), rankLp);
-        LinearLayout.LayoutParams keyLp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        keyLp.leftMargin = dp(6);
-        rowC.addView(tileButton("⌨", "键位", v -> showPadKeyMap()), keyLp);
-        page.addView(rowC);
 
         status = new TextView(this);
         status.setTextColor(UI_MUTED);
@@ -2265,40 +2268,63 @@ public class MainActivity extends Activity {
         page.setBackgroundColor(Color.BLACK);
         page.setPadding(dp(20), dp(14), dp(20), dp(10));
 
-        TextView title = new TextView(this);
-        title.setText("游戏库");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(22f);
-        title.setGravity(Gravity.CENTER);
-        page.addView(title);
+        // 0.1.139 方案A：头部压成一行 —— 层级·款数 / 排序 / 搜索 / ⋮。
+        // 路径两行、扫描、换目录、浏览器通道、归位、回收站全收进 ⋮，把高度还给列表
+        // （原来五层头部 ≈190dp，4:3 下屏只剩 1 行半列表）。
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(0, dp(2), 0, dp(4));
 
+        libBack = miniText("‹", 22f, () -> {
+            if (libSystem != null) {
+                libSystem = null;
+                rebuildLibraryView();
+            } else {
+                showHome();
+            }
+        });
+        libBack.setVisibility(android.view.View.GONE);
+        head.addView(libBack);
+
+        libHeadTitle = new TextView(this);
+        libHeadTitle.setText("游戏库");
+        libHeadTitle.setTextColor(Color.WHITE);
+        libHeadTitle.setTextSize(14f);
+        libHeadTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        libHeadTitle.setSingleLine(true);
+        libHeadTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        libHeadTitle.setPadding(dp(4), 0, dp(6), 0);
+        head.addView(libHeadTitle, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        libSortBtn = miniText("排序·名称", 12f, () -> {
+            libSort = (libSort + 1) % 3;
+            rebuildLibraryView();
+        });
+        libSortBtn.setTextColor(Color.parseColor("#F0C060"));
+        libSortBtn.setVisibility(android.view.View.GONE);
+        head.addView(libSortBtn);
+
+        head.addView(miniText("⌕", 17f, () -> {
+            boolean show = libSearchRow.getVisibility() != android.view.View.VISIBLE;
+            libSearchRow.setVisibility(show ? android.view.View.VISIBLE : android.view.View.GONE);
+            if (show) libSearch.requestFocus();
+        }));
+        libMoreAnchor = miniText("⋮", 18f, () -> showLibraryMore());
+        head.addView(libMoreAnchor);
+        page.addView(head);
+
+        // 库信息只当数据用（⋮ →「库信息」弹窗读它），不再占列表上方两行
         libraryDir = new TextView(this);
-        libraryDir.setTextColor(Color.parseColor("#99FFFFFF"));
-        libraryDir.setTextSize(12f);
-        libraryDir.setGravity(Gravity.CENTER);
-        libraryDir.setPadding(0, dp(6), 0, 0);
-        page.addView(libraryDir);
+        libraryDir.setVisibility(android.view.View.GONE);
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER);
-        bar.setPadding(0, dp(4), 0, dp(6));
-        bar.addView(button("扫描", v -> refreshLibrary(true)));
-        bar.addView(button("换目录", v -> pickRomTree()));
-        bar.addView(button("浏览器通道", v -> showEmuUrl()));
-        bar.addView(button("← 返回", v -> showHome()));
-        page.addView(bar);
+        // T5-1：搜索框默认收起，点 ⌕ 才展开一行（跨机种，边打边筛）
+        libSearchRow = new LinearLayout(this);
+        libSearchRow.setOrientation(LinearLayout.HORIZONTAL);
+        libSearchRow.setPadding(0, 0, 0, dp(4));
+        libSearchRow.setVisibility(android.view.View.GONE);
 
-        // T6-2 / T6-3：整理类操作单独一行，别把主工具条挤爆
-        LinearLayout bar2 = new LinearLayout(this);
-        bar2.setOrientation(LinearLayout.HORIZONTAL);
-        bar2.setGravity(Gravity.CENTER);
-        bar2.setPadding(0, 0, 0, dp(4));
-        bar2.addView(button("归位", v -> showReorganizeDialog()));
-        bar2.addView(button("回收站", v -> showTrashDialog()));
-        page.addView(bar2);
-
-        // T5-1：搜索框（跨机种，边打边筛）
         libSearch = new android.widget.EditText(this);
         libSearch.setHint("搜 ROM 名，跨机种");
         libSearch.setText(libQuery == null ? "" : libQuery);
@@ -2308,12 +2334,9 @@ public class MainActivity extends Activity {
         libSearch.setSingleLine(true);
         libSearch.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         libSearch.setBackgroundColor(Color.parseColor("#161616"));
-        libSearch.setPadding(dp(10), dp(7), dp(10), dp(7));
-        android.widget.LinearLayout.LayoutParams slp = new android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
-        slp.setMargins(0, 0, 0, dp(6));
-        libSearch.setLayoutParams(slp);
+        libSearch.setPadding(dp(10), dp(6), dp(10), dp(6));
+        libSearchRow.addView(libSearch, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         libSearch.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
             @Override public void onTextChanged(CharSequence s, int st, int b, int c) { }
@@ -2324,7 +2347,7 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        page.addView(libSearch);
+        page.addView(libSearchRow);
 
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         libraryList = new LinearLayout(this);
@@ -2338,8 +2361,52 @@ public class MainActivity extends Activity {
         return page;
     }
 
-    private void showLibrary() {
-        if (homePage != null) homePage.setVisibility(android.view.View.GONE);
+    /** 库页头部的迷你按钮：只占一个图标宽，不抢列表高度。 */
+    private TextView miniText(String text, float size, Runnable onClick) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(size);
+        tv.setTextColor(Color.parseColor("#CFE8DB"));
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(9), dp(3), dp(9), dp(3));
+        tv.setOnClickListener(v -> onClick.run());
+        return tv;
+    }
+
+    /** 游戏库 ⋮：把原来两行工具条 + 两行路径全收进来，日常只留列表。 */
+    private void showLibraryMore() {
+        if (libMoreAnchor == null) return;
+        android.widget.PopupMenu pm = new android.widget.PopupMenu(this, libMoreAnchor);
+        pm.getMenu().add(0, 1, 0, "扫描");
+        pm.getMenu().add(0, 2, 1, "换目录");
+        pm.getMenu().add(0, 3, 2, "浏览器通道");
+        pm.getMenu().add(0, 4, 3, "归位（按机种归类）");
+        pm.getMenu().add(0, 5, 4, "回收站");
+        pm.getMenu().add(0, 6, 5, "库信息");
+        pm.setOnMenuItemClickListener(item -> {
+            switch (item.getItemId()) {
+                case 1: refreshLibrary(true); return true;
+                case 2: pickRomTree(); return true;
+                case 3: showEmuUrl(); return true;
+                case 4: showReorganizeDialog(); return true;
+                case 5: showTrashDialog(); return true;
+                case 6: showLibraryInfo(); return true;
+                default: return false;
+            }
+        });
+        pm.show();
+    }
+
+    /** 库信息：原来挂在列表上方的路径 + 款数，现在按需弹。 */
+    private void showLibraryInfo() {
+        new AlertDialog.Builder(this)
+                .setTitle("库信息")
+                .setMessage(libraryDir.getText())
+                .setPositiveButton("关闭", null)
+                .show();
+    }
+
+    private void showLibrary() {        if (homePage != null) homePage.setVisibility(android.view.View.GONE);
         if (pageSettings != null) pageSettings.setVisibility(android.view.View.GONE);
         if (pageLibrary != null) {
             pageLibrary.setVisibility(android.view.View.VISIBLE);
@@ -2393,6 +2460,21 @@ public class MainActivity extends Activity {
 
         // T5-1 搜索优先：有关键词就跨机种平铺，忽略二级层级（搜完清空才回到机种卡）
         String q = libQuery == null ? "" : libQuery.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean inSub = libSystem != null && q.isEmpty();
+        // 单行头状态：顶层给总数，二级给「机种 · 款数」+ 排序；搜索时只报结果数
+        libBack.setVisibility(inSub ? android.view.View.VISIBLE : android.view.View.GONE);
+        libSortBtn.setVisibility(inSub ? android.view.View.VISIBLE : android.view.View.GONE);
+        String[] sortNames = {"名称", "最近", "收藏"};
+        libSortBtn.setText("排序·" + sortNames[Math.max(0, Math.min(2, libSort))]);
+        if (!q.isEmpty()) {
+            libHeadTitle.setText("搜索 · " + groups.size() + " 个机种");
+        } else if (inSub) {
+            // 具体「机种 · 款数」在下面遍历到该机种时补上（groups 里才拿得到标签）
+            libHeadTitle.setText(libSystem);
+        } else {
+            libHeadTitle.setText("游戏库 · " + library.total() + " 款");
+        }
+
         if (!q.isEmpty()) {
             renderLibrarySearch(q, groups);
             return;
@@ -2401,7 +2483,7 @@ public class MainActivity extends Activity {
         if (groups.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText(all
-                    ? "库里还没有 ROM。\n把文件放进 " + library.rootPathText() + "/roms/<机种>/，再点「扫描」"
+                    ? "库里还没有 ROM。\n把文件放进 " + library.rootPathText() + "/roms/<机种>/，再点 ⋮ →「扫描」"
                     : "库里还没有 ROM。\n授予「所有文件访问」后，把 ROM 放进 " + library.rootPathText() + "/roms/");
             empty.setTextColor(Color.parseColor("#77FFFFFF"));
             empty.setTextSize(13f);
@@ -2419,11 +2501,12 @@ public class MainActivity extends Activity {
         }
         for (java.util.Map.Entry<SystemDef, java.util.List<RomEntry>> g : groups.entrySet()) {
             // T5 二级导航：先给「机种卡片」，点进去才是 ROM 列表；libSystem 记住停在哪一层
+            // 0.1.139：二级页不再单独插一行标题——层级和排序已经在单行头里了
             if (libSystem == null) {
                 libraryList.addView(systemCard(g.getKey(), g.getValue().size()));
                 rendered = true;
             } else if (g.getKey().id.equals(libSystem)) {
-                libraryList.addView(librarySubHeader(g.getKey(), g.getValue().size()));
+                libHeadTitle.setText(g.getKey().label + " · " + g.getValue().size() + " 款");
                 java.util.List<RomEntry> list = new java.util.ArrayList<>(g.getValue());
                 sortLibrary(list);
                 for (RomEntry e : list) libraryList.addView(libraryRow(e));
@@ -2663,7 +2746,8 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        // 0.1.139：压到 ~46dp 一张，4:3 下屏一屏能看 4 张机种卡
+        card.setPadding(dp(12), dp(9), dp(12), dp(9));
         android.graphics.drawable.GradientDrawable bg =
                 new android.graphics.drawable.GradientDrawable();
         bg.setColor(Color.parseColor("#161616"));
@@ -2672,7 +2756,7 @@ public class MainActivity extends Activity {
         card.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(5), 0, dp(5));
+        lp.setMargins(0, dp(4), 0, dp(4));
         card.setLayoutParams(lp);
 
         LinearLayout text = new LinearLayout(this);
@@ -2680,14 +2764,14 @@ public class MainActivity extends Activity {
         TextView name = new TextView(this);
         name.setText(d.label);
         name.setTextColor(Color.WHITE);
-        name.setTextSize(16f);
+        name.setTextSize(14.5f);
         name.setTypeface(Typeface.DEFAULT_BOLD);
         text.addView(name);
         TextView sub = new TextView(this);
         sub.setText(count + " 款 · " + d.modeText());
         sub.setTextColor(Color.parseColor("#8AFFFFFF"));
-        sub.setTextSize(12f);
-        sub.setPadding(0, dp(2), 0, 0);
+        sub.setTextSize(11.5f);
+        sub.setPadding(0, dp(1), 0, 0);
         text.addView(sub);
         card.addView(text, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -2695,7 +2779,7 @@ public class MainActivity extends Activity {
         TextView arrow = new TextView(this);
         arrow.setText("›");
         arrow.setTextColor(Color.parseColor("#66FFFFFF"));
-        arrow.setTextSize(22f);
+        arrow.setTextSize(18f);
         card.addView(arrow);
 
         card.setOnClickListener(v -> {
@@ -2703,40 +2787,6 @@ public class MainActivity extends Activity {
             rebuildLibraryView();
         });
         return card;
-    }
-
-    /** 二级标题：← 机种名（回顶层） + 排序按钮。 */
-    private android.view.View librarySubHeader(SystemDef d, int count) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(8), 0, dp(6));
-
-        TextView back = new TextView(this);
-        back.setText("‹ " + d.label + "　" + count + " 款");
-        back.setTextColor(Color.WHITE);
-        back.setTextSize(15f);
-        back.setTypeface(Typeface.DEFAULT_BOLD);
-        back.setPadding(dp(4), dp(6), dp(4), dp(6));
-        back.setOnClickListener(v -> {
-            libSystem = null;
-            rebuildLibraryView();
-        });
-        row.addView(back, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView sort = new TextView(this);
-        String[] names = {"名称", "最近", "收藏"};
-        sort.setText("排序：" + names[Math.max(0, Math.min(2, libSort))]);
-        sort.setTextColor(Color.parseColor("#F0C060"));
-        sort.setTextSize(12.5f);
-        sort.setPadding(dp(8), dp(6), dp(4), dp(6));
-        sort.setOnClickListener(v -> {
-            libSort = (libSort + 1) % 3;
-            rebuildLibraryView();
-        });
-        row.addView(sort);
-        return row;
     }
 
     /** 排序：名称 / 最近玩 / 收藏（收藏在最前，其余按名称）。 */
