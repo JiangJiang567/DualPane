@@ -327,15 +327,33 @@ public class EmulatorActivity extends Activity {
 
         // 0.1.90：前端滤镜。NDS 默认「保边」（256×192 放大 3.9 倍，纯双线性整片糊、
         // 纯最近邻像素宽窄不匀）；3DS 默认「锐利」（Catmull-Rom，800→1080 收边）。
-        // 0.1.131：NDS 默认改成「关」。原因是「保边」的自适应混合区间太宽（0.10~0.38），
-        // 低对比度区域（天空/地面/柔和渐变）全走双线性 → 整片发虚；而滤镜一开，
-        // 缩放档里的「像素精确」（最近邻）就完全不生效了，等于用户的选择被覆盖。
+        //
+        // 0.1.131 曾把 NDS 默认改成「关」，理由是「保边」混合区间太宽（0.10~0.38），
+        // 低对比度区域全走双线性、整片发虚 —— 但那一版之后 shader 阈值已收到
+        // smoothstep(0.04, 0.15)（见 AGSL_EDGE），"区间太宽"的前提不成立了；
+        // 默认留在「关」的结果是 3.9 倍纯双线性，用户观感就是"画质比之前差"。
+        // 0.1.142：默认回到「保边」，并把 0.1.131 那次强制清成 OFF 的老 prefs 一次性拉回来。
         currentFilter = pref.getInt(is3ds ? "filter3ds" : "filternds",
-                is3ds ? ScreenView.FILTER_SHARP : ScreenView.FILTER_OFF);
-        // 老用户的 prefs 里存着旧默认 FILTER_EDGE，不清一次就看不到变化
-        if (!is3ds && !pref.getBoolean("filterV131", false)) {
-            currentFilter = ScreenView.FILTER_OFF;
-            pref.edit().putBoolean("filterV131", true).apply();
+                is3ds ? ScreenView.FILTER_SHARP : ScreenView.FILTER_EDGE);
+        if (!is3ds) {
+            android.content.SharedPreferences.Editor ed = pref.edit();
+            boolean dirty = false;
+            if (!pref.getBoolean("filterV131", false)) {
+                // 从没跑过 0.1.131 的迁移（老版本升上来的）：键补上即可，值走上面的新默认
+                ed.putBoolean("filterV131", true);
+                dirty = true;
+            }
+            if (!pref.getBoolean("filterV142", false)) {
+                // 跑过 0.1.131 的用户，值多半被强制写成了 OFF：拉回「保边」一次。
+                // 之后用户自己再切「关」就不会被动第二次（键已置位）。
+                if (pref.getInt("filternds", ScreenView.FILTER_OFF) == ScreenView.FILTER_OFF) {
+                    ed.putInt("filternds", ScreenView.FILTER_EDGE);
+                    currentFilter = ScreenView.FILTER_EDGE;
+                }
+                ed.putBoolean("filterV142", true);
+                dirty = true;
+            }
+            if (dirty) ed.apply();
         }
         currentFilter = normalize(currentFilter, filterCycle(is3ds));
         topView.setFilterMode(currentFilter);
