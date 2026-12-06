@@ -4451,7 +4451,7 @@ public class MainActivity extends Activity {
     }
 
     private void loadRomUri(Uri uri, String name) {
-        releaseEmulator();
+        releaseEmulatorSaving();
         String label = name == null || name.isEmpty() ? "rom" : name;
         // 机种守卫：认得出来但还没接入的（GBA/街机等），直接给明确提示，
         // 别让它掉进 NDS 分支报一个「NDS 载入失败」。
@@ -4541,7 +4541,9 @@ public class MainActivity extends Activity {
     }
 
     private boolean loadRomFile(File file) {
-        releaseEmulator();
+        // 【0.1.153】切 ROM 前先把上一款游戏的进度存下来再彻底中断：
+        // 「旧内核还活着就载入新内核」是我们之前所有上下文/线程互踩问题的来源。
+        releaseEmulatorSaving();
         SystemDef sd = SystemDef.detect(file.getName());
         if (sd != null && !sd.runnable()) {
             Toast.makeText(this, sd.label + "：走浏览器通道，" + sd.note, Toast.LENGTH_LONG).show();
@@ -4614,6 +4616,8 @@ public class MainActivity extends Activity {
         romLoaded = true;
         romLabel = name == null || name.isEmpty() ? "rom" : name;
         server.setKernelInfo(kernelLabel, romLabel);
+        // 【0.1.153】这款游戏上次是「正常退出」的话，这里直接把进度接回去
+        tryAutoResume(core);
         // 第一次载入成功自动进游戏画面；之后再载入不叠 Activity，只提示一句，
         // 免得「连续重载」测试时在栈上堆一串一样的界面。
         if (!viewOpened) {
@@ -4784,6 +4788,146 @@ public class MainActivity extends Activity {
         return String.format(java.util.Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0);
     }
 
+    /**
+     * 【0.1.153】自动即时存档的落点：跟着内核自己的 states 目录走
+     * （`saves/<system>/<romId>/states/`），一款游戏一份，不占用工具面板的 8 个手动槽。
+     */
+    private File autoStateFile(CoreSource core) {
+        if (core == null) return null;
+        try {
+            File dir = core.statesDir();
+            if (dir == null) return null;
+            return new File(dir, "auto.state");
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 退出/切换时要不要自动存档 + 下次自动续玩（默认开，可在游戏里关掉）。 */
+    private boolean autoResumeEnabled() {
+        return getSharedPreferences("dp", MODE_PRIVATE).getBoolean("auto_resume", true);
+    }
+
+    /**
+     * 阻塞式自动存档。3DS 单次 0.3~1s、NDS 更快，**不能在 UI 线程调**（切换 ROM 的载入线程除外）。
+     * 成功判据不只是内核返回 true，还要文件真的落了盘且有内容。
+     */
+    private boolean saveAutoStateNow(CoreSource core) {
+        File f = autoStateFile(core);
+        if (f == null) return false;
+        boolean ok = false;
+        try {
+            ok = core.saveState(f.getAbsolutePath());
+        } catch (Throwable t) {
+            CrashLog.note("auto-save", t);
+        }
+        if (ok && f.isFile() && f.length() > 0) return true;
+        if (f.isFile() && f.length() == 0) f.delete();
+        return false;
+    }
+
+    /** 切换 ROM / 重载前用：先存自动档，再彻底释放旧内核（顺序不能反，释放后就没法序列化了）。 */
+    private void releaseEmulatorSaving() {
+        CoreSource core = emulator;
+        if (core != null && romLoaded && autoResumeEnabled()) {
+            try {
+                if (saveAutoStateNow(core)) {
+                    BootTrace.stage(this, "auto-save: 切换前已保存进度");
+                }
+            } catch (Throwable e) {
+                CrashLog.note("auto-save-switch", e);
+            }
+        }
+        releaseEmulator();
+    }
+
+    /** 载入成功后尝试续档；失败就冷启动，不打扰用户（只落一行 BootTrace）。 */
+    private void tryAutoResume(final CoreSource core) {
+        if (core == null || !autoResumeEnabled()) return;
+        final File f = autoStateFile(core);
+        if (f == null || !f.isFile() || f.length() <= 0) return;
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                ok = core.loadState(f.getAbsolutePath());
+            } catch (Throwable t) {
+                CrashLog.note("auto-resume", t);
+            }
+            final boolean resumed = ok;
+            BootTrace.stage(MainActivity.this, "auto-resume: " + (resumed ? "已从上次退出处继续" : "读档失败，按冷启动"));
+            if (resumed) {
+                handler.post(() -> Toast.makeText(MainActivity.this,
+                        "已从上次退出处继续游戏", Toast.LENGTH_SHORT).show());
+            }
+        }, "dp-auto-resume").start();
+    }
+
+    /**
+     * 【0.1.153】点 ✕ / 「关闭游戏」的正式流程：先自动存档，再彻底中断内核。
+     * 存不上（个别游戏内核不支持序列化）才弹确认框，让用户自己决定要不要放弃这次进度。
+     */
+    private void closeWithAutoSave() {
+        final CoreSource core = emulator;
+        if (!romLoaded || core == null) {
+            releaseEmulator();
+            refreshRomText();
+            return;
+        }
+        if (!autoResumeEnabled()) {
+            releaseEmulator();
+            refreshRomText();
+            return;
+        }
+        final File f = autoStateFile(core);
+        if (f == null) {
+            askCloseWithoutSave();
+            return;
+        }
+        Toast.makeText(this, "正在保存游戏进度…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                ok = core.saveState(f.getAbsolutePath());
+            } catch (Throwable t) {
+                CrashLog.note("auto-save-close", t);
+            }
+            if (ok && !(f.isFile() && f.length() > 0)) ok = false;
+            if (!ok && f.isFile() && f.length() == 0) f.delete();
+            final boolean saved = ok;
+            BootTrace.stage(this, "auto-save(关闭): " + (saved ? "已保存，下次自动继续" : "失败，转确认框"));
+            handler.post(() -> {
+                if (saved) {
+                    Toast.makeText(this, "进度已保存，下次进入将从此处继续", Toast.LENGTH_SHORT).show();
+                    releaseEmulator();
+                    refreshRomText();
+                } else {
+                    askCloseWithoutSave();
+                }
+            });
+        }, "dp-autosave-close").start();
+    }
+
+    /** 未能自动存档时的确认框：文案按「官方提示」口径写，不带口语。 */
+    private void askCloseWithoutSave() {
+        if (isFinishing() || isDestroyed()) {
+            releaseEmulator();
+            refreshRomText();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("退出游戏")
+                .setMessage("当前游戏进度未能自动保存。\n\n"
+                        + "退出后，本次未保存的游戏进度将无法恢复。如需保留进度，请先取消，"
+                        + "在游戏内通过「工具 → 即时存档」手动保存。")
+                .setPositiveButton("确定", (d, w) -> {
+                    releaseEmulator();
+                    refreshRomText();
+                })
+                .setNegativeButton("取消", (d, w) -> openEmulator())
+                .setCancelable(false)
+                .show();
+    }
+
     private void releaseEmulator() {
         romLoaded = false;
         // 【0.1.89】顺序必须是「先断消费者、再放原生对象」。
@@ -4820,10 +4964,8 @@ public class MainActivity extends Activity {
         if (intent == null) return;
         if (intent.getBooleanExtra("dp_close_core", false)) {
             intent.removeExtra("dp_close_core");
-            releaseEmulator();
-            romLoaded = false;
-            refreshRomText();
-            Toast.makeText(this, "游戏已关闭", Toast.LENGTH_SHORT).show();
+            // 【0.1.153】✕ / 关闭游戏：先自动存档再彻底中断；存不上才弹确认框
+            closeWithAutoSave();
             return;
         }
         if (intent.getBooleanExtra("dp_reload_rom", false)
@@ -4832,7 +4974,7 @@ public class MainActivity extends Activity {
             intent.removeExtra("dp_restart_rom");
             // attach() 里只自动进一次游戏画面；重载后要允许它再进一次
             viewOpened = false;
-            releaseEmulator();
+            releaseEmulatorSaving();
             romLoaded = false;
             reloadCurrent();
         }

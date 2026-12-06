@@ -456,7 +456,10 @@ public class EmulatorActivity extends Activity {
         close.setText(" ✕ ");
         close.setTextColor(Color.parseColor("#CCFFFFFF"));
         close.setTextSize(18f);
-        close.setOnClickListener(v -> finish());
+        // 【0.1.153】✕ = 关闭游戏本体，不再只是「收起画面」：
+        // 交给 MainActivity 走「自动存档 → 彻底中断内核 → 回主页」，
+        // 存不上会在那边弹确认框（确定放弃 / 取消回到游戏）。
+        close.setOnClickListener(v -> requestCloseGame());
         FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         closeLp.gravity = Gravity.END | Gravity.TOP;
@@ -2596,6 +2599,25 @@ public class EmulatorActivity extends Activity {
                 () -> cyclePerGameOrientation()));
         panelBody.addView(rowOrient);
 
+        // 【0.1.153】退出时自动存一份即时存档、下次进入自动接上；个别游戏存不出来时
+        // 会转成「进度将丢失，确定 / 取消」的确认框。这里给一个总开关。
+        LinearLayout rowResume = row();
+        boolean autoResume = getSharedPreferences("dp", MODE_PRIVATE)
+                .getBoolean("auto_resume", true);
+        rowResume.addView(pbtn("退出自动存档续玩：" + (autoResume ? "开" : "关"), autoResume,
+                () -> {
+                    boolean now = !getSharedPreferences("dp", MODE_PRIVATE)
+                            .getBoolean("auto_resume", true);
+                    getSharedPreferences("dp", MODE_PRIVATE).edit()
+                            .putBoolean("auto_resume", now).apply();
+                    Toast.makeText(this, now
+                                    ? "关闭时会自动存档，下次进入从上次退出处继续"
+                                    : "已关闭：退出即彻底中断，下次从游戏开头开始",
+                            Toast.LENGTH_LONG).show();
+                    showPanel(4);
+                }));
+        panelBody.addView(rowResume);
+
         // 0.1.111-fix4：游戏内直接重载 / 退出，不必先退回主页
         LinearLayout rowGame = row();
         rowGame.addView(pbtn("重载 ROM", false, () -> {
@@ -2605,13 +2627,7 @@ public class EmulatorActivity extends Activity {
             startActivity(i);
             finish();
         }));
-        rowGame.addView(pbtn("关闭游戏", false, () -> {
-            Intent i = new Intent(this, MainActivity.class);
-            i.putExtra("dp_close_core", true);
-            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            startActivity(i);
-            finish();
-        }));
+        rowGame.addView(pbtn("关闭游戏", false, () -> requestCloseGame()));
         panelBody.addView(rowGame);
 
         LinearLayout row6 = row();
@@ -2631,6 +2647,18 @@ public class EmulatorActivity extends Activity {
         tip.setText("上屏/下屏 → 进二级，微调 x/y/宽/高（横屏画布 1600×720）\n"
                 + "布局模式开着时，长按屏幕或按键就能拖；布局不触发旋转");
         panelBody.addView(tip);
+    }
+
+    /**
+     * 【0.1.153】✕ / 「关闭游戏」：交回主页做「自动存档 → 彻底中断内核 → 回主页」。
+     * 页面先退掉，主页那边存不上会弹确认框；用户点「取消」时主页会重新拉起这个页面。
+     */
+    private void requestCloseGame() {
+        Intent i = new Intent(this, MainActivity.class);
+        i.putExtra("dp_close_core", true);
+        i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        startActivity(i);
+        finish();
     }
 
     /** 0.1.68：循环切换「当前 ROM 的朝向」，即时生效并按 title id 记住。 */
