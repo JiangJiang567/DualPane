@@ -486,6 +486,20 @@ public final class EmulatorCore implements CoreSource {
         }
     }
 
+    /**
+     * 【0.1.154】NDS 兼容模式：关掉 ARM9/ARM11 的 JIT，改用解释器。
+     * 偶见「载入后一条指令都不推进、PC 卡在入口」的黑屏是 JIT 编译块的问题，
+     * 关掉 JIT 能跑通（代价是明显变慢）。必须在 nativeInit/nativeInitFd 之前设。
+     */
+    static void setJit(boolean on) {
+        try {
+            nativeSetJit(on);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static native void nativeSetJit(boolean on);
+
     private native String nativeLastError();
 
     private native boolean nativeInit(String romPath);

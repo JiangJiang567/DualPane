@@ -2587,6 +2587,8 @@ public class MainActivity extends Activity {
         String gc = gameCodeOf(hdr);
         EmulatorCore.setSaveOverride(ndsPrefs().getInt("save_" + gc, -1));
         EmulatorCore.setForceLoad(ndsPrefs().getBoolean("force_" + gc, false));
+        // 【0.1.154】默认开 JIT；黑屏排查时可在 ROM 体检页把它关掉试一次（解释器）。
+        EmulatorCore.setJit(ndsPrefs().getBoolean("jit", true));
     }
 
     /** 库页 ⋮ → ROM 体检：先选一颗 NDS ROM。 */
@@ -2642,20 +2644,30 @@ public class MainActivity extends Activity {
         final String gc = d.gameCode;
         final int ov = ndsPrefs().getInt("save_" + gc, -1);
         final boolean force = ndsPrefs().getBoolean("force_" + gc, false);
+        final boolean jit = ndsPrefs().getBoolean("jit", true);
         String saveLabel = ov < 0 ? "自动（按兼容表）" : RomDiag.saveName(ov);
         String[] items = {
                 "存档类型：" + saveLabel,
-                "强制载入：" + (force ? "开" : "关")
+                "强制载入：" + (force ? "开" : "关"),
+                "JIT 加速：" + (jit ? "开（默认）" : "关（兼容模式 / 解释器）")
         };
         new AlertDialog.Builder(this)
                 .setTitle("调整：" + gc)
                 .setItems(items, (dd, which) -> {
                     if (which == 0) showSaveTypePicker(e, d);
-                    else {
+                    else if (which == 1) {
                         boolean next = !force;
                         ndsPrefs().edit().putBoolean("force_" + gc, next).apply();
                         Toast.makeText(this, next ? "已开强制载入：重新载入生效" : "已关强制载入",
                                 Toast.LENGTH_SHORT).show();
+                        showRomDiag(e);
+                    } else {
+                        boolean next = !jit;
+                        ndsPrefs().edit().putBoolean("jit", next).apply();
+                        Toast.makeText(this, next
+                                        ? "JIT 已开（默认）。重载生效"
+                                        : "已关 JIT：改用解释器，画面若从黑屏恢复即可确认是 JIT 问题（会明显变慢）",
+                                Toast.LENGTH_LONG).show();
                         showRomDiag(e);
                     }
                 })
@@ -3925,8 +3937,13 @@ public class MainActivity extends Activity {
         String citraLog2 = readTailFile(new File(getExternalFilesDir(null),
                 "log/dualpane3ds_log.txt"), 96 * 1024);
         if (citraLog2.length() > citraLog.length()) citraLog = citraLog2;
+        // 【0.1.154】NDS 内核自己的日志（melonDS 的 Platform::Log 落盘在 files/melon-log.txt）。
+        // 「EXCEPTION REGION NOT EXECUTABLE」「PC in non executable region」「data abort」
+        // 这类最关键的判定只走这里，之前导出包完全没带 —— 黑屏排查等于闭着眼睛。
+        String melonLog = readTailFile(new File(getExternalFilesDir(null), "melon-log.txt"),
+                96 * 1024);
         if (text == null && trace.isEmpty() && nativeStage.isEmpty() && nativeCrash.isEmpty()
-                && stage3ds.isEmpty()) {
+                && stage3ds.isEmpty() && melonLog.isEmpty()) {
             Toast.makeText(this, "没有崩溃记录。若启动即闪退，说明崩在进程极早期（内核库加载前），只能靠 adb logcat",
                     Toast.LENGTH_LONG).show();
             return;
@@ -3941,7 +3958,9 @@ public class MainActivity extends Activity {
                 + "\n\n---- 3DS 阶段（dp3ds-stage.txt，尾部 256KB） ----\n"
                 + (stage3ds.isEmpty() ? "（空：这次没走 3DS 内核）\n" : stage3ds)
                 + "\n\n---- 3DS 内核日志尾部（dualpane3ds_log.txt，Warning 以上，96KB） ----\n"
-                + (citraLog.isEmpty() ? "（空）\n" : citraLog);
+                + (citraLog.isEmpty() ? "（空）\n" : citraLog)
+                + "\n\n---- NDS 内核日志尾部（melon-log.txt，96KB） ----\n"
+                + (melonLog.isEmpty() ? "（空：这次没走 NDS 内核）\n" : melonLog);
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("text/plain");

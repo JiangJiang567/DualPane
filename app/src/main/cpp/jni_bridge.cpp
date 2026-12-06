@@ -58,11 +58,21 @@ static u32 gFrame = 0;
 static std::atomic<u32> gPc9Changes{0};
 static std::atomic<u32> gPc9Min{0xFFFFFFFFu};
 static std::atomic<u32> gPc9Max{0};
+// 【0.1.154】ARM9 PC 环形缓冲：黑屏现场 PC 永远停在同一个值，单看当前值分不出
+// 「在几个地址之间打转」还是「一步都没动」，最近 8 帧的取值最能说明问题。
+static u32 gPc9Ring[8] {};
+static u32 gPc9RingAt = 0;
+
+/** 给别的编译单元（platform_android.cpp 的 SignalStop）落一行阶段日志用。 */
+extern "C" void dp_stage_line(const char* line);
 
 namespace {
 /// 冻结值回写（0.1.115）：定义在文件后部的内存扫描器小节里，这里先声明。
 void ApplyFrozen();
 } // namespace
+
+// 【0.1.154】NDS 兼容模式：关掉 JIT 走解释器。必须在 nativeInit 之前调（bootFromData 里生效）。
+static bool gWantJit = true;
 
 // ---- 渲染器选择 -----------------------------------------------------------
 // GL 渲染器是 NDS 侧唯一能吃 RendererSettings（ScaleFactor/HiresCoordinates/
@@ -123,6 +133,11 @@ static void nstage(const char* msg)
 }
 
 static std::string gError;
+
+extern "C" void dp_stage_line(const char* line)
+{
+    if (line) nstage(line);
+}
 
 static void setError(const char* msg)
 {
@@ -457,6 +472,11 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
 
         gNds = std::make_unique<melonDS::NDS>();
         nstage("NDS 对象创建完成");
+        // 【0.1.154】兼容模式：关掉 JIT。放到 Reset 之前，后面所有执行都走解释器。
+        if (!gWantJit) {
+            gNds->SetJITArgs(std::nullopt);
+            nstage(gNds->IsJITEnabled() ? "兼容模式：关 JIT 失败（仍开着）" : "兼容模式：JIT 已关闭，走解释器");
+        }
         tryLoadRealBIOS(*gNds);
 
         gNds->SetRenderer(std::make_unique<melonDS::SoftRenderer>(*gNds));
@@ -777,6 +797,34 @@ static void ndsCpuProbe(const jint* top, u32 frame)
                   (unsigned)gPc9Changes.load(), (unsigned)gPc9Min.load(),
                   (unsigned)gPc9Max.load());
     nstage(b);
+
+    // 【0.1.154】第二行：把「到底是哪一类停摆」直接判出来。
+    // 黑屏现场只有 PC 是 0x02000804 这一个信息，分不清下面四种截然不同的原因：
+    //   存活=0            → 内核自己被 NDS::Stop 停掉了（看紧随其后的 signal-stop 行）
+    //   核帧 不涨         → RunFrame 的 while(Running) 根本没进循环
+    //   idle=1            → 卡在「跳到自己」的空转等待（等中断/等 ARM7）
+    //   异常基 / 下一      → 走过异常向量（SWI/数据中止），需求真 BIOS 或某条指令未实现
+    {
+        char b2[512];
+        std::snprintf(b2, sizeof(b2),
+                      "cpu-probe2 帧=%u 存活=%d 核帧=%u idle9=%u irq9=%u 当前9=%08X "
+                      "下一9=%08X,%08X 异常基9=0x%08X cpsr7=0x%08X idle7=%u 异常基7=0x%08X "
+                      "环=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X",
+                      (unsigned)frame, gNds->IsRunning() ? 1 : 0,
+                      (unsigned)gNds->NumFrames,
+                      (unsigned)gNds->ARM9.IdleLoop, (unsigned)gNds->ARM9.IRQ,
+                      (unsigned)gNds->ARM9.CurInstr,
+                      (unsigned)gNds->ARM9.NextInstr[0], (unsigned)gNds->ARM9.NextInstr[1],
+                      (unsigned)gNds->ARM9.ExceptionBase,
+                      (unsigned)gNds->ARM7.CPSR,
+                      (unsigned)gNds->ARM7.IdleLoop,
+                      (unsigned)gNds->ARM7.ExceptionBase,
+                      (unsigned)gPc9Ring[(gPc9RingAt + 0) & 7], (unsigned)gPc9Ring[(gPc9RingAt + 1) & 7],
+                      (unsigned)gPc9Ring[(gPc9RingAt + 2) & 7], (unsigned)gPc9Ring[(gPc9RingAt + 3) & 7],
+                      (unsigned)gPc9Ring[(gPc9RingAt + 4) & 7], (unsigned)gPc9Ring[(gPc9RingAt + 5) & 7],
+                      (unsigned)gPc9Ring[(gPc9RingAt + 6) & 7], (unsigned)gPc9Ring[(gPc9RingAt + 7) & 7]);
+        nstage(b2);
+    }
     nextAt = (nextAt < 4000) ? nextAt * 2 : 0xFFFFFFFFu;
 }
 
@@ -817,6 +865,20 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
             if (pc < minPc) minPc = pc;
             if (pc > maxPc) maxPc = pc;
             gPc9Min.store(minPc); gPc9Max.store(maxPc);
+            gPc9Ring[gPc9RingAt & 7] = pc;
+            gPc9RingAt++;
+        }
+        // 【0.1.154】载入后头 8 帧逐帧留痕：黑屏 ROM 到底「一动没动」还是
+        // 「跑了几步才停」只能在最开始这几帧看出来（等到帧 300 已经都一样了）。
+        if (gFrame + (u32)i < 8) {
+            char bs[256];
+            std::snprintf(bs, sizeof(bs),
+                          "boot-step 帧=%u pc9=0x%08X cpsr9=0x%08X pc7=0x%08X halt9=%u idle9=%u 存活=%d 核帧=%u",
+                          (unsigned)(gFrame + (u32)i), (unsigned)gNds->ARM9.R[15],
+                          (unsigned)gNds->ARM9.CPSR, (unsigned)gNds->ARM7.R[15],
+                          (unsigned)gNds->ARM9.Halted, (unsigned)gNds->ARM9.IdleLoop,
+                          gNds->IsRunning() ? 1 : 0, (unsigned)gNds->NumFrames);
+            nstage(bs);
         }
         // 冻结值每帧回写一次：turbo 时中间帧也会把 HP 之类的派生值改回去，
         // 只压最后一帧的话游戏逻辑自己读到的是被改回来的值。
@@ -1479,8 +1541,16 @@ Java_io_dualpane_app_EmulatorCore_nativeSetForceLoad(JNIEnv*, jclass, jboolean o
     nstage(("强制载入 " + std::string(melonDS::NDSCart::gForceLoad ? "开" : "关")).c_str());
 }
 
-/** 返回 {命中, ROMSize, SaveMemType}。GameCode 按内存顺序拼成 u32（'B','2','V','E' → 0x45563242）。 */
-extern "C" JNIEXPORT jintArray JNICALL
+// 【0.1.154】NDS 兼容模式：关掉 JIT 走解释器。必须在 nativeInit 之前调（bootFromData 里生效）。
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSetJit(JNIEnv*, jclass, jboolean on)
+{
+    gWantJit = (on == JNI_TRUE);
+    nstage(gWantJit ? "JIT 设置：开（默认）" : "JIT 设置：关（兼容模式 / 解释器）");
+}
+
+/** 返回 {命中, ROMSize, SaveMemType}。GameCode 按内存顺序拼成 u32（'B','2','V','E' → 0x45563242）。 */extern "C" JNIEXPORT jintArray JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeLookupRom(JNIEnv* env, jclass, jstring jCode)
 {
     uint32_t code = 0;

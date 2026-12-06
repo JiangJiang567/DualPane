@@ -48,12 +48,30 @@ static std::string sLocalDir = "/data/local/tmp/dualpane";
 
 static StopReason sStopReason = StopReason::Unknown;
 
+extern "C" void dp_stage_line(const char* line);
+
+static const char* dpStopReasonName(StopReason r)
+{
+    switch (r)
+    {
+    case StopReason::External:            return "External";
+    case StopReason::PowerOff:            return "PowerOff";
+    case StopReason::GBAModeNotSupported: return "GBAModeNotSupported";
+    case StopReason::BadExceptionRegion:  return "BadExceptionRegion";
+    default:                              return "Unknown";
+    }
+}
+
 void SignalStop(StopReason reason, void* userdata)
 {
     (void)userdata;
     sStopReason = reason;
+    // 【0.1.154】内核自己停掉是 NDS 黑屏最可能的成因之一，而且它只在 melon-log.txt
+    // 里留一句 "Stopping emulated console"，阶段日志完全看不到。这里直接落阶段日志。
+    char line[192];
+    snprintf(line, sizeof(line), "signal-stop 内核停止 原因=%s", dpStopReasonName(reason));
+    dp_stage_line(line);
 }
-
 std::string GetLocalFilePath(const std::string& filename)
 {
     if (!filename.empty() && filename[0] == '/') return filename;
