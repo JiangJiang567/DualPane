@@ -82,6 +82,10 @@ public class MainActivity extends Activity {
     private android.view.View pageSettings;
     private android.view.View pageLibrary;
     private LinearLayout libraryList;
+    /** T5 二级导航：null = 机种顶层，否则是当前机种 id（底部导航切走再回来也停在这层）。 */
+    private String libSystem;
+    /** 二级列表排序：0 名称 / 1 最近 / 2 收藏。 */
+    private int libSort = 1;
     private TextView libraryDir;
     private LinearLayout libraryPageRoot;
     /** 游戏库索引（T0-1）：受管根 + 三路扫描 + library.json 持久化 */
@@ -2328,10 +2332,138 @@ public class MainActivity extends Activity {
             return;
         }
 
+        boolean rendered = false;
         for (java.util.Map.Entry<SystemDef, java.util.List<RomEntry>> g : groups.entrySet()) {
-            libraryList.addView(systemHeader(g.getKey(), g.getValue().size()));
-            for (RomEntry e : g.getValue()) libraryList.addView(libraryRow(e));
+            // T5 二级导航：先给「机种卡片」，点进去才是 ROM 列表；libSystem 记住停在哪一层
+            if (libSystem == null) {
+                libraryList.addView(systemCard(g.getKey(), g.getValue().size()));
+                rendered = true;
+            } else if (g.getKey().id.equals(libSystem)) {
+                libraryList.addView(librarySubHeader(g.getKey(), g.getValue().size()));
+                java.util.List<RomEntry> list = new java.util.ArrayList<>(g.getValue());
+                sortLibrary(list);
+                for (RomEntry e : list) libraryList.addView(libraryRow(e));
+                rendered = true;
+            }
         }
+        // 记住的机种在重扫后没了（ROM 被删/搬走）：退回顶层，别给一片空白
+        if (!rendered && libSystem != null) {
+            libSystem = null;
+            rebuildLibraryView();
+        }
+    }
+
+    /** 顶层机种卡：机种名 + 款数 + 运行方式，点进去看二级列表。 */
+    private android.view.View systemCard(SystemDef d, int count) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor("#161616"));
+        bg.setStroke(dp(1), Color.parseColor("#2A2A2A"));
+        bg.setCornerRadius(dp(10));
+        card.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(5), 0, dp(5));
+        card.setLayoutParams(lp);
+
+        LinearLayout text = new LinearLayout(this);
+        text.setOrientation(LinearLayout.VERTICAL);
+        TextView name = new TextView(this);
+        name.setText(d.label);
+        name.setTextColor(Color.WHITE);
+        name.setTextSize(16f);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        text.addView(name);
+        TextView sub = new TextView(this);
+        sub.setText(count + " 款 · " + d.modeText());
+        sub.setTextColor(Color.parseColor("#8AFFFFFF"));
+        sub.setTextSize(12f);
+        sub.setPadding(0, dp(2), 0, 0);
+        text.addView(sub);
+        card.addView(text, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView arrow = new TextView(this);
+        arrow.setText("›");
+        arrow.setTextColor(Color.parseColor("#66FFFFFF"));
+        arrow.setTextSize(22f);
+        card.addView(arrow);
+
+        card.setOnClickListener(v -> {
+            libSystem = d.id;
+            rebuildLibraryView();
+        });
+        return card;
+    }
+
+    /** 二级标题：← 机种名（回顶层） + 排序按钮。 */
+    private android.view.View librarySubHeader(SystemDef d, int count) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(8), 0, dp(6));
+
+        TextView back = new TextView(this);
+        back.setText("‹ " + d.label + "　" + count + " 款");
+        back.setTextColor(Color.WHITE);
+        back.setTextSize(15f);
+        back.setTypeface(Typeface.DEFAULT_BOLD);
+        back.setPadding(dp(4), dp(6), dp(4), dp(6));
+        back.setOnClickListener(v -> {
+            libSystem = null;
+            rebuildLibraryView();
+        });
+        row.addView(back, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView sort = new TextView(this);
+        String[] names = {"名称", "最近", "收藏"};
+        sort.setText("排序：" + names[Math.max(0, Math.min(2, libSort))]);
+        sort.setTextColor(Color.parseColor("#F0C060"));
+        sort.setTextSize(12.5f);
+        sort.setPadding(dp(8), dp(6), dp(4), dp(6));
+        sort.setOnClickListener(v -> {
+            libSort = (libSort + 1) % 3;
+            rebuildLibraryView();
+        });
+        row.addView(sort);
+        return row;
+    }
+
+    /** 排序：名称 / 最近玩 / 收藏（收藏在最前，其余按名称）。 */
+    private void sortLibrary(java.util.List<RomEntry> list) {
+        if (libSort == 1) {
+            list.sort((a, b) -> {
+                if (a.lastPlayed != b.lastPlayed) return Long.compare(b.lastPlayed, a.lastPlayed);
+                return String.CASE_INSENSITIVE_ORDER.compare(a.name == null ? "" : a.name,
+                        b.name == null ? "" : b.name);
+            });
+        } else if (libSort == 2) {
+            list.sort((a, b) -> {
+                if (a.favorite != b.favorite) return a.favorite ? -1 : 1;
+                return String.CASE_INSENSITIVE_ORDER.compare(a.name == null ? "" : a.name,
+                        b.name == null ? "" : b.name);
+            });
+        } else {
+            list.sort((a, b) -> String.CASE_INSENSITIVE_ORDER.compare(
+                    a.name == null ? "" : a.name, b.name == null ? "" : b.name));
+        }
+    }
+
+    /** 二级列表 → 顶层；在其它页面就是正常退出。 */
+    @Override
+    public void onBackPressed() {
+        if (pageLibrary != null && pageLibrary.getVisibility() == android.view.View.VISIBLE
+                && libSystem != null) {
+            libSystem = null;
+            rebuildLibraryView();
+            return;
+        }
+        super.onBackPressed();
     }
 
     private android.view.View systemHeader(SystemDef d, int count) {
