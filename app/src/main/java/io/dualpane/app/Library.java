@@ -130,6 +130,11 @@ final class Library {
         } catch (Throwable ignored) {
         }
         cancelRequested = false;
+        // T6-3：顺手清一次过期回收站（>7 天），随时扫随时清，不靠定时任务
+        try {
+            purgeTrash();
+        } catch (Throwable ignored) {
+        }
         LinkedHashMap<String, RomEntry> next = new LinkedHashMap<>();
         lastScanHadAllFiles = hasAllFiles();
 
@@ -588,6 +593,178 @@ final class Library {
     private static String esc(String s) {
         if (s == null) return "";
         return s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    // ---------------- T6-3 回收站 ----------------
+
+    /** 保留 7 天；到期在打开回收站或下次扫描时清掉并留日志。 */
+    static final long TRASH_KEEP_MS = 7L * 24 * 60 * 60 * 1000;
+
+    /** 回收站里的一条。 */
+    static final class TrashItem {
+        long at;
+        long size;
+        String name;
+        String from;        // 原绝对路径，还原用
+        String stored;      // trash/items/ 下的相对名
+        String system;
+    }
+
+    private File trashDir() {
+        return new File(new File(root(), "trash"), "items");
+    }
+
+    private File trashManifest() {
+        return new File(new File(root(), "trash"), "index.jsonl");
+    }
+
+    private List<TrashItem> readTrashManifest() {
+        List<TrashItem> out = new ArrayList<>();
+        File mf = trashManifest();
+        if (!mf.isFile()) return out;
+        try {
+            String text = new String(readAll(mf), StandardCharsets.UTF_8);
+            for (String line : text.split("\n")) {
+                line = line.trim();
+                if (line.isEmpty() || !line.startsWith("{")) continue;
+                TrashItem it = new TrashItem();
+                it.at = numOf(line, "at");
+                it.size = numOf(line, "size");
+                it.name = field(line, "name");
+                it.from = field(line, "from");
+                it.stored = field(line, "stored");
+                it.system = field(line, "sys");
+                if (it.stored == null || it.from == null) continue;
+                out.add(it);
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static long numOf(String line, String key) {
+        String tag = "\"" + key + "\":";
+        int at = line.indexOf(tag);
+        if (at < 0) return 0;
+        int from = at + tag.length();
+        int i = from;
+        while (i < line.length() && (Character.isDigit(line.charAt(i)) || line.charAt(i) == '-')) i++;
+        try {
+            return Long.parseLong(line.substring(from, i));
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    private void appendTrashManifest(String line) {
+        try {
+            File dir = new File(root(), "trash");
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            try (FileOutputStream out = new FileOutputStream(trashManifest(), true)) {
+                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 删除 = 搬进 trash/items/，返回是否成功。SAF 条目（没有真实路径）不支持。 */
+    boolean trash(RomEntry e) {
+        if (e == null || e.path == null) return false;
+        File src = new File(e.path);
+        if (!src.isFile()) return false;
+        File dir = trashDir();
+        if (!dir.isDirectory() && !dir.mkdirs()) return false;
+        String stored = System.currentTimeMillis() + "-" + src.getName();
+        File dst = new File(dir, stored);
+        if (!src.renameTo(dst)) return false;
+        long now = System.currentTimeMillis();
+        appendTrashManifest("{\"at\":" + now + ",\"size\":" + dst.length()
+                + ",\"name\":\"" + esc(src.getName()) + "\",\"from\":\"" + esc(e.path)
+                + "\",\"stored\":\"" + esc(stored) + "\",\"sys\":\"" + esc(e.system) + "\"}");
+        map.values().remove(e);
+        save();
+        return true;
+    }
+
+    /** 回收站清单（只列文件还在的）。 */
+    List<TrashItem> trashItems() {
+        List<TrashItem> out = new ArrayList<>();
+        for (TrashItem it : readTrashManifest()) {
+            File f = new File(trashDir(), it.stored);
+            if (f.isFile() && f.length() > 0) out.add(it);
+        }
+        out.sort((a, b) -> Long.compare(b.at, a.at));
+        return out;
+    }
+
+    /** 从回收站还原：原路径被占就失败（不覆盖别人的文件）。 */
+    boolean restore(TrashItem it) {
+        if (it == null) return false;
+        File src = new File(trashDir(), it.stored);
+        if (!src.isFile()) return false;
+        File dst = new File(it.from);
+        if (dst.exists()) return false;
+        File dir = dst.getParentFile();
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return false;
+        if (!src.renameTo(dst)) return false;
+        rewriteTrashManifestWithout(it.stored);
+        return true;
+    }
+
+    private void rewriteTrashManifestWithout(String stored) {
+        List<TrashItem> list = readTrashManifest();
+        StringBuilder sb = new StringBuilder();
+        for (TrashItem it : list) {
+            if (stored.equals(it.stored)) continue;
+            sb.append("{\"at\":").append(it.at).append(",\"size\":").append(it.size)
+                    .append(",\"name\":\"").append(esc(it.name)).append("\",\"from\":\"")
+                    .append(esc(it.from)).append("\",\"stored\":\"").append(esc(it.stored))
+                    .append("\",\"sys\":\"").append(esc(it.system)).append("\"}\n");
+        }
+        try (FileOutputStream out = new FileOutputStream(trashManifest())) {
+            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 到期清理：超过 7 天的直接删，留一行日志（files/trash-purge.log）。
+     * 返回 {deleted, kept}。
+     */
+    int[] purgeTrash() {
+        long now = System.currentTimeMillis();
+        int deleted = 0, kept = 0;
+        List<TrashItem> list = readTrashManifest();
+        StringBuilder log = new StringBuilder();
+        StringBuilder keep = new StringBuilder();
+        for (TrashItem it : list) {
+            if (now - it.at <= TRASH_KEEP_MS) {
+                kept++;
+                keep.append("{\"at\":").append(it.at).append(",\"size\":").append(it.size)
+                        .append(",\"name\":\"").append(esc(it.name)).append("\",\"from\":\"")
+                        .append(esc(it.from)).append("\",\"stored\":\"").append(esc(it.stored))
+                        .append("\",\"sys\":\"").append(esc(it.system)).append("\"}\n");
+                continue;
+            }
+            File f = new File(trashDir(), it.stored);
+            boolean ok = f.isFile() ? f.delete() : true;
+            deleted++;
+            log.append(now).append('\t').append(ok ? "purged" : "purge-failed")
+                    .append('\t').append(it.name).append('\t').append(it.from).append('\n');
+        }
+        try (FileOutputStream out = new FileOutputStream(trashManifest())) {
+            out.write(keep.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+        }
+        if (log.length() > 0) {
+            try (FileOutputStream out = new FileOutputStream(
+                    new File(app.getFilesDir(), "trash-purge.log"), true)) {
+                out.write(log.toString().getBytes(StandardCharsets.UTF_8));
+            } catch (Throwable ignored) {
+            }
+        }
+        return new int[]{deleted, kept};
     }
 
     void save() {

@@ -2287,9 +2287,16 @@ public class MainActivity extends Activity {
         bar.addView(button("换目录", v -> pickRomTree()));
         bar.addView(button("浏览器通道", v -> showEmuUrl()));
         bar.addView(button("← 返回", v -> showHome()));
-        // T6-2 归位：把散落的 ROM 收进 roms/<机种>/，只同卷移动、可撤销
-        bar.addView(button("归位", v -> showReorganizeDialog()));
         page.addView(bar);
+
+        // T6-2 / T6-3：整理类操作单独一行，别把主工具条挤爆
+        LinearLayout bar2 = new LinearLayout(this);
+        bar2.setOrientation(LinearLayout.HORIZONTAL);
+        bar2.setGravity(Gravity.CENTER);
+        bar2.setPadding(0, 0, 0, dp(4));
+        bar2.addView(button("归位", v -> showReorganizeDialog()));
+        bar2.addView(button("回收站", v -> showTrashDialog()));
+        page.addView(bar2);
 
         // T5-1：搜索框（跨机种，边打边筛）
         libSearch = new android.widget.EditText(this);
@@ -2428,6 +2435,54 @@ public class MainActivity extends Activity {
             libSystem = null;
             rebuildLibraryView();
         }
+    }
+
+    /** T6-3 回收站：先清过期（>7 天，留日志），再列可还原项。 */
+    private void showTrashDialog() {
+        if (library == null) {
+            Toast.makeText(this, "游戏库还没就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int[] purge = library.purgeTrash();
+        final java.util.List<Library.TrashItem> items = library.trashItems();
+        String head = "回收站保留 7 天，到期自动清掉并留日志（files/trash-purge.log）。"
+                + (purge[0] > 0 ? "\n本次已清理过期的 " + purge[0] + " 个。" : "")
+                + "\n当前 " + items.size() + " 个可还原。";
+        if (items.isEmpty()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("回收站")
+                    .setMessage(head)
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        final String[] labels = new String[items.size()];
+        for (int i = 0; i < items.size(); i++) {
+            Library.TrashItem it = items.get(i);
+            labels[i] = it.name + " · " + formatSize(it.size) + " · " + timeAgo(it.at);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("回收站")
+                .setMessage(head)
+                .setItems(labels, (d, which) -> confirmRestore(items.get(which)))
+                .setPositiveButton("关", null)
+                .show();
+    }
+
+    private void confirmRestore(Library.TrashItem it) {
+        new AlertDialog.Builder(this)
+                .setTitle("还原 " + it.name)
+                .setMessage("会搬回原位置：\n" + it.from
+                        + "\n\n如果那里已经有同名文件，会拒绝还原，不覆盖。")
+                .setPositiveButton("还原", (d, w) -> {
+                    boolean ok = library.restore(it);
+                    Toast.makeText(this, ok ? "已还原" : "还原失败：原位置已有同名文件，或文件已不在",
+                            Toast.LENGTH_LONG).show();
+                    if (ok) refreshLibrary(true);
+                    showTrashDialog();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /** T6-2 归位：先给计划（哪些能动、哪些跳过），用户点了才搬。 */
@@ -2940,6 +2995,19 @@ public class MainActivity extends Activity {
                 .setMessage(text)
                 .setPositiveButton("关", null)
                 .setNeutralButton("立即载入", (dlg, w) -> openEntry(e))
+                // T6-3：删除走回收站（保留 7 天，可还原），真删由过期清理负责
+                .setNegativeButton("删除", (dlg, w) -> new AlertDialog.Builder(this)
+                        .setTitle("删除 " + e.name)
+                        .setMessage("会移进回收站（DualPane/trash/），保留 7 天，期间可还原。\n"
+                                + "不是立即永久删除。")
+                        .setPositiveButton("移进回收站", (d2, w2) -> {
+                            boolean ok = library != null && library.trash(e);
+                            Toast.makeText(this, ok ? "已移进回收站" : "移动失败（文件不在或没有权限）",
+                                    Toast.LENGTH_LONG).show();
+                            if (ok) refreshLibrary(true);
+                        })
+                        .setNegativeButton("取消", null)
+                        .show())
                 .show();
     }
 
