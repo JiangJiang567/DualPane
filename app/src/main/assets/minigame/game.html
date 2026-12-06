@@ -17597,9 +17597,21 @@ var DPPose=(()=>{var j=Object.defineProperty,Ce=Object.defineProperties,Te=Objec
       if (btn) btn.click();
       return 'ok';
     },
+    // 0.1.147：改成幂等（已经暂停再调不会反而恢复），并补 resume ——
+    // 原生那边「开菜单先 pause、取消再 resume」原来都调 pause，靠切换次数凑，
+    // 一旦状态不同步就会把正在跑的一局暂停。
     pause: function () {
-      var b = document.getElementById('btn-pause');
-      if (b) b.click();
+      if (!game.paused) {
+        var b = document.getElementById('btn-pause');
+        if (b) b.click();
+      }
+      return game.paused ? 'paused' : 'running';
+    },
+    resume: function () {
+      if (game.paused) {
+        var b = document.getElementById('btn-pause');
+        if (b) b.click();
+      }
       return game.paused ? 'paused' : 'running';
     },
     dir: function (d) {

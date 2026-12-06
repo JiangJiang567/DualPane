@@ -936,11 +936,18 @@ public class MainActivity extends Activity {
                 // 0.1.143：一定带难度。没选过就先弹原生难度选择，不要拿默认档直接开局
                 // —— 以前这里 DP.start() 无参，玩家永远看不到难度选项。
                 // 0.1.144：用户要求「难度每局都要选」，所以每次进页面都弹，不再沿用上次。
+                // 0.1.147：只在「用户真的在上屏」时弹。上次进模拟器后回来，这里无条件弹了
+                // 一个难度框盖在画面上，用户什么都没点就被挡住 —— 改成按切屏时机问。
                 handler.postDelayed(() -> {
-                    toggleMgMenu();
-                    mgCursor = MG_I_TIER;
-                    renderMgMenu();
-                    showMgTierPicker(false);
+                    if (isFinishing() || isDestroyed()) return;
+                    mgTierAsked = false;
+                    if (showingTop && uiForeground) {
+                        enterMinigame(false);
+                    } else {
+                        // 用户还在下屏菜单（或已经去了模拟器）：静默开局，副屏照样有画面，
+                        // 但不弹任何窗。真正切到上屏时再问难度。
+                        startMiniGameSilently();
+                    }
                 }, 1200);
             }
         });
@@ -1011,6 +1018,13 @@ public class MainActivity extends Activity {
             topScreen.setTranslationZ(1f);
         }
         refreshPadHint();
+        if (showingTop) {
+            // 0.1.147：切到上屏才算「进小游戏」，这时候才问难度（后台刚开的那局先暂停）
+            handler.postDelayed(() -> enterMinigame(true), 60);
+        } else {
+            // 离开上屏就把「问过」清掉，下一局进来还会问（用户的「每局都要选」）
+            mgTierAsked = false;
+        }
     }
 
     private void refreshPadHint() {
@@ -1275,6 +1289,18 @@ public class MainActivity extends Activity {
     private int mgCardKind;
     /** 原生菜单开的时候顺手把游戏暂停，关的时候恢复，免得看排行被撞死 */
     private boolean mgPaused;
+    /**
+     * 0.1.147：难度问过没有（按「切到上屏」算一次）。
+     * 以前是在 onPageFinished 里 1.2 秒后无条件弹，用户还停在下屏菜单、
+     * 甚至已经进模拟器了，也会被一个「选择难度」挡住 —— 那是 bug，不是回到上屏的提示。
+     */
+    private boolean mgTierAsked;
+    /** 页面就绪时用户不在上屏：先用上次难度静默开局喂副屏，等真的切上来再问。 */
+    private boolean mgSilentStart;
+    /** 前台标志（onResume / onPause 维护）：后台一律不弹窗，否则会盖在模拟器上。 */
+    private boolean uiForeground;
+    /** 难度选择弹窗，onPause 时要主动关掉 */
+    private android.app.AlertDialog mgTierDlg;
 
     private static final String MG_PREF = "dp_minigame";
 
@@ -1430,6 +1456,58 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * 用户真的在看上屏（小游戏）时才走这里：开菜单 → 光标落在「难度选择」→ 弹难度。
+     * 0.1.147：以前只挪在 onPageFinished 里，于是「没操作也弹」。
+     *
+     * @param resumeIfCancel 取消时要不要让上一局接着跑（切上来时正有一局静默局在跑：要）
+     */
+    private void enterMinigame(boolean resumeIfCancel) {
+        if (!gameReady || !uiForeground || mgTierAsked) return;
+        mgTierAsked = true;
+        mgSilentStart = false;
+        openMgMenuAt(MG_I_TIER);
+        showMgTierPicker(resumeIfCancel);
+    }
+
+    /** 打开原生菜单并把光标停在某一项（幂等：已经开着也只是换光标，不会关掉） */
+    private void openMgMenuAt(int item) {
+        if (mgUi == null) return;
+        mgMenuOpen = true;
+        mgCardOpen = false;
+        mgCardKind = 0;
+        mgCursor = item;
+        renderMgMenu();
+        mgMenuCard.setVisibility(View.VISIBLE);
+        mgInfoCard.setVisibility(View.GONE);
+        mgScoreCard.setVisibility(View.GONE);
+        mgUi.setVisibility(View.VISIBLE);
+        mgUi.bringToFront();
+        if (!mgPaused) {
+            js("window.DP&&DP.pause()");
+            mgPaused = true;
+        }
+    }
+
+    /** 后台静默开一局（不弹难度），用上次选过的档，没选过就普通 */
+    private void startMiniGameSilently() {
+        if (!gameReady) return;
+        String t = mgTier();
+        if (t.isEmpty()) t = "normal";
+        mgSilentStart = true;
+        setMgTier(t);   // 菜单里的难度一栏不至于显示「未选」
+        js("window.DP&&DP.start('" + t + "')");
+    }
+
+    private void dismissTierDialog() {
+        try {
+            if (mgTierDlg != null && mgTierDlg.isShowing()) mgTierDlg.dismiss();
+        } catch (Throwable e) {
+            CrashLog.note("mg-tier-dismiss", e);
+        }
+        mgTierDlg = null;
+    }
+
     private void toggleMgMenu() {
         if (mgUi == null) return;
         if (mgMenuOpen || mgCardOpen) { closeMgAll(); return; }
@@ -1455,7 +1533,7 @@ public class MainActivity extends Activity {
         mgCardKind = 0;
         if (mgUi != null) mgUi.setVisibility(View.GONE);
         if (mgPaused) {
-            js("window.DP&&DP.pause()");
+            js("window.DP&&DP.resume()");
             mgPaused = false;
         }
     }
@@ -1558,24 +1636,41 @@ public class MainActivity extends Activity {
      * @param resumeOnCancel 取消时是否把游戏恢复运行（「重新开局」进来时要，首次进入时不要）
      */
     private void showMgTierPicker(boolean resumeOnCancel) {
+        if (isFinishing() || isDestroyed() || !uiForeground) return;
         if (resumeOnCancel) js("window.DP&&DP.pause()");
-        new android.app.AlertDialog.Builder(this)
-                .setTitle("选择难度（每局都要选）")
-                .setItems(new String[]{
-                        MG_TIER_NAMES[0], MG_TIER_NAMES[1], MG_TIER_NAMES[2]
-                }, (d, which) -> {
-                    setMgTier(MG_TIERS[which]);
-                    closeMgAll();
-                    js("window.DP&&DP.start('" + MG_TIERS[which] + "')");
-                    android.widget.Toast.makeText(this,
-                            "难度：" + mgTierLabel(), android.widget.Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("取消", (d, w) -> {
-                    closeMgAll();
-                    if (resumeOnCancel) js("window.DP&&DP.pause()");
-                })
-                .setCancelable(true)
-                .show();
+        dismissTierDialog();
+        try {
+            mgTierDlg = new android.app.AlertDialog.Builder(this)
+                    .setTitle("选择难度（每局都要选）")
+                    .setItems(new String[]{
+                            MG_TIER_NAMES[0], MG_TIER_NAMES[1], MG_TIER_NAMES[2]
+                    }, (d, which) -> {
+                        setMgTier(MG_TIERS[which]);
+                        closeMgAll();
+                        js("window.DP&&DP.start('" + MG_TIERS[which] + "')");
+                        android.widget.Toast.makeText(this,
+                                "难度：" + mgTierLabel(), android.widget.Toast.LENGTH_SHORT).show();
+                        mgTierDlg = null;
+                    })
+                    .setNegativeButton("取消", (d, w) -> {
+                        // 0.1.147：这里以前也调 DP.pause()（它其实是切换），
+                        // 结果「取消」把刚开始的一局又暂停了。改成明确 resume。
+                        closeMgAll();
+                        if (resumeOnCancel) js("window.DP&&DP.resume()");
+                        mgTierDlg = null;
+                    })
+                    .setOnCancelListener(d -> {
+                        closeMgAll();
+                        if (resumeOnCancel) js("window.DP&&DP.resume()");
+                        mgTierDlg = null;
+                    })
+                    .setCancelable(true)
+                    .show();
+        } catch (Throwable e) {
+            // 后台/窗口 token 失效时别让弹窗把整个页面带崩
+            CrashLog.note("mg-tier", e);
+            mgTierDlg = null;
+        }
     }
 
     /** 键位映射（物理键 → 小游戏动作）。从游戏内挪到菜单，游戏内只留操作键。 */
@@ -1662,9 +1757,20 @@ public class MainActivity extends Activity {
         });
         panel.addView(reset);
 
+        // 0.1.147：以前直接把整块 LinearLayout 塞进 setView，条目一多就被对话框高度裁掉，
+        // 只剩三行且滚不动。套一层 ScrollView（外加上限高度），条再多也能滑。
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.addView(panel, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
+        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.62f);
+        sv.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT, maxH));
+
         new android.app.AlertDialog.Builder(this)
                 .setTitle("小游戏键位")
-                .setView(panel)
+                .setView(sv)
                 .setPositiveButton("关闭", null)
                 .show();
     }
@@ -4987,6 +5093,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        uiForeground = true;
         refreshRemotePanel();
         refreshInputPanel();
         // 从游戏画面退回来时，预览应该立刻换成刚玩过的画面
@@ -4996,6 +5103,17 @@ public class MainActivity extends Activity {
             permAsked = false;
             refreshLibrary();
         }
+    }
+
+    /**
+     * 0.1.147：进模拟器（或按 Home）时，把还开着的「选择难度」关掉。
+     * 之前它是独立窗口，用户什么都没操作、画面切走之后还留了一层在上面。
+     */
+    @Override
+    protected void onPause() {
+        super.onPause();
+        uiForeground = false;
+        dismissTierDialog();
     }
 
     @Override
