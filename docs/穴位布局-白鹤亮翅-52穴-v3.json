@@ -1,0 +1,320 @@
+{
+ "pose": "baihe",
+ "count": 52,
+ "minDist": 4,
+ "bricks": 0,
+ "points": [
+  {
+   "name": "极泉",
+   "group": "arm",
+   "x": 47,
+   "y": 43
+  },
+  {
+   "name": "肩髃",
+   "group": "arm",
+   "x": 45,
+   "y": 40
+  },
+  {
+   "name": "臂臑",
+   "group": "arm",
+   "x": 38,
+   "y": 35
+  },
+  {
+   "name": "少海",
+   "group": "arm",
+   "x": 31,
+   "y": 31
+  },
+  {
+   "name": "曲池",
+   "group": "arm",
+   "x": 30,
+   "y": 28
+  },
+  {
+   "name": "手三里",
+   "group": "arm",
+   "x": 27,
+   "y": 29
+  },
+  {
+   "name": "内关",
+   "group": "arm",
+   "x": 19,
+   "y": 28
+  },
+  {
+   "name": "外关",
+   "group": "arm",
+   "x": 20,
+   "y": 25
+  },
+  {
+   "name": "神门",
+   "group": "arm",
+   "x": 15,
+   "y": 25
+  },
+  {
+   "name": "极泉",
+   "group": "arm",
+   "x": 68,
+   "y": 42
+  },
+  {
+   "name": "肩髃",
+   "group": "arm",
+   "x": 74,
+   "y": 45
+  },
+  {
+   "name": "臂臑",
+   "group": "arm",
+   "x": 79,
+   "y": 45
+  },
+  {
+   "name": "少海",
+   "group": "arm",
+   "x": 88,
+   "y": 44
+  },
+  {
+   "name": "曲池",
+   "group": "arm",
+   "x": 89,
+   "y": 47
+  },
+  {
+   "name": "手三里",
+   "group": "arm",
+   "x": 93,
+   "y": 39
+  },
+  {
+   "name": "内关",
+   "group": "arm",
+   "x": 94,
+   "y": 42
+  },
+  {
+   "name": "外关",
+   "group": "arm",
+   "x": 98,
+   "y": 40
+  },
+  {
+   "name": "神门",
+   "group": "arm",
+   "x": 96,
+   "y": 36
+  },
+  {
+   "name": "环跳",
+   "group": "leg",
+   "x": 53,
+   "y": 55
+  },
+  {
+   "name": "血海",
+   "group": "leg",
+   "x": 50,
+   "y": 62
+  },
+  {
+   "name": "阴陵泉",
+   "group": "leg",
+   "x": 43,
+   "y": 65
+  },
+  {
+   "name": "阳陵泉",
+   "group": "leg",
+   "x": 40,
+   "y": 66
+  },
+  {
+   "name": "足三里",
+   "group": "leg",
+   "x": 37,
+   "y": 65
+  },
+  {
+   "name": "三阴交",
+   "group": "leg",
+   "x": 29,
+   "y": 64
+  },
+  {
+   "name": "昆仑",
+   "group": "leg",
+   "x": 29,
+   "y": 60
+  },
+  {
+   "name": "环跳",
+   "group": "leg",
+   "x": 61,
+   "y": 67
+  },
+  {
+   "name": "血海",
+   "group": "leg",
+   "x": 65,
+   "y": 75
+  },
+  {
+   "name": "委中",
+   "group": "leg",
+   "x": 62,
+   "y": 84
+  },
+  {
+   "name": "阴陵泉",
+   "group": "leg",
+   "x": 66,
+   "y": 86
+  },
+  {
+   "name": "阳陵泉",
+   "group": "leg",
+   "x": 61,
+   "y": 87
+  },
+  {
+   "name": "足三里",
+   "group": "leg",
+   "x": 62,
+   "y": 90
+  },
+  {
+   "name": "承山",
+   "group": "leg",
+   "x": 63,
+   "y": 95
+  },
+  {
+   "name": "三阴交",
+   "group": "leg",
+   "x": 65,
+   "y": 100
+  },
+  {
+   "name": "昆仑",
+   "group": "leg",
+   "x": 63,
+   "y": 102
+  },
+  {
+   "name": "百会",
+   "group": "head",
+   "x": 58,
+   "y": 18
+  },
+  {
+   "name": "印堂",
+   "group": "head",
+   "x": 58,
+   "y": 22
+  },
+  {
+   "name": "人中",
+   "group": "head",
+   "x": 58,
+   "y": 26
+  },
+  {
+   "name": "承浆",
+   "group": "head",
+   "x": 58,
+   "y": 30
+  },
+  {
+   "name": "风池",
+   "group": "head",
+   "x": 61,
+   "y": 27
+  },
+  {
+   "name": "颊车",
+   "group": "head",
+   "x": 55,
+   "y": 29
+  },
+  {
+   "name": "天突",
+   "group": "neck",
+   "x": 57,
+   "y": 33
+  },
+  {
+   "name": "大椎",
+   "group": "back",
+   "x": 58,
+   "y": 36
+  },
+  {
+   "name": "肩井",
+   "group": "neck",
+   "x": 65,
+   "y": 36
+  },
+  {
+   "name": "中府",
+   "group": "chest",
+   "x": 51,
+   "y": 40
+  },
+  {
+   "name": "中府",
+   "group": "chest",
+   "x": 65,
+   "y": 40
+  },
+  {
+   "name": "期门",
+   "group": "chest",
+   "x": 51,
+   "y": 47
+  },
+  {
+   "name": "期门",
+   "group": "chest",
+   "x": 64,
+   "y": 47
+  },
+  {
+   "name": "中脘",
+   "group": "abdomen",
+   "x": 58,
+   "y": 50
+  },
+  {
+   "name": "神阙",
+   "group": "abdomen",
+   "x": 58,
+   "y": 58
+  },
+  {
+   "name": "关元",
+   "group": "abdomen",
+   "x": 58,
+   "y": 62
+  },
+  {
+   "name": "天枢",
+   "group": "abdomen",
+   "x": 54,
+   "y": 58
+  },
+  {
+   "name": "天枢",
+   "group": "abdomen",
+   "x": 62,
+   "y": 58
+  }
+ ]
+}

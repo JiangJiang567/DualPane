@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>气贯长蛇 · 白鹤亮翅 · 穴位示意</title>
+<style>
+  :root{
+    --bg:#0b1117; --panel:#121b24; --line:#22303d; --ink:#e8f1f8; --dim:#8ba3b5;
+    --gold:#ffcc66;
+  }
+  *{box-sizing:border-box;}
+  html,body{height:100%;margin:0;background:var(--bg);overflow:hidden;
+    font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;color:var(--ink);}
+  #cv{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab;}
+  #cv.dragging{cursor:grabbing;}
+  .glass{background:rgba(18,27,36,.88);border:1px solid var(--line);border-radius:12px;
+    backdrop-filter:blur(8px);box-shadow:0 8px 28px rgba(0,0,0,.45);}
+  .hud{position:fixed;left:18px;top:16px;padding:12px 14px;max-width:320px;}
+  .hud h1{margin:0 0 6px;font-size:15px;font-weight:600;letter-spacing:.5px;}
+  .hud .sub{font-size:12px;color:var(--dim);line-height:1.6;}
+  .hud .kv{display:flex;gap:14px;margin-top:8px;font-size:12px;color:var(--dim);}
+  .hud .kv b{display:block;font-size:15px;color:var(--ink);font-weight:600;}
+  .panel{position:fixed;right:18px;top:16px;padding:12px;width:230px;}
+  .row{display:flex;gap:6px;margin-bottom:8px;}
+  button{flex:1;padding:7px 0;font-size:13px;color:var(--ink);background:#1b2833;
+    border:1px solid var(--line);border-radius:8px;cursor:pointer;font-family:inherit;}
+  button:hover{background:#22323f;}
+  input[type=search]{width:100%;padding:7px 9px;font-size:13px;color:var(--ink);background:#0e161d;
+    border:1px solid var(--line);border-radius:8px;outline:none;font-family:inherit;}
+  input[type=search]::placeholder{color:#5f7486;}
+  .checks{display:grid;grid-template-columns:1fr 1fr;gap:6px 8px;margin-top:10px;font-size:12.5px;color:var(--dim);}
+  .checks label{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;}
+  .checks input{accent-color:#4dd0e1;}
+  .legend{position:fixed;left:18px;bottom:16px;padding:10px 12px;font-size:12px;}
+  .legend .items{display:flex;flex-wrap:wrap;gap:6px 14px;max-width:520px;}
+  .legend .it{display:flex;align-items:center;gap:6px;color:var(--dim);}
+  .dot{width:9px;height:9px;border-radius:50%;display:inline-block;}
+  .pos{position:fixed;right:18px;bottom:62px;font-size:12px;color:#8ba3b5;text-align:right;}
+  .hint{position:fixed;right:18px;bottom:16px;font-size:12px;color:#6d8598;text-align:right;line-height:1.7;}
+  .tip{position:fixed;pointer-events:none;padding:9px 11px;font-size:12.5px;line-height:1.6;
+    background:rgba(9,14,19,.96);border:1px solid #2c3f4f;border-radius:10px;
+    box-shadow:0 10px 30px rgba(0,0,0,.5);opacity:0;transform:translateY(4px);
+    transition:opacity .12s,transform .12s;max-width:280px;z-index:20;}
+  .tip.on{opacity:1;transform:translateY(0);}
+  .tip .nm{font-size:14px;font-weight:600;margin-bottom:2px;}
+  .tip .meta{color:var(--dim);}
+  .tip .warn{color:#ff8a80;margin-top:4px;}
+  .pin{position:fixed;right:18px;top:190px;width:230px;padding:12px;display:none;z-index:15;}
+  .pin.on{display:block;}
+  .pin .nm{font-size:16px;font-weight:600;}
+  .pin .code{color:var(--gold);font-size:12px;letter-spacing:.5px;}
+  .pin .line{font-size:12.5px;color:var(--dim);line-height:1.7;margin-top:6px;}
+  .pin .close{position:absolute;right:10px;top:8px;width:20px;height:20px;line-height:18px;
+    text-align:center;border-radius:50%;background:#1b2833;color:var(--dim);cursor:pointer;font-size:14px;}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div class="hud glass">
+  <h1>白鹤亮翅 · 穴位示意</h1>
+  <div class="sub">空关卡（无蛇）· 母版光栅 116×120 · 坐标取自原版经穴表按姿态映射</div>
+  <div class="kv">
+    <div><b id="nAcu">58</b><span>经穴</span></div>
+    <div><b id="nRew">11</b><span>奖励穴</span></div>
+    <div><b id="nCell">1738</b><span>体内格</span></div>
+    <div><b id="nNear">0</b><span>间距≤3 对</span></div>
+  </div>
+</div>
+
+<div class="panel glass">
+  <input type="search" id="q" placeholder="搜索穴位名 / 编号（如 合谷）">
+  <div class="row" style="margin-top:8px">
+    <button data-act="in">＋</button>
+    <button data-act="out">－</button>
+    <button data-act="fit">适配</button>
+  </div>
+  <div class="checks">
+    <label><input type="checkbox" id="cbGrid" checked><span>网格</span></label>
+    <label><input type="checkbox" id="cbLabel" checked><span>名称</span></label>
+    <label><input type="checkbox" id="cbReward" checked><span>奖励穴</span></label>
+    <label><input type="checkbox" id="cbNear"><span>间距≤3</span></label>
+  </div>
+</div>
+
+<div class="pin glass" id="pin">
+  <div class="close" id="pinClose">×</div>
+  <div class="nm" id="pinName"></div>
+  <div class="code" id="pinCode"></div>
+  <div class="line" id="pinMeta"></div>
+  <div class="line" id="pinNear"></div>
+</div>
+
+<div class="legend glass">
+  <div class="items" id="legendItems"></div>
+</div>
+
+<div class="pos" id="pos">—</div>
+<div class="hint">滚轮缩放 · 拖动平移 · 双击适配<br>点击穴位固定信息 · Esc 取消</div>
+<div class="tip" id="tip"></div>
+
+<script>
+const DATA = {"pose":"baihe","poseName":"白鹤亮翅","cols":116,"rows":120,"cells":[[55,15],[56,15],[57,15],[58,15],[59,15],[60,15],[54,16],[55,16],[56,16],[57,16],[58,16],[59,16],[60,16],[61,16],[53,17],[54,17],[55,17],[56,17],[57,17],[58,17],[59,17],[60,17],[61,17],[62,17],[53,18],[54,18],[55,18],[56,18],[57,18],[58,18],[59,18],[60,18],[61,18],[62,18],[53,19],[54,19],[55,19],[56,19],[57,19],[58,19],[59,19],[60,19],[61,19],[62,19],[53,20],[54,20],[55,20],[56,20],[57,20],[58,20],[59,20],[60,20],[61,20],[62,20],[19,21],[20,21],[53,21],[54,21],[55,21],[56,21],[57,21],[58,21],[59,21],[60,21],[61,21],[62,21],[19,22],[20,22],[21,22],[53,22],[54,22],[55,22],[56,22],[57,22],[58,22],[59,22],[60,22],[61,22],[62,22],[10,23],[11,23],[12,23],[13,23],[14,23],[20,23],[21,23],[22,23],[53,23],[54,23],[55,23],[56,23],[57,23],[58,23],[59,23],[60,23],[61,23],[62,23],[15,24],[16,24],[17,24],[18,24],[19,24],[20,24],[21,24],[22,24],[53,24],[54,24],[55,24],[56,24],[57,24],[58,24],[59,24],[60,24],[61,24],[62,24],[9,25],[10,25],[11,25],[12,25],[13,25],[14,25],[15,25],[16,25],[17,25],[18,25],[19,25],[20,25],[21,25],[22,25],[23,25],[24,25],[53,25],[54,25],[55,25],[56,25],[57,25],[58,25],[59,25],[60,25],[61,25],[62,25],[15,26],[16,26],[17,26],[18,26],[19,26],[20,26],[21,26],[22,26],[23,26],[24,26],[25,26],[26,26],[27,26],[53,26],[54,26],[55,26],[56,26],[57,26],[58,26],[59,26],[60,26],[61,26],[62,26],[9,27],[10,27],[11,27],[12,27],[13,27],[14,27],[15,27],[16,27],[17,27],[18,27],[19,27],[20,27],[21,27],[22,27],[23,27],[24,27],[25,27],[26,27],[27,27],[28,27],[29,27],[30,27],[31,27],[32,27],[33,27],[53,27],[54,27],[55,27],[56,27],[57,27],[58,27],[59,27],[60,27],[61,27],[62,27],[15,28],[16,28],[17,28],[18,28],[19,28],[20,28],[21,28],[22,28],[23,28],[24,28],[25,28],[26,28],[27,28],[28,28],[29,28],[30,28],[31,28],[32,28],[33,28],[34,28],[35,28],[53,28],[54,28],[55,28],[56,28],[57,28],[58,28],[59,28],[60,28],[61,28],[62,28],[9,29],[10,29],[11,29],[12,29],[13,29],[14,29],[15,29],[16,29],[17,29],[18,29],[19,29],[20,29],[21,29],[22,29],[24,29],[25,29],[26,29],[27,29],[28,29],[29,29],[30,29],[31,29],[32,29],[33,29],[34,29],[35,29],[36,29],[54,29],[55,29],[56,29],[57,29],[58,29],[59,29],[60,29],[61,29],[25,30],[26,30],[27,30],[28,30],[29,30],[30,30],[31,30],[32,30],[33,30],[34,30],[35,30],[36,30],[37,30],[38,30],[55,30],[56,30],[57,30],[58,30],[59,30],[60,30],[26,31],[27,31],[28,31],[29,31],[30,31],[31,31],[32,31],[33,31],[34,31],[35,31],[36,31],[37,31],[38,31],[39,31],[55,31],[56,31],[57,31],[58,31],[59,31],[60,31],[30,32],[31,32],[32,32],[33,32],[34,32],[35,32],[36,32],[37,32],[38,32],[39,32],[40,32],[41,32],[55,32],[56,32],[57,32],[58,32],[59,32],[60,32],[100,32],[101,32],[32,33],[33,33],[34,33],[35,33],[36,33],[37,33],[38,33],[39,33],[40,33],[41,33],[42,33],[55,33],[56,33],[57,33],[58,33],[59,33],[60,33],[99,33],[33,34],[34,34],[35,34],[36,34],[37,34],[38,34],[39,34],[40,34],[41,34],[42,34],[43,34],[44,34],[48,34],[49,34],[50,34],[51,34],[52,34],[53,34],[54,34],[55,34],[56,34],[57,34],[58,34],[59,34],[60,34],[61,34],[62,34],[63,34],[64,34],[65,34],[66,34],[67,34],[97,34],[98,34],[101,34],[102,34],[35,35],[36,35],[37,35],[38,35],[39,35],[40,35],[41,35],[42,35],[43,35],[44,35],[45,35],[47,35],[48,35],[49,35],[50,35],[51,35],[52,35],[53,35],[54,35],[55,35],[56,35],[57,35],[58,35],[59,35],[60,35],[61,35],[62,35],[63,35],[64,35],[65,35],[66,35],[67,35],[68,35],[91,35],[92,35],[96,35],[97,35],[99,35],[100,35],[103,35],[37,36],[38,36],[39,36],[40,36],[41,36],[42,36],[43,36],[44,36],[45,36],[46,36],[47,36],[48,36],[49,36],[50,36],[51,36],[52,36],[53,36],[54,36],[55,36],[56,36],[57,36],[58,36],[59,36],[60,36],[61,36],[62,36],[63,36],[64,36],[65,36],[66,36],[67,36],[68,36],[69,36],[91,36],[92,36],[95,36],[96,36],[97,36],[98,36],[102,36],[38,37],[39,37],[40,37],[41,37],[42,37],[43,37],[44,37],[45,37],[46,37],[47,37],[48,37],[49,37],[50,37],[51,37],[52,37],[53,37],[54,37],[55,37],[56,37],[57,37],[58,37],[59,37],[60,37],[61,37],[62,37],[63,37],[64,37],[65,37],[66,37],[67,37],[68,37],[69,37],[90,37],[91,37],[92,37],[93,37],[94,37],[95,37],[96,37],[97,37],[98,37],[100,37],[101,37],[104,37],[40,38],[41,38],[42,38],[43,38],[44,38],[45,38],[46,38],[47,38],[48,38],[49,38],[50,38],[51,38],[52,38],[53,38],[54,38],[55,38],[56,38],[57,38],[58,38],[59,38],[60,38],[61,38],[62,38],[63,38],[64,38],[65,38],[66,38],[67,38],[68,38],[69,38],[70,38],[71,38],[90,38],[91,38],[92,38],[93,38],[94,38],[95,38],[96,38],[97,38],[98,38],[99,38],[102,38],[103,38],[41,39],[42,39],[43,39],[44,39],[45,39],[46,39],[47,39],[48,39],[49,39],[50,39],[51,39],[52,39],[53,39],[54,39],[55,39],[56,39],[57,39],[58,39],[59,39],[60,39],[61,39],[62,39],[63,39],[64,39],[65,39],[66,39],[67,39],[68,39],[69,39],[70,39],[71,39],[72,39],[73,39],[91,39],[92,39],[93,39],[94,39],[95,39],[96,39],[97,39],[98,39],[99,39],[101,39],[43,40],[44,40],[45,40],[46,40],[47,40],[48,40],[49,40],[50,40],[51,40],[52,40],[53,40],[54,40],[55,40],[56,40],[57,40],[58,40],[59,40],[60,40],[61,40],[62,40],[63,40],[64,40],[65,40],[66,40],[67,40],[68,40],[69,40],[70,40],[71,40],[72,40],[73,40],[74,40],[90,40],[91,40],[92,40],[93,40],[94,40],[95,40],[96,40],[97,40],[98,40],[99,40],[44,41],[45,41],[46,41],[47,41],[48,41],[49,41],[50,41],[51,41],[52,41],[53,41],[54,41],[55,41],[56,41],[57,41],[58,41],[59,41],[60,41],[61,41],[62,41],[63,41],[64,41],[65,41],[66,41],[67,41],[68,41],[69,41],[70,41],[71,41],[72,41],[73,41],[74,41],[75,41],[76,41],[89,41],[90,41],[91,41],[92,41],[93,41],[94,41],[95,41],[96,41],[97,41],[98,41],[45,42],[46,42],[47,42],[48,42],[49,42],[50,42],[51,42],[52,42],[53,42],[54,42],[55,42],[56,42],[57,42],[58,42],[59,42],[60,42],[61,42],[62,42],[63,42],[64,42],[65,42],[66,42],[67,42],[68,42],[69,42],[70,42],[71,42],[72,42],[73,42],[74,42],[75,42],[76,42],[77,42],[78,42],[89,42],[90,42],[91,42],[92,42],[93,42],[94,42],[95,42],[96,42],[45,43],[46,43],[47,43],[48,43],[49,43],[50,43],[51,43],[52,43],[53,43],[54,43],[55,43],[56,43],[57,43],[58,43],[59,43],[60,43],[61,43],[62,43],[63,43],[64,43],[65,43],[66,43],[67,43],[68,43],[69,43],[70,43],[71,43],[72,43],[73,43],[74,43],[75,43],[76,43],[77,43],[78,43],[79,43],[80,43],[88,43],[89,43],[90,43],[91,43],[92,43],[93,43],[94,43],[47,44],[50,44],[51,44],[52,44],[53,44],[54,44],[55,44],[56,44],[57,44],[58,44],[59,44],[60,44],[61,44],[62,44],[63,44],[64,44],[65,44],[68,44],[70,44],[71,44],[72,44],[73,44],[74,44],[75,44],[76,44],[77,44],[78,44],[79,44],[80,44],[81,44],[82,44],[87,44],[88,44],[89,44],[90,44],[91,44],[50,45],[51,45],[52,45],[53,45],[54,45],[55,45],[56,45],[57,45],[58,45],[59,45],[60,45],[61,45],[62,45],[63,45],[64,45],[65,45],[72,45],[73,45],[74,45],[75,45],[76,45],[77,45],[78,45],[79,45],[80,45],[81,45],[82,45],[83,45],[84,45],[86,45],[87,45],[88,45],[89,45],[90,45],[91,45],[50,46],[51,46],[52,46],[53,46],[54,46],[55,46],[56,46],[57,46],[58,46],[59,46],[60,46],[61,46],[62,46],[63,46],[64,46],[65,46],[74,46],[75,46],[76,46],[77,46],[78,46],[79,46],[80,46],[81,46],[82,46],[83,46],[84,46],[85,46],[86,46],[87,46],[88,46],[89,46],[90,46],[91,46],[50,47],[51,47],[52,47],[53,47],[54,47],[55,47],[56,47],[57,47],[58,47],[59,47],[60,47],[61,47],[62,47],[63,47],[64,47],[65,47],[76,47],[77,47],[78,47],[79,47],[80,47],[81,47],[82,47],[83,47],[84,47],[85,47],[86,47],[87,47],[88,47],[89,47],[90,47],[51,48],[52,48],[53,48],[54,48],[55,48],[56,48],[57,48],[58,48],[59,48],[60,48],[61,48],[62,48],[63,48],[64,48],[78,48],[79,48],[80,48],[81,48],[82,48],[83,48],[84,48],[85,48],[86,48],[87,48],[88,48],[89,48],[32,49],[33,49],[51,49],[52,49],[53,49],[54,49],[55,49],[56,49],[57,49],[58,49],[59,49],[60,49],[61,49],[62,49],[63,49],[64,49],[79,49],[80,49],[81,49],[82,49],[83,49],[84,49],[85,49],[86,49],[87,49],[88,49],[30,50],[31,50],[32,50],[33,50],[34,50],[35,50],[52,50],[53,50],[54,50],[55,50],[56,50],[57,50],[58,50],[59,50],[60,50],[61,50],[62,50],[63,50],[80,50],[81,50],[82,50],[83,50],[84,50],[85,50],[86,50],[87,50],[28,51],[29,51],[30,51],[31,51],[32,51],[33,51],[34,51],[53,51],[54,51],[55,51],[56,51],[57,51],[58,51],[59,51],[60,51],[61,51],[62,51],[82,51],[83,51],[84,51],[85,51],[86,51],[87,51],[27,52],[28,52],[29,52],[30,52],[31,52],[32,52],[33,52],[52,52],[53,52],[54,52],[55,52],[56,52],[57,52],[58,52],[59,52],[60,52],[61,52],[62,52],[63,52],[84,52],[85,52],[27,53],[28,53],[29,53],[30,53],[31,53],[32,53],[52,53],[53,53],[54,53],[55,53],[56,53],[57,53],[58,53],[59,53],[60,53],[61,53],[62,53],[63,53],[27,54],[28,54],[29,54],[30,54],[31,54],[32,54],[52,54],[53,54],[54,54],[55,54],[56,54],[57,54],[58,54],[59,54],[60,54],[61,54],[62,54],[63,54],[27,55],[28,55],[29,55],[30,55],[31,55],[32,55],[52,55],[53,55],[54,55],[55,55],[56,55],[57,55],[58,55],[59,55],[60,55],[61,55],[62,55],[63,55],[27,56],[28,56],[29,56],[30,56],[31,56],[32,56],[52,56],[53,56],[54,56],[55,56],[56,56],[57,56],[58,56],[59,56],[60,56],[61,56],[62,56],[63,56],[27,57],[28,57],[29,57],[30,57],[31,57],[32,57],[52,57],[53,57],[54,57],[55,57],[56,57],[57,57],[58,57],[59,57],[60,57],[61,57],[62,57],[63,57],[27,58],[28,58],[29,58],[30,58],[31,58],[32,58],[50,58],[51,58],[52,58],[53,58],[54,58],[55,58],[56,58],[57,58],[58,58],[59,58],[60,58],[61,58],[62,58],[63,58],[64,58],[65,58],[28,59],[29,59],[30,59],[31,59],[32,59],[50,59],[51,59],[52,59],[53,59],[54,59],[55,59],[56,59],[57,59],[58,59],[59,59],[60,59],[61,59],[62,59],[63,59],[64,59],[65,59],[28,60],[29,60],[30,60],[31,60],[32,60],[33,60],[50,60],[51,60],[52,60],[53,60],[54,60],[55,60],[56,60],[57,60],[58,60],[59,60],[60,60],[61,60],[62,60],[63,60],[64,60],[65,60],[28,61],[29,61],[30,61],[31,61],[32,61],[33,61],[49,61],[50,61],[51,61],[52,61],[53,61],[54,61],[55,61],[56,61],[57,61],[58,61],[59,61],[60,61],[61,61],[62,61],[63,61],[64,61],[65,61],[66,61],[28,62],[29,62],[30,62],[31,62],[32,62],[33,62],[49,62],[50,62],[51,62],[52,62],[53,62],[54,62],[55,62],[56,62],[57,62],[58,62],[59,62],[60,62],[61,62],[62,62],[63,62],[64,62],[65,62],[66,62],[28,63],[29,63],[30,63],[31,63],[32,63],[33,63],[42,63],[43,63],[44,63],[45,63],[46,63],[47,63],[48,63],[49,63],[50,63],[51,63],[52,63],[53,63],[54,63],[55,63],[56,63],[57,63],[58,63],[59,63],[60,63],[61,63],[62,63],[63,63],[64,63],[65,63],[66,63],[28,64],[29,64],[30,64],[31,64],[32,64],[33,64],[34,64],[35,64],[36,64],[37,64],[38,64],[39,64],[40,64],[41,64],[42,64],[43,64],[44,64],[45,64],[46,64],[47,64],[48,64],[49,64],[50,64],[51,64],[52,64],[53,64],[54,64],[55,64],[56,64],[57,64],[58,64],[59,64],[60,64],[61,64],[62,64],[63,64],[64,64],[65,64],[66,64],[29,65],[30,65],[31,65],[32,65],[33,65],[34,65],[35,65],[36,65],[37,65],[38,65],[39,65],[40,65],[41,65],[42,65],[43,65],[44,65],[45,65],[46,65],[47,65],[48,65],[49,65],[50,65],[51,65],[52,65],[53,65],[54,65],[55,65],[56,65],[57,65],[58,65],[59,65],[60,65],[61,65],[62,65],[63,65],[64,65],[65,65],[66,65],[29,66],[30,66],[31,66],[32,66],[33,66],[34,66],[35,66],[36,66],[37,66],[38,66],[39,66],[40,66],[41,66],[42,66],[43,66],[44,66],[45,66],[46,66],[47,66],[48,66],[49,66],[50,66],[51,66],[52,66],[53,66],[54,66],[55,66],[56,66],[57,66],[58,66],[59,66],[60,66],[61,66],[62,66],[63,66],[64,66],[65,66],[66,66],[28,67],[29,67],[30,67],[31,67],[32,67],[33,67],[34,67],[35,67],[36,67],[37,67],[38,67],[39,67],[40,67],[41,67],[42,67],[43,67],[44,67],[45,67],[46,67],[47,67],[48,67],[49,67],[50,67],[51,67],[52,67],[53,67],[54,67],[55,67],[56,67],[57,67],[58,67],[59,67],[60,67],[61,67],[62,67],[63,67],[64,67],[65,67],[66,67],[28,68],[29,68],[30,68],[31,68],[32,68],[33,68],[34,68],[35,68],[36,68],[37,68],[38,68],[39,68],[40,68],[41,68],[42,68],[43,68],[44,68],[45,68],[46,68],[47,68],[48,68],[49,68],[50,68],[51,68],[52,68],[53,68],[54,68],[55,68],[59,68],[60,68],[61,68],[62,68],[63,68],[64,68],[65,68],[66,68],[28,69],[29,69],[30,69],[31,69],[32,69],[33,69],[34,69],[35,69],[36,69],[37,69],[38,69],[39,69],[40,69],[41,69],[42,69],[43,69],[44,69],[45,69],[46,69],[47,69],[48,69],[49,69],[50,69],[51,69],[52,69],[53,69],[60,69],[61,69],[62,69],[63,69],[64,69],[65,69],[66,69],[29,70],[30,70],[31,70],[32,70],[33,70],[34,70],[35,70],[36,70],[37,70],[38,70],[39,70],[40,70],[41,70],[42,70],[43,70],[44,70],[60,70],[61,70],[62,70],[63,70],[64,70],[65,70],[66,70],[30,71],[31,71],[32,71],[33,71],[34,71],[35,71],[36,71],[60,71],[61,71],[62,71],[63,71],[64,71],[65,71],[66,71],[60,72],[61,72],[62,72],[63,72],[64,72],[65,72],[66,72],[60,73],[61,73],[62,73],[63,73],[64,73],[65,73],[66,73],[60,74],[61,74],[62,74],[63,74],[64,74],[65,74],[66,74],[60,75],[61,75],[62,75],[63,75],[64,75],[65,75],[66,75],[60,76],[61,76],[62,76],[63,76],[64,76],[65,76],[66,76],[60,77],[61,77],[62,77],[63,77],[64,77],[65,77],[66,77],[60,78],[61,78],[62,78],[63,78],[64,78],[65,78],[66,78],[60,79],[61,79],[62,79],[63,79],[64,79],[65,79],[66,79],[60,80],[61,80],[62,80],[63,80],[64,80],[65,80],[66,80],[60,81],[61,81],[62,81],[63,81],[64,81],[65,81],[66,81],[60,82],[61,82],[62,82],[63,82],[64,82],[65,82],[66,82],[60,83],[61,83],[62,83],[63,83],[64,83],[65,83],[66,83],[67,83],[60,84],[61,84],[62,84],[63,84],[64,84],[65,84],[66,84],[67,84],[60,85],[61,85],[62,85],[63,85],[64,85],[65,85],[66,85],[67,85],[60,86],[61,86],[62,86],[63,86],[64,86],[65,86],[66,86],[67,86],[60,87],[61,87],[62,87],[63,87],[64,87],[65,87],[66,87],[67,87],[60,88],[61,88],[62,88],[63,88],[64,88],[65,88],[66,88],[61,89],[62,89],[63,89],[64,89],[65,89],[66,89],[61,90],[62,90],[63,90],[64,90],[65,90],[66,90],[61,91],[62,91],[63,91],[64,91],[65,91],[66,91],[61,92],[62,92],[63,92],[64,92],[65,92],[66,92],[61,93],[62,93],[63,93],[64,93],[65,93],[66,93],[61,94],[62,94],[63,94],[64,94],[65,94],[66,94],[61,95],[62,95],[63,95],[64,95],[65,95],[66,95],[61,96],[62,96],[63,96],[64,96],[65,96],[66,96],[61,97],[62,97],[63,97],[64,97],[65,97],[66,97],[61,98],[62,98],[63,98],[64,98],[65,98],[66,98],[61,99],[62,99],[63,99],[64,99],[65,99],[66,99],[61,100],[62,100],[63,100],[64,100],[65,100],[66,100],[62,101],[63,101],[64,101],[65,101],[66,101],[67,101],[68,101],[62,102],[63,102],[64,102],[65,102],[66,102],[67,102],[68,102],[69,102],[62,103],[63,103],[64,103],[65,103],[66,103],[67,103],[68,103],[69,103],[70,103],[64,104],[65,104],[66,104],[67,104],[68,104],[69,104]],"acus":[{"id":"baihui","name":"百会","group":"head","x":58,"y":18},{"id":"yintang","name":"印堂","group":"head","x":58,"y":23},{"id":"renzhong","name":"人中","group":"head","x":58,"y":27},{"id":"chengjiang","name":"承浆","group":"head","x":58,"y":28},{"id":"fengchi","name":"风池","group":"head","x":55,"y":28},{"id":"cuanzhu","name":"攒竹","group":"head","x":56,"y":22},{"id":"sibai","name":"四白","group":"head","x":56,"y":24},{"id":"yingxiang","name":"迎香","group":"head","x":58,"y":25},{"id":"tinggong","name":"听宫","group":"head","x":54,"y":26},{"id":"jiache","name":"颊车","group":"head","x":54,"y":28},{"id":"tiantu","name":"天突","group":"neck","x":58,"y":33},{"id":"jianjing","name":"肩井","group":"neck","x":58,"y":34},{"id":"zhongfuL","name":"中府","group":"chest","x":54,"y":39},{"id":"zhongfuR","name":"中府","group":"chest","x":61,"y":39},{"id":"shufu","name":"俞府","group":"chest","x":56,"y":37},{"id":"qimenL","name":"期门","group":"chest","x":53,"y":46},{"id":"qimenR","name":"期门","group":"chest","x":62,"y":46},{"id":"zhongwan","name":"中脘","group":"abdomen","x":58,"y":54},{"id":"shenque","name":"神阙","group":"abdomen","x":58,"y":60},{"id":"guanyuan","name":"关元","group":"abdomen","x":58,"y":63},{"id":"zhongji","name":"中极","group":"abdomen","x":58,"y":65},{"id":"tianshuL","name":"天枢","group":"abdomen","x":55,"y":60},{"id":"tianshuR","name":"天枢","group":"abdomen","x":60,"y":60},{"id":"dazhui","name":"大椎","group":"back","x":58,"y":35},{"id":"feishu","name":"肺俞","group":"back","x":58,"y":42},{"id":"xinshu","name":"心俞","group":"back","x":58,"y":45},{"id":"ganshu","name":"肝俞","group":"back","x":58,"y":48},{"id":"gaohuang","name":"膏肓","group":"back","x":58,"y":51},{"id":"shenshu","name":"肾俞","group":"back","x":58,"y":55},{"id":"mingmen","name":"命门","group":"back","x":58,"y":57},{"id":"jianyuL","name":"肩髃","group":"arm","x":49,"y":35},{"id":"jianyuR","name":"肩髃","group":"arm","x":66,"y":35},{"id":"jiquanL","name":"极泉","group":"arm","x":48,"y":35},{"id":"jiquanR","name":"极泉","group":"arm","x":66,"y":36},{"id":"quchiL","name":"曲池","group":"arm","x":44,"y":35},{"id":"quchiR","name":"曲池","group":"arm","x":71,"y":39},{"id":"shaohaiL","name":"少海","group":"arm","x":41,"y":33},{"id":"shaohaiR","name":"少海","group":"arm","x":66,"y":39},{"id":"neiguanL","name":"内关","group":"arm","x":42,"y":34},{"id":"neiguanR","name":"内关","group":"arm","x":71,"y":42},{"id":"shenmenL","name":"神门","group":"arm","x":43,"y":35},{"id":"shenmenR","name":"神门","group":"arm","x":71,"y":43},{"id":"huantiaoL","name":"环跳","group":"leg","x":52,"y":58},{"id":"huantiaoR","name":"环跳","group":"leg","x":61,"y":68},{"id":"xuehaiL","name":"血海","group":"leg","x":51,"y":59},{"id":"xuehaiR","name":"血海","group":"leg","x":61,"y":76},{"id":"zusanliL","name":"足三里","group":"leg","x":52,"y":60},{"id":"zusanliR","name":"足三里","group":"leg","x":61,"y":80},{"id":"yinlingquanL","name":"阴陵泉","group":"leg","x":52,"y":59},{"id":"yinlingquanR","name":"阴陵泉","group":"leg","x":61,"y":82},{"id":"yanglingquanL","name":"阳陵泉","group":"leg","x":52,"y":61},{"id":"yanglingquanR","name":"阳陵泉","group":"leg","x":61,"y":83},{"id":"sanyinjiaoL","name":"三阴交","group":"leg","x":49,"y":66},{"id":"sanyinjiaoR","name":"三阴交","group":"leg","x":62,"y":93},{"id":"kunlunL","name":"昆仑","group":"leg","x":49,"y":67},{"id":"kunlunR","name":"昆仑","group":"leg","x":62,"y":95},{"id":"weizhong","name":"委中","group":"hip","x":61,"y":79},{"id":"chengshan","name":"承山","group":"hip","x":61,"y":88}],"rewards":[{"id":"taiyang","name":"太阳","part":"head","x":58,"y":20},{"id":"danZhong","name":"膻中","part":"torso","x":58,"y":43},{"id":"qiHai","name":"气海","part":"torso","x":58,"y":56},{"id":"hegu","name":"合谷","part":"handL","x":21,"y":26},{"id":"waiguan","name":"外关","part":"armLL","x":29,"y":28},{"id":"laogong","name":"劳宫","part":"handR","x":94,"y":40},{"id":"houxi","name":"后溪","part":"armLR","x":88,"y":45},{"id":"yongquan","name":"涌泉","part":"footL","x":30,"y":52},{"id":"taixi","name":"太溪","part":"legLL","x":30,"y":65},{"id":"taichong","name":"太冲","part":"footR","x":66,"y":102},{"id":"zhaohai","name":"照海","part":"legLR","x":64,"y":98}]};
+
+const GROUP_COLOR = {
+  head:'#ff9f7a', neck:'#ffd166', chest:'#7ec8e3', abdomen:'#9ae66e',
+  back:'#b39ddb', arm:'#4dd0e1', leg:'#f6a35c', hip:'#cfd8dc'
+};
+const GROUP_NAME = {
+  head:'头面', neck:'颈项', chest:'胸', abdomen:'腹',
+  back:'背腰', arm:'上肢', leg:'下肢', hip:'髋'
+};
+const MERIDIAN_NAME = {
+  LU:'手太阴肺经', LI:'手阳明大肠经', ST:'足阳明胃经', SP:'足太阴脾经',
+  HT:'手少阴心经', SI:'手太阳小肠经', BL:'足太阳膀胱经', KI:'足少阴肾经',
+  PC:'手厥阴心包经', TE:'手少阳三焦经', GB:'足少阳胆经', LR:'足厥阴肝经',
+  CV:'任脉', GV:'督脉', EX:'经外奇穴'
+};
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const tip = document.getElementById('tip');
+const pinEl = document.getElementById('pin');
+
+const cells = DATA.cells;
+let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+for (const [x, y] of cells) {
+  if (x < minX) minX = x; if (x > maxX) maxX = x;
+  if (y < minY) minY = y; if (y > maxY) maxY = y;
+}
+const cellSet = new Set(cells.map(([x, y]) => x + ',' + y));
+
+const acus = DATA.acus.map((a, i) => ({ ...a, idx: i + 1 }));
+const rewards = DATA.rewards.map((r, i) => ({ ...r, idx: i + 1 }));
+
+// 最近邻（经穴之间，曼哈顿距离）
+function nearestOf(a) {
+  let best = null, bd = 1e9;
+  for (const b of acus) {
+    if (b === a) continue;
+    const d = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+    if (d < bd) { bd = d; best = b; }
+  }
+  return { d: bd, p: best };
+}
+for (const a of acus) { const n = nearestOf(a); a.nd = n.d; a.np = n.p; }
+const nearPairs = [];
+for (let i = 0; i < acus.length; i++) {
+  for (let j = i + 1; j < acus.length; j++) {
+    const d = Math.abs(acus[i].x - acus[j].x) + Math.abs(acus[i].y - acus[j].y);
+    if (d <= 3) nearPairs.push([acus[i], acus[j], d]);
+  }
+}
+document.getElementById('nAcu').textContent = acus.length;
+document.getElementById('nRew').textContent = rewards.length;
+document.getElementById('nCell').textContent = cells.length;
+document.getElementById('nNear').textContent = nearPairs.length;
+
+// 图例
+const legend = document.getElementById('legendItems');
+const groupCount = {};
+for (const a of acus) groupCount[a.group] = (groupCount[a.group] || 0) + 1;
+for (const [g, c] of Object.entries(GROUP_NAME)) {
+  const el = document.createElement('div');
+  el.className = 'it';
+  el.innerHTML = '<span class="dot" style="background:' + GROUP_COLOR[g] + '"></span><span>' + c + ' ' + (groupCount[g] || 0) + '</span>';
+  legend.appendChild(el);
+}
+const rewIt = document.createElement('div');
+rewIt.className = 'it';
+rewIt.innerHTML = '<span class="dot" style="background:#ffcc66;border-radius:2px;transform:rotate(45deg)"></span><span>奖励穴 ' + rewards.length + '</span>';
+legend.appendChild(rewIt);
+
+// 视图
+const view = { s: 8, ox: 0, oy: 0 };
+let W = 0, H = 0, dpr = Math.min(window.devicePixelRatio || 1, 2);
+let hover = null, pinned = null, query = '';
+let showGrid = true, showLabel = true, showReward = true, showNear = false;
+
+function resize() {
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  draw();
+}
+function fit() {
+  const bw = maxX - minX + 1, bh = maxY - minY + 1;
+  const s = Math.min((W - 180) / bw, (H - 120) / bh);
+  view.s = Math.max(1.2, Math.min(s, 30));
+  view.ox = minX - (W / view.s - bw) / 2;
+  view.oy = minY - (H / view.s - bh) / 2 + 8;
+  draw();
+}
+function zoomAt(cx, cy, factor) {
+  const ns = Math.max(1.2, Math.min(80, view.s * factor));
+  const wx = view.ox + cx / view.s, wy = view.oy + cy / view.s;
+  view.s = ns;
+  view.ox = wx - cx / ns; view.oy = wy - cy / ns;
+  draw();
+}
+
+function sx(x) { return (x - view.ox) * view.s; }
+function sy(y) { return (y - view.oy) * view.s; }
+
+let raf = 0;
+function draw() {
+  if (raf) return;
+  raf = requestAnimationFrame(render);
+}
+function render() {
+  raf = 0;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  // 背景
+  const g = ctx.createRadialGradient(W * 0.5, H * 0.45, 40, W * 0.5, H * 0.5, Math.max(W, H) * 0.8);
+  g.addColorStop(0, '#111b24'); g.addColorStop(1, '#080d12');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+  const s = view.s;
+  const x0 = Math.max(minX, Math.floor(view.ox) - 1);
+  const y0 = Math.max(minY, Math.floor(view.oy) - 1);
+  const x1 = Math.min(maxX + 1, Math.ceil(view.ox + W / s) + 1);
+  const y1 = Math.min(maxY + 1, Math.ceil(view.oy + H / s) + 1);
+
+  // 网格
+  if (showGrid) {
+    ctx.lineWidth = 1;
+    const step = s >= 14 ? 1 : s >= 6 ? 5 : 10;
+    for (let x = Math.floor(x0 / step) * step; x <= x1; x += step) {
+      const px = Math.round(sx(x)) + .5;
+      ctx.strokeStyle = (x % (step * 5) === 0) ? 'rgba(90,140,170,.18)' : 'rgba(90,140,170,.07)';
+      ctx.beginPath(); ctx.moveTo(px, sy(y0)); ctx.lineTo(px, sy(y1)); ctx.stroke();
+    }
+    for (let y = Math.floor(y0 / step) * step; y <= y1; y += step) {
+      const py = Math.round(sy(y)) + .5;
+      ctx.strokeStyle = (y % (step * 5) === 0) ? 'rgba(90,140,170,.18)' : 'rgba(90,140,170,.07)';
+      ctx.beginPath(); ctx.moveTo(sx(x0), py); ctx.lineTo(sx(x1), py); ctx.stroke();
+    }
+  }
+
+  // 身体
+  const inset = s >= 4 ? Math.min(0.6, s * 0.03) : 0;
+  const bodyGrad = ctx.createLinearGradient(sx(0), sy(minY), sx(0), sy(maxY + 1));
+  bodyGrad.addColorStop(0, '#2a3d4e');
+  bodyGrad.addColorStop(0.55, '#22313e');
+  bodyGrad.addColorStop(1, '#1a2632');
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  for (const [x, y] of cells) {
+    if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+    ctx.rect(sx(x) + inset, sy(y) + inset, s - inset * 2, s - inset * 2);
+  }
+  ctx.fill();
+
+  // 只描外轮廓：四邻有一格不在体内就画这条边
+  ctx.strokeStyle = 'rgba(128,205,235,.5)';
+  ctx.lineWidth = Math.max(1, Math.min(1.8, s * 0.1));
+  ctx.beginPath();
+  for (const [x, y] of cells) {
+    if (x < x0 - 1 || x > x1 + 1 || y < y0 - 1 || y > y1 + 1) continue;
+    const px = sx(x), py = sy(y), ex = px + s, ey = py + s;
+    if (!cellSet.has(x + ',' + (y - 1))) { ctx.moveTo(px, py); ctx.lineTo(ex, py); }
+    if (!cellSet.has(x + ',' + (y + 1))) { ctx.moveTo(px, ey); ctx.lineTo(ex, ey); }
+    if (!cellSet.has((x - 1) + ',' + y)) { ctx.moveTo(px, py); ctx.lineTo(px, ey); }
+    if (!cellSet.has((x + 1) + ',' + y)) { ctx.moveTo(ex, py); ctx.lineTo(ex, ey); }
+  }
+  ctx.stroke();
+
+  // 间距告警
+  if (showNear) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,110,110,.72)';
+    ctx.lineWidth = Math.max(1, Math.min(2, s * 0.12));
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    for (const [a, b] of nearPairs) {
+      ctx.moveTo(sx(a.x + .5), sy(a.y + .5));
+      ctx.lineTo(sx(b.x + .5), sy(b.y + .5));
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 奖励穴
+  if (showReward) {
+    for (const r of rewards) {
+      const px = sx(r.x + .5), py = sy(r.y + .5);
+      if (px < -20 || px > W + 20 || py < -20 || py > H + 20) continue;
+      const rr = Math.max(3.2, s * 0.42);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = 'rgba(255,204,102,.18)';
+      ctx.strokeStyle = '#ffcc66';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.rect(-rr, -rr, rr * 2, rr * 2);
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+      if (s >= 7) {
+        ctx.fillStyle = '#ffcc66';
+        ctx.font = '600 ' + Math.min(11, Math.max(9, s * 0.72)) + 'px "PingFang SC","Microsoft YaHei",sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('★', px, py + .5);
+      }
+    }
+  }
+
+  // 经穴
+  const labelBoxes = [];
+  const labelFont = Math.min(13, Math.max(10, s * 0.78));
+  for (const a of acus) {
+    const px = sx(a.x + .5), py = sy(a.y + .5);
+    if (px < -30 || px > W + 30 || py < -30 || py > H + 30) continue;
+    const col = GROUP_COLOR[a.group] || '#9fb3c4';
+    const r = Math.max(3.2, s * 0.4);
+    const isHover = hover && hover.type === 'acu' && hover.obj === a;
+    const isPin = pinned && pinned.type === 'acu' && pinned.obj === a;
+    const isHit = query && (a.name.includes(query) || String(a.idx) === query || (a.code || '').toLowerCase().includes(query.toLowerCase()));
+
+    ctx.beginPath(); ctx.arc(px, py, r + (isHover || isPin ? 3.2 : 0), 0, Math.PI * 2);
+    ctx.fillStyle = col + (isHover || isPin ? '55' : '22');
+    ctx.fill();
+
+    ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fillStyle = col; ctx.fill();
+    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = isHit ? '#ffffff' : 'rgba(6,12,18,.75)';
+    ctx.stroke();
+
+    if (s >= 9) {
+      ctx.fillStyle = 'rgba(6,12,18,.85)';
+      ctx.font = '700 ' + Math.max(9, r * 0.85) + 'px system-ui,sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(a.idx), px, py + .5);
+    }
+
+    const dense = a.nd <= 2;
+    if (showLabel && ((s >= 5 && !dense) || isHover || isPin || isHit)) {
+      const txt = a.name;
+      ctx.font = '500 ' + labelFont + 'px "PingFang SC","Microsoft YaHei",sans-serif';
+      const tw = ctx.measureText(txt).width, th = labelFont + 2;
+      const cands = [
+        [px + r + 6, py - th / 2 + 1],
+        [px - r - 6 - tw, py - th / 2 + 1],
+        [px - tw / 2, py - r - th - 5],
+        [px - tw / 2, py + r + 5]
+      ];
+      let placed = null;
+      for (const [lx, ly] of cands) {
+        const box = [lx - 2, ly - 2, tw + 4, th + 2];
+        let ok = true;
+        for (const b of labelBoxes) {
+          if (box[0] < b[0] + b[2] && box[0] + box[2] > b[0] && box[1] < b[1] + b[3] && box[1] + box[3] > b[1]) { ok = false; break; }
+        }
+        if (ok) { placed = [lx, ly, box]; break; }
+      }
+      if (placed) {
+        labelBoxes.push(placed[2]);
+        ctx.fillStyle = (isHover || isPin || isHit) ? '#ffffff' : 'rgba(214,232,244,.92)';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillText(txt, placed[0], placed[1]);
+      }
+    }
+  }
+}
+
+// 交互
+let dragging = false, dragMoved = 0, lastX = 0, lastY = 0;
+
+cv.addEventListener('mousedown', e => {
+  dragging = true; dragMoved = 0; lastX = e.clientX; lastY = e.clientY;
+  cv.classList.add('dragging');
+});
+window.addEventListener('mousemove', e => {
+  if (dragging) {
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    dragMoved += Math.abs(dx) + Math.abs(dy);
+    view.ox -= dx / view.s; view.oy -= dy / view.s;
+    draw();
+    return;
+  }
+  const cx = Math.floor(view.ox + e.clientX / view.s), cy = Math.floor(view.oy + e.clientY / view.s);
+  document.getElementById('pos').textContent = '格 (' + cx + ', ' + cy + ') · ' + view.s.toFixed(1) + ' px/格';
+  const hit = hitTest(e.clientX, e.clientY);
+  if ((hit && hit.obj) !== (hover && hover.obj) || !!hit !== !!hover) { hover = hit; draw(); }
+  if (hit) {
+    const a = hit.obj;
+    const near = hit.type === 'acu'
+      ? '<div class="warn">最近经穴 ' + a.np.name + ' · 曼哈顿 ' + a.nd + ' 格</div>'
+      : '';
+    const meta = hit.type === 'acu'
+      ? '<div class="meta">' + (MERIDIAN_NAME[a.meridian] || '') + ' · ' + (GROUP_NAME[a.group] || '') + '</div>'
+      : '<div class="meta">奖励大穴 · ' + (GROUP_NAME[a.part] || a.part) + '</div>';
+    const coord = '<div class="meta">坐标 (' + a.x + ', ' + a.y + ')</div>';
+    showTip(e.clientX, e.clientY, '<div class="nm">' + a.name + ' <span style="color:#ffcc66;font-size:12px">' + (a.code || '★') + '</span></div>' + meta + coord + near);
+  } else {
+    hideTip();
+  }
+});
+window.addEventListener('mouseup', () => {
+  if (dragging && dragMoved < 4) {
+    const hit = hitTest(lastX, lastY);
+    pinned = hit ? hit : null;
+    renderPin();
+    draw();
+  }
+  dragging = false; cv.classList.remove('dragging');
+});
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0016));
+}, { passive: false });
+cv.addEventListener('dblclick', () => fit());
+window.addEventListener('keydown', e => { if (e.key === 'Escape') { pinned = null; renderPin(); draw(); } });
+window.addEventListener('resize', resize);
+
+function hitTest(mx, my) {
+  let best = null, bd = 13;
+  for (const a of acus) {
+    const d = Math.hypot(sx(a.x + .5) - mx, sy(a.y + .5) - my);
+    if (d < bd) { bd = d; best = { type: 'acu', obj: a }; }
+  }
+  if (showReward) for (const r of rewards) {
+    const d = Math.hypot(sx(r.x + .5) - mx, sy(r.y + .5) - my);
+    if (d < bd) { bd = d; best = { type: 'reward', obj: r }; }
+  }
+  return best;
+}
+
+function showTip(x, y, html) {
+  tip.innerHTML = html;
+  tip.classList.add('on');
+  const r = tip.getBoundingClientRect();
+  let lx = x + 16, ly = y + 16;
+  if (lx + r.width > W - 10) lx = x - r.width - 14;
+  if (ly + r.height > H - 10) ly = y - r.height - 14;
+  tip.style.left = lx + 'px'; tip.style.top = ly + 'px';
+}
+function hideTip() { tip.classList.remove('on'); }
+
+function renderPin() {
+  if (!pinned) { pinEl.classList.remove('on'); return; }
+  const a = pinned.obj;
+  pinEl.classList.add('on');
+  document.getElementById('pinName').textContent = a.name;
+  if (pinned.type === 'acu') {
+    document.getElementById('pinCode').textContent = (a.code || '') + ' · ' + (MERIDIAN_NAME[a.meridian] || '');
+    document.getElementById('pinMeta').textContent = (GROUP_NAME[a.group] || '') + ' · 坐标 (' + a.x + ', ' + a.y + ') · 序号 ' + a.idx;
+    document.getElementById('pinNear').textContent = '最近经穴：' + a.np.name + '，曼哈顿 ' + a.nd + ' 格';
+  } else {
+    document.getElementById('pinCode').textContent = '奖励大穴';
+    document.getElementById('pinMeta').textContent = (GROUP_NAME[a.part] || a.part) + ' · 坐标 (' + a.x + ', ' + a.y + ') · 序号 ' + a.idx;
+    document.getElementById('pinNear').textContent = '';
+  }
+}
+document.getElementById('pinClose').addEventListener('click', () => { pinned = null; renderPin(); draw(); });
+
+document.querySelectorAll('button[data-act]').forEach(b => {
+  b.addEventListener('click', () => {
+    const act = b.dataset.act;
+    if (act === 'fit') fit();
+    else zoomAt(W / 2, H / 2, act === 'in' ? 1.35 : 1 / 1.35);
+  });
+});
+document.getElementById('cbGrid').addEventListener('change', e => { showGrid = e.target.checked; draw(); });
+document.getElementById('cbLabel').addEventListener('change', e => { showLabel = e.target.checked; draw(); });
+document.getElementById('cbReward').addEventListener('change', e => { showReward = e.target.checked; draw(); });
+document.getElementById('cbNear').addEventListener('change', e => { showNear = e.target.checked; draw(); });
+
+document.getElementById('q').addEventListener('input', e => {
+  query = e.target.value.trim();
+  draw();
+  if (!query) return;
+  const hit = acus.find(a => a.name.includes(query) || String(a.idx) === query || (a.code || '').toLowerCase().includes(query.toLowerCase()));
+  if (hit) {
+    view.s = Math.max(view.s, 13);
+    view.ox = hit.x + .5 - W / 2 / view.s;
+    view.oy = hit.y + .5 - H / 2 / view.s;
+    pinned = { type: 'acu', obj: hit };
+    renderPin();
+    draw();
+  }
+});
+
+resize();
+fit();
+window.__APP = { view, draw, fit };
+</script>
+</body>
+</html>

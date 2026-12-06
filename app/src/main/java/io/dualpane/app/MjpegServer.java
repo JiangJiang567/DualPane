@@ -170,6 +170,11 @@ public final class MjpegServer {
     private volatile int fps = 30;
     /** 副屏 MJPEG 画质：70 时细线/文字最先烂，提到 88（局域网带宽够，单帧约 40~70KB）。 */
     private volatile int jpegQuality = 88;
+    /**
+     * T10-1：主机是否先自己放大。1 = 直发原生帧（副屏自己放大/锐化），2 = 老行为（2 倍双线性后编码）。
+     * 默认 2，保持与主干一致；验证过再改默认。
+     */
+    private volatile int sendScale = 2;
     /** 状态面板用：当前内核与 ROM 名 */
     private volatile String kernelLabel = "";
     private volatile String romLabel = "";
@@ -434,6 +439,8 @@ public final class MjpegServer {
     private byte[] compressForStream(android.graphics.Bitmap bmp) {
         int w = bmp.getWidth();
         int h = bmp.getHeight();
+        // T10-1：sendScale=1 时主机只发原生帧，放大交给副屏
+        if (sendScale <= 1) return compress(bmp);
         int s = pickScale(w, h);
         lastScale = s;
         // 宽屏 3DS 的上屏是 800×240，本身已经够大，再放大只是白烧带宽
@@ -636,6 +643,21 @@ public final class MjpegServer {
             } else if (path.startsWith("/ws-page")) {
                 // 统一到集合菜单页（原来这里是只含「上屏/按钮/全屏」三个按钮的 ws.html）
                 respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
+            } else if (path.startsWith("/asset/")) {
+                // 副屏共用脚本（T10-2 的三档渲染逻辑），只放 assets/web/ 下的平铺文件名
+                String name = path.substring("/asset/".length());
+                int qm = name.indexOf('?');
+                if (qm >= 0) name = name.substring(0, qm);
+                if (!name.matches("[A-Za-z0-9._-]{1,40}")) {
+                    notFound(out, "bad asset name");
+                } else {
+                    byte[] data = readAsset("web/" + name);
+                    String ct = name.endsWith(".js")
+                            ? "application/javascript; charset=utf-8"
+                            : (name.endsWith(".css") ? "text/css; charset=utf-8"
+                            : "application/octet-stream");
+                    respond(out, ct, data);
+                }
             } else if (path.startsWith("/stream")) {
                 // 连流时顺手带上副屏的像素宽高（/stream?sid=..&w=..&h=..），出第一帧就是对的分辨率
                 noteViewport(path);
@@ -926,11 +948,12 @@ public final class MjpegServer {
                 + ",\"wire\":" + wiredPeer + "}";
     }
 
-    /** 推流参数：GET 读、POST 写（form: fps=5..60, q=30..95）。 */
+    /** 推流参数：GET 读、POST 写（form: fps=5..60, q=30..95, scale=1|2）。 */
     private void handlePerf(OutputStream out, byte[] body, boolean write) throws IOException {
         if (write) {
             int f = fps;
             int q = jpegQuality;
+            int sc = sendScale;
             String text = new String(body, StandardCharsets.UTF_8);
             for (String pair : text.split("&")) {
                 int eq = pair.indexOf('=');
@@ -940,19 +963,29 @@ public final class MjpegServer {
                 try {
                     if (k.equals("fps")) f = Integer.parseInt(v);
                     else if (k.equals("q")) q = Integer.parseInt(v);
+                    else if (k.equals("scale")) sc = Integer.parseInt(v);
                 } catch (NumberFormatException ignored) {
                 }
             }
             setPerf(f, q);
+            setSendScale(sc);
             if (onSettingsChanged != null) onSettingsChanged.run();
         }
         respond(out, "application/json",
                 ("{\"fps\":" + fps + ",\"q\":" + jpegQuality
                         + ",\"vw\":" + viewW + ",\"vh\":" + viewH
                         + ",\"scale\":" + pickScale(400, 240)
+                        + ",\"send\":" + sendScale
                         + ",\"wire\":" + wiredPeer + ",\"qeff\":" + quality() + "}")
                         .getBytes(StandardCharsets.UTF_8));
     }
+
+    /** T10-1：1 = 主机直发原生（副屏放大），2 = 主机先 2 倍。越界忽略。 */
+    public void setSendScale(int s) {
+        if (s == 1 || s == 2) sendScale = s;
+    }
+
+    public int sendScale() { return sendScale; }
 
     /** 摇杆手感参数：GET 读、POST 写（form: dz=0..0.4, sm=0..0.95）。 */
     private void handleSettings(OutputStream out, byte[] body, boolean write) throws IOException {
