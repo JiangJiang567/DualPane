@@ -246,6 +246,7 @@ public final class MjpegServer {
     public void start() {
         instance = this;
         RemoteAudio.ensureAttached();   // 0.1.137：接上远端音频分发口（不占资源，没客户端就空转）
+        Thermo.listenStatus();          // 0.1.145+lib27：热状态一变就落一条日志（最早的降频信号）
         Thread producer = new Thread(this::produceFrames, "frame-producer");
         producer.setDaemon(true);
         producer.start();
@@ -344,7 +345,7 @@ public final class MjpegServer {
                 lastPerfStage = nowMs;
                 Runtime rt = Runtime.getRuntime();
                 BootTrace.stage(DualPaneApp.context(),
-                        "perf " + PerfProbe.dump()
+                        "perf " + PerfProbe.dump() + Thermo.summary()
                                 + " 堆=" + ((rt.totalMemory() - rt.freeMemory()) / 1048576)
                                 + "/" + (rt.maxMemory() / 1048576) + "MB"
                                 + " 客户端=" + clients.get());
@@ -355,7 +356,7 @@ public final class MjpegServer {
                 if (now - lastSlowLog > 5000) {
                     lastSlowLog = now;
                     CrashLog.watch("emu-slow", "单次 stepFrame 耗时 " + cost + "ms（正常应 ≤ 17ms）"
-                            + "\n" + PerfProbe.dump(), emuThread);
+                            + "\n" + PerfProbe.dump() + Thermo.summary(), emuThread);
                 }
             }
             next += periodNanos;

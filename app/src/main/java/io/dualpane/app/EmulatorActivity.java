@@ -874,7 +874,8 @@ public class EmulatorActivity extends Activity {
                 + "fps），内部分辨率已自动降到 " + nq + "x");
         try {
             CrashLog.note("auto-quality", new RuntimeException("画质 " + q + "x → " + nq
-                    + "x（内核 " + (coreUs / 1000) + "ms, fps " + (fps10 / 10.0) + "）"));
+                    + "x（内核 " + (coreUs / 1000) + "ms, fps " + (fps10 / 10.0) + "）"
+                    + Thermo.summary()));
         } catch (Throwable ignored) {
         }
     }

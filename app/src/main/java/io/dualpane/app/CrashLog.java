@@ -76,6 +76,12 @@ public final class CrashLog {
                     .getPackageInfo(appContext.getPackageName(), 0).versionName).append('\n');
         } catch (Throwable ignored) {
         }
+        // 0.1.145+lib27：每条现场都带一行「热状态 / 大核频率 / 温度」，
+        // 事后判断是热降频还是负载变重，不用再靠猜
+        try {
+            head.append("thermal : ").append(Thermo.summary().trim()).append('\n');
+        } catch (Throwable ignored) {
+        }
         StringWriter stack = new StringWriter();
         error.printStackTrace(new PrintWriter(stack));
         String text = head + "\n" + stack;
