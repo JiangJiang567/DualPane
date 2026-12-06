@@ -10,10 +10,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -58,8 +63,17 @@ public final class MjpegServer {
     private volatile int viewW;
     private volatile int viewH;
     private volatile long viewAt;
-    private static final long VIEW_STALE_MS = 30_000;
     private static final long VIEW_PIXEL_CAP = 900_000;
+    /** 走 USB 网络共享（对端 192.168.42.x 等 usb 网段）时的像素上限：带宽和抖动都不是问题，可以给足。 */
+    private static final long VIEW_PIXEL_CAP_WIRED = 2_000_000;
+    /** 有线上限给到 q92：JPEG 块效应是"糊"的主因之一，有线没必要省这点流量。 */
+    private static final int WIRED_MIN_QUALITY = 92;
+    /**
+     * 最近一次连接是否来自 USB 网络共享（手机开「USB 网络共享」，电脑有线接进来）。
+     * 有线时把画质和像素上限都放开——这是目前唯一能稳定跑 2~3 倍放大的通道。
+     */
+    private volatile boolean wiredPeer;
+    private volatile long wiredAt;
     private final android.graphics.Canvas upCanvas = new android.graphics.Canvas();
     private final android.graphics.Paint upPaint =
             new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
@@ -391,15 +405,20 @@ public final class MjpegServer {
             return;
         }
         frameIndex.incrementAndGet();
-        byte[] test = pattern.nextFrame(frameIndex.get(), jpegQuality);
+        byte[] test = pattern.nextFrame(frameIndex.get(), quality());
         latestBySid.put("nds.top", test);
         latestBySid.put("nds.bottom", test);
     }
 
     private byte[] compress(android.graphics.Bitmap bmp) {
         jpegOut.reset();
-        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, jpegQuality, jpegOut);
+        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality(), jpegOut);
         return jpegOut.toByteArray();
+    }
+
+    /** 实际压图用的质量：有线连过来的副屏直接抬到 92（用户手动调到更高则听用户的）。 */
+    private int quality() {
+        return wiredPeer ? Math.max(jpegQuality, WIRED_MIN_QUALITY) : jpegQuality;
     }
 
     /** MJPEG 专用：按副屏上报的像素宽选放大倍数，平滑放大后再压 JPEG。 */
@@ -436,9 +455,55 @@ public final class MjpegServer {
         int s = (int) Math.ceil(tw / (double) w);
         if (s < 1) s = 1;
         if (s > 3) s = 3;
-        // 总像素封顶：1200×720 已经很够看，再大就是拿 WiFi 换心理安慰
-        while (s > 1 && (long) (w * s) * (h * s) > VIEW_PIXEL_CAP) s--;
+        // 总像素封顶：1200×720 已经很够看，再大就是拿带宽换心理安慰；有线时放宽到 200 万
+        long cap = wiredPeer ? VIEW_PIXEL_CAP_WIRED : VIEW_PIXEL_CAP;
+        while (s > 1 && (long) (w * s) * (h * s) > cap) s--;
         return s;
+    }
+
+    /**
+     * 判断对端是不是走 USB 网络共享进来的：
+     * 一是经典网段（Android 共享给电脑通常是 192.168.42.x，Windows 的 ICS 是 192.168.137.x），
+     * 二是同网段比对——只要对端地址落在某个 rndis/usb 网卡的子网里，就算有线。
+     */
+    private static boolean isWiredPeer(InetAddress peer) {
+        if (!(peer instanceof Inet4Address)) return false;
+        String ip = peer.getHostAddress();
+        if (ip == null) return false;
+        if (ip.startsWith("192.168.42.") || ip.startsWith("192.168.137.")
+                || ip.startsWith("192.168.49.")) {
+            return true;
+        }
+        try {
+            for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                String name = (nif.getName() + " " + nif.getDisplayName()).toLowerCase(Locale.ROOT);
+                boolean usbLike = name.contains("rndis") || name.contains("usb")
+                        || name.contains("rmnet_usb") || name.contains("ncm");
+                if (!usbLike) continue;
+                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                    InetAddress local = ia.getAddress();
+                    if (!(local instanceof Inet4Address)) continue;
+                    if (sameSubnet(local, peer, ia.getNetworkPrefixLength())) return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static boolean sameSubnet(InetAddress a, InetAddress b, int prefixLen) {
+        byte[] x = a.getAddress();
+        byte[] y = b.getAddress();
+        if (x.length != 4 || y.length != 4) return false;
+        int bits = prefixLen <= 0 ? 24 : Math.min(prefixLen, 32);
+        int full = bits / 8;
+        for (int i = 0; i < full; i++) {
+            if (x[i] != y[i]) return false;
+        }
+        int rem = bits % 8;
+        if (rem == 0) return true;
+        int mask = (0xFF << (8 - rem)) & 0xFF;
+        return (x[full] & mask) == (y[full] & mask);
     }
 
     private void acceptLoop() {
@@ -483,6 +548,20 @@ public final class MjpegServer {
 
             String path = requestLine.split(" ")[1];
             OutputStream out = socket.getOutputStream();
+
+            // 这条连接是不是从 USB 网络共享来的：决定压图质量与放大上限。
+            // 一帧 JPEG 是所有副屏共用的，所以只能取"最近主用通道"：有线进来就锁定有线，
+            // 断开后 15 秒内仍有有线连接就不降级（页面每 900ms 会轮询 /api/perf，等于心跳）。
+            try {
+                long now = System.currentTimeMillis();
+                if (isWiredPeer(socket.getInetAddress())) {
+                    wiredPeer = true;
+                    wiredAt = now;
+                } else if (now - wiredAt > 15_000) {
+                    wiredPeer = false;
+                }
+            } catch (Throwable ignored) {
+            }
 
             if (path.startsWith("/ws-audio") && WsStreamer.isWebSocket(upgrade) && wsKey != null) {
                 // 0.1.137：副屏声音。裸 PCM 二进制帧，先发一条 JSON 头说明采样率/声道。
@@ -800,7 +879,8 @@ public final class MjpegServer {
     private String viewportJson() {
         return "{\"ok\":true,\"viewW\":" + viewW + ",\"viewH\":" + viewH
                 + ",\"scale\":" + pickScale(400, 240)
-                + ",\"fps\":" + fps + ",\"q\":" + jpegQuality + "}";
+                + ",\"fps\":" + fps + ",\"q\":" + quality()
+                + ",\"wire\":" + wiredPeer + "}";
     }
 
     /** 推流参数：GET 读、POST 写（form: fps=5..60, q=30..95）。 */
@@ -826,7 +906,8 @@ public final class MjpegServer {
         respond(out, "application/json",
                 ("{\"fps\":" + fps + ",\"q\":" + jpegQuality
                         + ",\"vw\":" + viewW + ",\"vh\":" + viewH
-                        + ",\"scale\":" + pickScale(400, 240) + "}")
+                        + ",\"scale\":" + pickScale(400, 240)
+                        + ",\"wire\":" + wiredPeer + ",\"qeff\":" + quality() + "}")
                         .getBytes(StandardCharsets.UTF_8));
     }
 

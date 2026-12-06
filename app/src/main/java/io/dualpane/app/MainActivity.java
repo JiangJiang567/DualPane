@@ -2723,7 +2723,30 @@ public class MainActivity extends Activity {
         if (urlText == null) return;
         String ip = localIp();
         String url = remoteUrl(ip);
-        urlText.setText(url);
+        // 有线（USB 网络共享）和无线各给一条：前者画质自动抬到 q92、2 倍放大不吃带宽
+        String usb = usbIp();
+        String wifi = "";
+        if (!usb.isEmpty()) {
+            try {
+                for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                    if (!nif.isUp() || nif.isLoopback()) continue;
+                    boolean wifiLike = nif.getName().toLowerCase().startsWith("wlan");
+                    if (!wifiLike) continue;
+                    for (InetAddress a : Collections.list(nif.getInetAddresses())) {
+                        if (a instanceof Inet4Address && a.isSiteLocalAddress()) {
+                            wifi = a.getHostAddress();
+                            break;
+                        }
+                    }
+                    if (!wifi.isEmpty()) break;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        StringBuilder info = new StringBuilder(url);
+        if (!usb.isEmpty()) info.append("\nUSB 直连（有线，画质优先 q92）");
+        if (!usb.isEmpty() && !wifi.isEmpty()) info.append("\nWiFi：").append(remoteUrl(wifi));
+        urlText.setText(info.toString());
 
         if (deviceText != null) {
             int n = server == null ? 0 : server.clientCount();
@@ -4071,6 +4094,10 @@ public class MainActivity extends Activity {
     }
 
     private String localIp() {
+        // 0.1.135+lib16：优先 USB 网络共享网卡（rndis/usb）——有线这条路画质最好，
+        // 地址也就是接上数据线后电脑能直接打开的那个。没有线再退回 WiFi。
+        String usb = usbIp();
+        if (!usb.isEmpty()) return usb;
         try {
             for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!nif.isUp() || nif.isLoopback()) continue;
@@ -4083,6 +4110,26 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         return "设备IP";
+    }
+
+    /** USB 网络共享网卡的 IPv4（没有则空串）：手机开共享后电脑侧就是这个网段里的地址。 */
+    private String usbIp() {
+        try {
+            for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                String name = (nif.getName() + " " + nif.getDisplayName()).toLowerCase();
+                boolean usbLike = name.contains("rndis") || name.contains("usb")
+                        || name.contains("ncm") || name.contains("rmnet_usb");
+                if (!usbLike) continue;
+                for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
+                    if (addr instanceof Inet4Address && addr.isSiteLocalAddress()) {
+                        return addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     // ---- 0.1.73 副屏独立布局：主机端管理 ----
