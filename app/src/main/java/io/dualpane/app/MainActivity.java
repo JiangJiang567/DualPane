@@ -90,6 +90,11 @@ public class MainActivity extends Activity {
     /** T5-1 搜索：非空时跨机种平铺结果，忽略 libSystem 层级。 */
     private String libQuery = "";
     private android.widget.EditText libSearch;
+    /** T4-5 主机端存档槽：当前载入的游戏（sys + romId 就是存档目录的身份）。 */
+    private String curSys = "";
+    private String curRomId = "";
+    private String curRomName = "";
+    private Button slotBtn;
     private TextView libraryDir;
     private LinearLayout libraryPageRoot;
     /** 游戏库索引（T0-1）：受管根 + 三路扫描 + library.json 持久化 */
@@ -459,6 +464,15 @@ public class MainActivity extends Activity {
         portLp.topMargin = 8;
         sec_stream.addView(portBtn, portLp);
         refreshPortLabel();
+
+        // T4-5：主机端存档槽（选槽 / 存槽 / 用槽），身份是「当前载入的游戏」
+        slotBtn = button("", v -> showSlotDialog());
+        LinearLayout.LayoutParams slotLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slotLp.gravity = Gravity.CENTER_HORIZONTAL;
+        slotLp.topMargin = 8;
+        sec_stream.addView(slotBtn, slotLp);
+        refreshSlotLabel();
 
         deviceText = new TextView(this);
         deviceText.setTextColor(UI_ACCENT);
@@ -2802,6 +2816,11 @@ public class MainActivity extends Activity {
             return;
         }
         library.markPlayed(e);
+        // 记住身份：存档槽按 (机种, romId) 分目录，和副屏走的是同一套
+        curSys = d.id;
+        curRomId = e.romId == null ? "" : e.romId;
+        curRomName = e.name == null ? "" : e.name;
+        refreshSlotLabel();
         if (e.path != null) {
             File f = new File(e.path);
             if (!f.isFile()) {
@@ -2925,6 +2944,77 @@ public class MainActivity extends Activity {
         boolean rtc = getSharedPreferences("dp_pref", MODE_PRIVATE)
                 .getBoolean("streamRtc", true);
         return "http://" + ip + ":" + MjpegServer.PORT + (rtc ? "/rtc-page" : "/");
+    }
+
+    private void refreshSlotLabel() {
+        if (slotBtn == null) return;
+        slotBtn.setText(curRomId.isEmpty()
+                ? "存档槽：（先载入一款 ROM）"
+                : "存档槽：" + (curRomName.length() > 12
+                        ? curRomName.substring(0, 12) + "…" : curRomName));
+    }
+
+    /** 存档槽界面：8 个槽，显示大小/时间；点槽再选「存到槽 / 用槽覆盖当前档」。 */
+    private void showSlotDialog() {
+        SaveStore store = MjpegServer.saveStore();
+        if (store == null) {
+            Toast.makeText(this, "存档目录还没就绪（进一次游戏库再回来）", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (curRomId.isEmpty()) {
+            Toast.makeText(this, "先载入一款 ROM，存档槽才有归属", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String[] labels = new String[SaveStore.MAX_SLOTS];
+        for (int i = 1; i <= SaveStore.MAX_SLOTS; i++) {
+            long size = store.slotSize(curSys, curRomId, i);
+            long at = store.slotAt(curSys, curRomId, i);
+            labels[i - 1] = size <= 0
+                    ? "槽 " + i + " · 空"
+                    : "槽 " + i + " · " + formatSize(size) + " · " + timeAgo(at);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("存档槽 · " + curRomName)
+                .setItems(labels, (d, which) -> showSlotActions(store, which + 1))
+                .setPositiveButton("关", null)
+                .setNeutralButton("说明", (d, w) -> new AlertDialog.Builder(this)
+                        .setTitle("存档槽说明")
+                        .setMessage("「存到槽」= 当前存档复制进槽（旧槽先备份为 prev-*.srm）。\n"
+                                + "「用槽」= 用槽里的内容覆盖当前存档（先落 auto 备份，seq +1）。\n\n"
+                                + "存档身份：" + curSys + " / " + curRomId + "\n"
+                                + "目录：saves/" + curSys + "/" + curRomId + "/slots/")
+                        .setPositiveButton("知道了", null)
+                        .show())
+                .show();
+    }
+
+    private void showSlotActions(SaveStore store, int n) {
+        boolean has = store.slotSize(curSys, curRomId, n) > 0;
+        final String[] ops = has
+                ? new String[]{"把当前存档存到槽 " + n, "用槽 " + n + " 覆盖当前存档"}
+                : new String[]{"把当前存档存到槽 " + n};
+        new AlertDialog.Builder(this)
+                .setTitle("槽 " + n)
+                .setItems(ops, (d, which) -> {
+                    boolean ok;
+                    if (which == 0) {
+                        ok = store.saveCurrentToSlot(curSys, curRomId, n);
+                    } else {
+                        ok = store.useSlot(curSys, curRomId, n);
+                    }
+                    if (!ok) {
+                        Toast.makeText(this, which == 0
+                                ? "没有可存的当前存档（先在游戏里存一次）"
+                                : "这个槽是空的，或用它写回失败", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    Toast.makeText(this, which == 0
+                            ? "已存到槽 " + n
+                            : "已用槽 " + n + " 覆盖当前存档，重进游戏后生效", Toast.LENGTH_LONG).show();
+                    showSlotDialog();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void refreshPortLabel() {

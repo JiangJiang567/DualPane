@@ -211,8 +211,7 @@ final class SaveStore {
         return true;
     }
 
-    /** 槽位清单：[{n, size, at}]，空槽不出现。 */
-    String slotsJson(String system, String romId) {
+    /** 槽位清单：[{n, size, at}]，空槽不出现。 */    String slotsJson(String system, String romId) {
         StringBuilder sb = new StringBuilder("{\"ok\":true,\"slots\":[");
         boolean first = true;
         for (int i = 1; i <= MAX_SLOTS; i++) {
@@ -225,6 +224,18 @@ final class SaveStore {
                     .append(",\"at\":").append(f.lastModified()).append('}');
         }
         return sb.append("]}").toString();
+    }
+
+    /** 主机端「存档槽」界面用：某个槽的大小（0 = 空）。 */
+    long slotSize(String system, String romId, int idx) {
+        File f = slotFile(system, romId, idx);
+        return f != null && f.isFile() ? f.length() : 0;
+    }
+
+    /** 某个槽的最后写入时间（0 = 空）。 */
+    long slotAt(String system, String romId, int idx) {
+        File f = slotFile(system, romId, idx);
+        return f != null && f.isFile() ? f.lastModified() : 0;
     }
 
     private byte[] readFile(File f) {

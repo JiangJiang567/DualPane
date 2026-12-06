@@ -117,6 +117,9 @@ public final class MjpegServer {
     /** 存档真源（T4-1），跟着库一起建。 */
     private static volatile SaveStore saveStore;
 
+    /** 主机端「存档槽」界面直接操作存储侧（T4-5 的 UI 一半）。 */
+    static SaveStore saveStore() { return saveStore; }
+
     /**
      * 主机端软键合并入口。
      *
