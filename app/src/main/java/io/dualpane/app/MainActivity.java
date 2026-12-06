@@ -95,6 +95,7 @@ public class MainActivity extends Activity {
     private String curRomId = "";
     private String curRomName = "";
     private Button slotBtn;
+    private Button sendScaleBtn;
     private TextView libraryDir;
     private LinearLayout libraryPageRoot;
     /** 游戏库索引（T0-1）：受管根 + 三路扫描 + library.json 持久化 */
@@ -474,6 +475,15 @@ public class MainActivity extends Activity {
         sec_stream.addView(slotBtn, slotLp);
         refreshSlotLabel();
 
+        // T10-1：主机发帧方式（2× 预览 / 原生 1× 交给副屏放大锐化）
+        sendScaleBtn = button("", v -> toggleSendScale());
+        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sendLp.gravity = Gravity.CENTER_HORIZONTAL;
+        sendLp.topMargin = 8;
+        sec_stream.addView(sendScaleBtn, sendLp);
+        refreshSendScaleLabel();
+
         deviceText = new TextView(this);
         deviceText.setTextColor(UI_ACCENT);
         deviceText.setTextSize(13f);
@@ -500,6 +510,9 @@ public class MainActivity extends Activity {
             if (savedPort >= MjpegServer.PORT_MIN && savedPort <= MjpegServer.PORT_MAX) {
                 MjpegServer.PORT = savedPort;
             }
+            // T10-1：发帧方式（1 = 原生，2 = 主机 2×），默认 2 保持老行为
+            server.setSendScale(getSharedPreferences("dp_pref", MODE_PRIVATE)
+                    .getInt("sendScale", 2));
 
             // 摇杆手感参数：启动读盘，面板改动后落盘
             StickTuning.load(this);
@@ -3094,6 +3107,25 @@ public class MainActivity extends Activity {
         boolean rtc = getSharedPreferences("dp_pref", MODE_PRIVATE)
                 .getBoolean("streamRtc", true);
         return "http://" + ip + ":" + MjpegServer.PORT + (rtc ? "/rtc-page" : "/");
+    }
+
+    private void refreshSendScaleLabel() {
+        if (sendScaleBtn == null) return;
+        boolean native1 = server != null && server.sendScale() == 1;
+        sendScaleBtn.setText(native1
+                ? "副屏发帧：原生 1×（副屏自己放大/锐化）"
+                : "副屏发帧：主机 2× 放大（老行为）");
+    }
+
+    private void toggleSendScale() {
+        if (server == null) return;
+        int next = server.sendScale() == 1 ? 2 : 1;
+        server.setSendScale(next);
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("sendScale", next).apply();
+        refreshSendScaleLabel();
+        Toast.makeText(this, next == 1
+                ? "改发原生帧：带宽约降到 1/4，副屏请切「像素」或「锐化」档看效果"
+                : "恢复主机 2× 放大", Toast.LENGTH_LONG).show();
     }
 
     private void refreshSlotLabel() {

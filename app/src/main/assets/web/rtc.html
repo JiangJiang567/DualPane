@@ -107,6 +107,7 @@
 </div>
 <div id="dot"></div>
 <div id="hud">协商中…</div>
+<script src="/asset/render.js"></script>
 <script>
   // 每台副屏一个稳定 id，主机据此做按键并集，避免互相覆盖
   const CID = (() => {
@@ -242,9 +243,15 @@
         v.play().catch(() => {});
         const draw = () => {
           if (v.videoWidth) {
-            const scale = Math.min(cv.width / v.videoWidth, cv.height / v.videoHeight);
+            // T10-2：像素档 = 整数倍最近邻 + 居中黑边；其余走原来的双线性
+            const mode = (window.DPRender ? window.DPRender.getMode() : 'smooth');
+            let scale = Math.min(cv.width / v.videoWidth, cv.height / v.videoHeight);
+            if (mode === 'pixel') {
+              scale = scale >= 1 ? Math.floor(scale) : scale;
+            }
             const w = v.videoWidth * scale, h = v.videoHeight * scale;
             const dx = (cv.width - w) / 2, dy = (cv.height - h) / 2;
+            ctx.imageSmoothingEnabled = mode !== 'pixel';
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, cv.width, cv.height);
             ctx.drawImage(v, dx, dy, w, h);

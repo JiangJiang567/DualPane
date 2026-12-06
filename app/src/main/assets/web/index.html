@@ -183,6 +183,7 @@
   <div id="adjBody"></div>
 </div>
 <div id="hud">DualPane · 连接中…</div>
+<script src="/asset/render.js"></script>
 <script>
   // 每台副屏一个稳定 id，主机据此做按键并集，避免互相覆盖
   const CID = (() => {
@@ -645,6 +646,8 @@
     wrap.classList.remove('free');
     clearBox(img);
     clearBox(bottomImg);
+    // T10-2：clearBox 会清掉像素档写的宽高，这里立刻补回来，避免 900ms 一次的闪动
+    if (window.DPRender) { try { DPRender.applyAll(); } catch (_) {} }
     if (!adj) return;
     const want = adj.sid === 'bottom' ? 'bottom' : (adj.sid === 'both' ? 'both' : 'top');
     if (mode !== 'land' && want !== mode && want !== 'both') { setModeLocal(want); return; }
