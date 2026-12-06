@@ -4816,7 +4816,10 @@ public class MainActivity extends Activity {
         try {
             File dir = core.statesDir();
             if (dir == null) return null;
-            return new File(dir, "auto.state");
+            // 【0.1.155】文件名带版本号：0.1.153/0.1.154 存下来的档全是「内核没启动时的死状态
+            // （PC 停在入口、画面全黑）」，读回来只会把黑屏原样复现。换成 auto2.state 后
+            // 旧档自动作废，不再污染新版本。
+            return new File(dir, "auto2.state");
         } catch (Throwable t) {
             return null;
         }
@@ -4873,8 +4876,13 @@ public class MainActivity extends Activity {
                 CrashLog.note("auto-resume", t);
             }
             final boolean resumed = ok;
-            BootTrace.stage(MainActivity.this, "auto-resume: " + (resumed ? "已从上次退出处继续" : "读档失败，按冷启动"));
-            if (resumed) {
+            // 【0.1.155】续档后自检：档里的内核状态若本身就是「没在跑」，等于把黑屏读回来，
+            // 这种情况记一条明确日志（用户可见的仍是黑屏，但日志能一眼看出是旧档污染）。
+            boolean alive = true;
+            if (core instanceof EmulatorCore) alive = ((EmulatorCore) core).isKernelRunning();
+            BootTrace.stage(MainActivity.this, "auto-resume: " + (resumed ? "已从上次退出处继续" : "读档失败，按冷启动")
+                    + (resumed ? (alive ? "（内核在跑）" : "（警告：内核未启动，此档无效）") : ""));
+            if (resumed && alive) {
                 handler.post(() -> Toast.makeText(MainActivity.this,
                         "已从上次退出处继续游戏", Toast.LENGTH_SHORT).show());
             }

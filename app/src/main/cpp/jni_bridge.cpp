@@ -527,6 +527,14 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
         gNds->SetupDirectBoot(name);
         nstage("DirectBoot 完成");
 
+        // 【0.1.155 根因】必须调 Start()。melonDS 的 NDS::Running 只有 Start() 会置真，
+        // 而 RunFrame() 的主循环是 while (Running) —— 少这一步，一帧都不执行，
+        // 但 NumFrames 照样自增、PC 停在入口附近、halt=0，看起来就像「黑屏死机」。
+        // 之前能跑纯属 Running 这个未初始化 bool 恰好读到非零（UB），
+        // 0.1.154 起读到的就是 0，于是三个 NDS ROM 全部黑屏。
+        gNds->Start();
+        nstage(gNds->IsRunning() ? "内核已启动（Running=1）" : "警告：内核未启动（Running=0）");
+
         // 【0.1.147】把 ROM 头与存档长度落到阶段日志：黑屏排查第一步就是确认
         // 「内核认的是哪份 ROM、按几 MB 的卡带挂的、存档到底给了多大」。
         // 【0.1.149】再加三项：安全区处理结果（0~4）、入口处的 ROM 原始指令、ARM9 BIOS 来源。
@@ -1490,6 +1498,8 @@ Java_io_dualpane_app_EmulatorCore_nativeStop(JNIEnv*, jobject)
     // GL 渲染器的析构要 glDeleteTextures/Framebuffers，必须先把上下文绑回来
     if (gGl) dualpane_nds::MakeCurrent();
 #endif
+    // 这里的 Stop() 是「主动释放」，会落一行 signal-stop 原因=External，属正常噪声
+    nstage("释放内核：主动停止");
     if (gNds) gNds->Stop();
     gNds.reset();
 #if DP_HAS_GL
@@ -1548,6 +1558,14 @@ Java_io_dualpane_app_EmulatorCore_nativeSetJit(JNIEnv*, jclass, jboolean on)
 {
     gWantJit = (on == JNI_TRUE);
     nstage(gWantJit ? "JIT 设置：开（默认）" : "JIT 设置：关（兼容模式 / 解释器）");
+}
+
+/** 内核是否在跑（Running）。载入后应为 1；0 说明 RunFrame 的 while 一次都没进去。 */
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeIsRunning(JNIEnv*, jobject)
+{
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    return (gNds && gNds->IsRunning()) ? JNI_TRUE : JNI_FALSE;
 }
 
 /** 返回 {命中, ROMSize, SaveMemType}。GameCode 按内存顺序拼成 u32（'B','2','V','E' → 0x45563242）。 */extern "C" JNIEXPORT jintArray JNICALL

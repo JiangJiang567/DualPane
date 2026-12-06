@@ -500,6 +500,17 @@ public final class EmulatorCore implements CoreSource {
 
     private static native void nativeSetJit(boolean on);
 
+    /** 【0.1.155】内核是否在跑。供自动续档后自检：载入完还是 false 说明这一档没救，别当成功。 */
+    boolean isKernelRunning() {
+        try {
+            return nativeIsRunning();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private native boolean nativeIsRunning();
+
     private native String nativeLastError();
 
     private native boolean nativeInit(String romPath);
