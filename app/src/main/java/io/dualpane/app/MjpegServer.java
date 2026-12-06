@@ -48,6 +48,18 @@ public final class MjpegServer {
      */
     private static final int MJPEG_UPSCALE = 2;
     private android.graphics.Bitmap upBuf;
+    /** 上一帧放大用的倍数，用于在缓存尺寸不变但档位变化时也能察觉（尺寸已够判断，留着便于日志）。 */
+    private volatile int lastScale = MJPEG_UPSCALE;
+    /**
+     * 副屏上报的“我要多少像素”（CSS 宽 × devicePixelRatio），0 = 没上报，按默认 2 倍。
+     * 0.1.135+lib15：不再写死 2 倍——小屏（手机竖着看单屏）只发 1 倍就够，省带宽；
+     * 大屏（平板/桌面副屏铺满）发 2~3 倍，字口才不糊。上限按总像素 90 万压着，免得 30fps 打爆 WiFi。
+     */
+    private volatile int viewW;
+    private volatile int viewH;
+    private volatile long viewAt;
+    private static final long VIEW_STALE_MS = 30_000;
+    private static final long VIEW_PIXEL_CAP = 900_000;
     private final android.graphics.Canvas upCanvas = new android.graphics.Canvas();
     private final android.graphics.Paint upPaint =
             new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
@@ -390,14 +402,16 @@ public final class MjpegServer {
         return jpegOut.toByteArray();
     }
 
-    /** MJPEG 专用：小画幅帧先 2 倍平滑放大再压，副屏在大屏上才不糊。 */
+    /** MJPEG 专用：按副屏上报的像素宽选放大倍数，平滑放大后再压 JPEG。 */
     private byte[] compressForStream(android.graphics.Bitmap bmp) {
         int w = bmp.getWidth();
         int h = bmp.getHeight();
-        // 宽屏 3DS 的上屏是 800×240，已经够大；只放大 400/320/256 这一档
-        if (MJPEG_UPSCALE <= 1 || w > 640) return compress(bmp);
-        int uw = w * MJPEG_UPSCALE;
-        int uh = h * MJPEG_UPSCALE;
+        int s = pickScale(w, h);
+        lastScale = s;
+        // 宽屏 3DS 的上屏是 800×240，本身已经够大，再放大只是白烧带宽
+        if (s <= 1 || w > 640) return compress(bmp);
+        int uw = w * s;
+        int uh = h * s;
         try {
             if (upBuf == null || upBuf.getWidth() != uw || upBuf.getHeight() != uh) {
                 upBuf = android.graphics.Bitmap.createBitmap(uw, uh,
@@ -409,6 +423,22 @@ public final class MjpegServer {
         } catch (Throwable t) {
             return compress(bmp);
         }
+    }
+
+    /**
+     * 选放大倍数：够副屏的物理像素就行，多给是浪费带宽。
+     * 没上报（或上报过期）时退回默认 2 倍，保持 lib14 的表现。
+     */
+    private int pickScale(int w, int h) {
+        int tw = viewW;
+        // 上报只在打开/转屏/切模式时发生，不设过期——过期退回 2 倍会让大屏莫名其妙变糊
+        if (tw <= 0) return MJPEG_UPSCALE;
+        int s = (int) Math.ceil(tw / (double) w);
+        if (s < 1) s = 1;
+        if (s > 3) s = 3;
+        // 总像素封顶：1200×720 已经很够看，再大就是拿 WiFi 换心理安慰
+        while (s > 1 && (long) (w * s) * (h * s) > VIEW_PIXEL_CAP) s--;
+        return s;
     }
 
     private void acceptLoop() {
@@ -485,6 +515,8 @@ public final class MjpegServer {
                 // 统一到集合菜单页（原来这里是只含「上屏/按钮/全屏」三个按钮的 ws.html）
                 respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
             } else if (path.startsWith("/stream")) {
+                // 连流时顺手带上副屏的像素宽高（/stream?sid=..&w=..&h=..），出第一帧就是对的分辨率
+                noteViewport(path);
                 streamMjpeg(out, resolveSid(path));
             } else if (path.startsWith("/api/time")) {
                 // 0.1.138：给副屏做时钟对齐（延迟标尺/音画同步都靠它）
@@ -534,6 +566,11 @@ public final class MjpegServer {
             } else if (path.startsWith("/api/perf")) {
                 byte[] body = readBody(in, contentLength);
                 handlePerf(out, body, requestLine.startsWith("POST"));
+            } else if (path.startsWith("/api/viewport")) {
+                // 副屏自报显示能力：转屏/改窗口大小时再报一次，服务端据此换放大档
+                noteViewport(path);
+                respond(out, "application/json; charset=utf-8", viewportJson()
+                        .getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/api/save/export")) {
                 handleSaveExport(out);
             } else if (path.startsWith("/api/save/import")) {
@@ -744,6 +781,28 @@ public final class MjpegServer {
         respond(out, "application/json", json.getBytes(StandardCharsets.UTF_8));
     }
 
+    /** 记录副屏上报的像素尺寸（w/h 为设备像素，即 CSS 尺寸 × devicePixelRatio）。 */
+    private void noteViewport(String path) {
+        String ws = queryParam(path, "w");
+        String hs = queryParam(path, "h");
+        if (ws == null || hs == null) return;
+        try {
+            int w = Integer.parseInt(ws.trim());
+            int h = Integer.parseInt(hs.trim());
+            if (w <= 0 || h <= 0) return;
+            viewW = Math.min(w, 3840);
+            viewH = Math.min(h, 2160);
+            viewAt = System.currentTimeMillis();
+        } catch (NumberFormatException ignored) {
+        }
+    }
+
+    private String viewportJson() {
+        return "{\"ok\":true,\"viewW\":" + viewW + ",\"viewH\":" + viewH
+                + ",\"scale\":" + pickScale(400, 240)
+                + ",\"fps\":" + fps + ",\"q\":" + jpegQuality + "}";
+    }
+
     /** 推流参数：GET 读、POST 写（form: fps=5..60, q=30..95）。 */
     private void handlePerf(OutputStream out, byte[] body, boolean write) throws IOException {
         if (write) {
@@ -765,7 +824,10 @@ public final class MjpegServer {
             if (onSettingsChanged != null) onSettingsChanged.run();
         }
         respond(out, "application/json",
-                ("{\"fps\":" + fps + ",\"q\":" + jpegQuality + "}").getBytes(StandardCharsets.UTF_8));
+                ("{\"fps\":" + fps + ",\"q\":" + jpegQuality
+                        + ",\"vw\":" + viewW + ",\"vh\":" + viewH
+                        + ",\"scale\":" + pickScale(400, 240) + "}")
+                        .getBytes(StandardCharsets.UTF_8));
     }
 
     /** 摇杆手感参数：GET 读、POST 写（form: dz=0..0.4, sm=0..0.95）。 */

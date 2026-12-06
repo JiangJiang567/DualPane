@@ -227,7 +227,31 @@
   let taps = 0;
 
   function streamUrl(sid) {
-    return '/stream?sid=' + encodeURIComponent(sid) + '&t=' + Date.now();
+    let u = '/stream?sid=' + encodeURIComponent(sid) + '&t=' + Date.now();
+    if (lastTw > 0) u += '&w=' + lastTw + '&h=' + lastTh;
+    return u;
+  }
+
+  // 副屏自报能显示多少设备像素（CSS 尺寸 × DPR）。服务端只发够用的分辨率，
+  // 小屏不浪费带宽、大屏不糊。转屏、改窗口、切单/双屏后都重量一次。
+  let lastTw = 0, lastTh = 0, vpTimer = 0;
+  function reportViewport(delay) {
+    clearTimeout(vpTimer);
+    vpTimer = setTimeout(() => {
+      const dpr = window.devicePixelRatio || 1;
+      let bw = 0, bh = 0;
+      [img, bottomImg].forEach(el => {
+        if (!el || el.style.display === 'none') return;
+        const r = el.getBoundingClientRect();
+        if (r.width * r.height > bw * bh) { bw = r.width; bh = r.height; }
+      });
+      if (bw < 8 || bh < 8) return;
+      const tw = Math.round(bw * dpr), th = Math.round(bh * dpr);
+      if (tw === lastTw && th === lastTh) return;
+      lastTw = tw; lastTh = th;
+      fetch('/api/viewport?w=' + tw + '&h=' + th + '&dpr=' + dpr + '&t=' + Date.now())
+          .then(r => r.json()).then(j => { window.__vp = j; }).catch(() => {});
+    }, delay || 0);
   }
 
   function setModeLocal(next) {
@@ -255,9 +279,9 @@
       hud.textContent = 'DualPane · ' + (mode === 'bottom' ? '单下屏（可触摸）' : '单上屏');
     }
     applyAdj();
+    // 单/双屏切换后每块屏的实际显示尺寸变了，重量一次再让服务端换档
+    reportViewport(120);
   }
-
-  // 副屏本地按钮：写 RemoteProfile，主机端预览同步跟随。
   function setMode(next) {
     setModeLocal(next);
     const sid = next === 'bottom' ? 'bottom' : (next === 'both' || next === 'land' ? 'both' : 'top');
@@ -641,6 +665,9 @@
   }
   setInterval(pollAdj, 900);
   window.addEventListener('resize', applyAdj);
+  // 窗口/转屏变化：布局变了，顺带把“能显示多少像素”重新报给主机
+  window.addEventListener('resize', () => reportViewport(200));
+  window.addEventListener('orientationchange', () => reportViewport(400));
 
   function postRemote(body) {
     fetch('/api/remote', {
@@ -898,6 +925,8 @@
     } catch (_) {}
     if (adj && adj.sid) setModeLocal(adj.sid === 'both' ? 'both' : adj.sid);
     else setModeLocal(mode);
+    // 首帧前先把副屏尺寸报上去，第一屏就是对的分辨率
+    reportViewport(0);
   })();
 </script>
 </body>
