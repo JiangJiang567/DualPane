@@ -414,6 +414,23 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
         gNds->SetupDirectBoot(name);
         nstage("DirectBoot 完成");
 
+        // 【0.1.147】把 ROM 头与存档长度落到阶段日志：黑屏排查第一步就是确认
+        // 「内核认的是哪份 ROM、按几 MB 的卡带挂的、存档到底给了多大」。
+        // 以前这几项只能靠 Java 侧「ROM 体检」另开一条流去读，失败时对不上号。
+        {
+            char b[320];
+            const auto* cart = gNds->GetNDSCart();
+            const auto& hdr = cart->GetHeader();
+            std::snprintf(b, sizeof(b),
+                          "rom-info GameCode=%08X 头声明=%uMB 实际=%uMB ARM9=0x%08X@0x%08X "
+                          "ARM7=0x%08X@0x%08X 存档=%uB",
+                          (unsigned)cart->ID(), (unsigned)(hdr.ROMSize >> 20),
+                          (unsigned)(len >> 20), (unsigned)hdr.ARM9EntryAddress,
+                          (unsigned)hdr.ARM9ROMOffset, (unsigned)hdr.ARM7EntryAddress,
+                          (unsigned)hdr.ARM7ROMOffset, (unsigned)gNds->GetNDSSaveLength());
+            nstage(b);
+        }
+
 #if DP_HAS_GL
         // 关键：GL 主上下文是给「抓帧线程」用的，载入线程用完必须解绑。
         // 漏了这一步的后果不是变慢，是**全黑**：抓帧线程每帧 eglMakeCurrent 都会拿到
@@ -599,6 +616,38 @@ Java_io_dualpane_app_EmulatorCore_nativeInit(JNIEnv* env, jobject, jstring jRomP
     return bootFromData(data, pad, name, len) ? JNI_TRUE : JNI_FALSE;
 }
 
+/**
+ * 【0.1.147】黑屏现场取样：帧 300 / 600 / 1200 / 2400 / 4000 各记一条 CPU 现场。
+ *
+ * 「上屏亮点」是全黑判据（每 61 个像素抽一个，共 482 个采样点）；
+ * 两个 PC 加 Halted 足以区分三类黑屏：
+ *   ① halted 等 IRQ —— 中断没来（卡带/SPI/定时器卡死，典型的是存档命令没回）
+ *   ② PC 在 0x00000000~0x0000FFFF（BIOS/异常向量）打转 —— SWI 或数据中止
+ *   ③ 不 halt 但亮点为 0 —— 画面层被关掉，是渲染问题不是死机
+ */
+static void ndsCpuProbe(const jint* top, u32 frame)
+{
+    if (!gNds) return;
+    static u32 nextAt = 300;
+    if (frame < nextAt) return;
+    int lit = -1;
+    if (top) {
+        lit = 0;
+        for (int i = 0; i < 256 * 192; i += 61)
+            if ((top[i] & 0x00FFFFFF) != 0) lit++;
+    }
+    char b[320];
+    std::snprintf(b, sizeof(b),
+                  "cpu-probe 帧=%u 上屏亮点=%d/482 ARM9 pc=0x%08X cpsr=0x%08X halt=%u "
+                  "ARM7 pc=0x%08X halt=%u 存档len=%u",
+                  (unsigned)frame, lit, (unsigned)gNds->ARM9.R[15],
+                  (unsigned)gNds->ARM9.CPSR, (unsigned)gNds->ARM9.Halted,
+                  (unsigned)gNds->ARM7.R[15], (unsigned)gNds->ARM7.Halted,
+                  (unsigned)gNds->GetNDSSaveLength());
+    nstage(b);
+    nextAt = (nextAt < 4000) ? nextAt * 2 : 0xFFFFFFFFu;
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray jTop, jintArray jBottom)
 {
@@ -655,6 +704,7 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
 
         env->SetIntArrayRegion(jTop, 0, need, tTopGL.data());
         env->SetIntArrayRegion(jBottom, 0, need, tBottomGL.data());
+        ndsCpuProbe(tTopGL.data(), gFrame);
         return (jint)gFrame;
     }
 #endif
@@ -679,6 +729,7 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
     }
     env->SetIntArrayRegion(jTop, 0, count, tTop.data());
     env->SetIntArrayRegion(jBottom, 0, count, tBottom.data());
+    ndsCpuProbe(tTop.data(), gFrame);
 
     return (jint)gFrame;
 }

@@ -97,6 +97,29 @@ public final class Emulator3DS implements CoreSource {
     }
 
     /**
+     * 【0.1.147】音频拉伸：跑不满 60 帧时 DSP 每秒产出的样本比实时少，
+     * 环形缓冲被一点点抽干 → AudioTrack 欠载 → 用户听到的「咔咔」。
+     * 打开后 DSP 用 time-stretch 把「少的帧」铺回实时长度（音高不变），代价是少量 CPU。
+     * 只有 3DS 走这里；NDS 的 SPU 是自己在补样本，不受影响。
+     */
+    private static boolean audioStretch = false;
+
+    public static void setAudioStretch(boolean on) {
+        if (audioStretch == on) return;
+        audioStretch = on;
+        if (libReady) {
+            try {
+                nativeSetAudioStretch(on);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static boolean audioStretch() {
+        return audioStretch;
+    }
+
+    /**
      * 0.1.90 纹理采样：0 = 双三次（倍率>1 时默认，3D 贴图柔和），
      * 1 = 最近邻（菜单/对话框文字明显更锐，代价是 3D 贴图带锯齿）。载入前设，重载生效。
      * 0.1.93 起被 texFilter 取代，仅作兼容保留（texFilter < 0 时才用它）。
@@ -510,6 +533,13 @@ public final class Emulator3DS implements CoreSource {
         errorText = ready ? "" : nativeLastError();
         if (ready) {
             topW = topH = botW = botH = 0;
+            // 0.1.147：内核重启后 DSP 是新对象，拉伸状态要按 Java 侧记的重新下发
+            if (audioStretch) {
+                try {
+                    nativeSetAudioStretch(true);
+                } catch (Throwable ignored) {
+                }
+            }
         }
         return ready;
     }
@@ -699,6 +729,9 @@ public final class Emulator3DS implements CoreSource {
 
     /** 0.1.114：加速倍率（1=原速，2/3=一次 tick 推进多帧模拟时间）。 */
     private static native void nativeSetSpeed(int speed);
+
+    /** 0.1.147：音频拉伸开关（DSP time-stretch，跑不满 60 帧时防欠载咔咔声）。 */
+    private static native void nativeSetAudioStretch(boolean on);
 
     /** 清掉内核里的 cheat 列表缓存并重读 <cheats>/<TID>.txt。 */
     private static native void nativeReloadCheats();

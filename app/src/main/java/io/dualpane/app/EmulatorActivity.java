@@ -850,6 +850,22 @@ public class EmulatorActivity extends Activity {
         long coreUs = PerfProbe.coreP50Us();
         long fps10 = PerfProbe.fps10();
         if (coreUs <= 0 || fps10 <= 0) return;
+
+        // 【0.1.147】音频拉伸滞回：<57.5fps 开，>59.3fps 关。
+        // 降画质和防咔咔是两件事：画质已经 1x、内核也不再超时，但帧率仍差一两点时，
+        // 3DS 的 DSP 每秒产出的样本就比实时少 —— 不拉伸就是持续「咔咔」。
+        boolean wantStretch = fps10 < 575;
+        if (Emulator3DS.audioStretch() != wantStretch) {
+            if (wantStretch || fps10 > 593) {
+                Emulator3DS.setAudioStretch(wantStretch);
+                try {
+                    CrashLog.note("audio-stretch", new RuntimeException(
+                            "音频拉伸 → " + (wantStretch ? "开" : "关")
+                                    + "（fps " + (fps10 / 10.0) + "）" + Thermo.summary()));
+                } catch (Throwable ignored) {
+                }
+            }
+        }
         boolean slow = coreUs > 32_000L && fps10 < 450;
         if (!slow) {
             autoQHits = 0;
