@@ -23,11 +23,13 @@
 #include <exception>
 #include <mutex>
 #include <vector>
+#include <array>
 
 #include "NDS.h"
 #include "NDSCart.h"
 #include "GPU.h"
 #include "GPU_Soft.h"
+#include "SPI_Firmware.h"
 #include "Savestate.h"
 #include "gl_context_nds.h"
 
@@ -311,6 +313,82 @@ static bool readGlScreen(GLuint tex, int layer, int w, int h, jint* out, size_t 
 static int glScreenW() { return 256 * gQuality; }
 static int glScreenH() { return 192 * gQuality; }
 
+// ---- 【0.1.149】真 BIOS / 固件（可选） ---------------------------------
+// FreeBIOS 覆盖了绝大多数 ROM，但个别中文版（最终幻想3、牧场物语 双子村）会卡在启动握手：
+// 帧率 60、画面全黑、两个核都在入口附近打转。这种 ROM 通常要真 BIOS 提供 SWI 实现。
+// 约定：把 bios9.bin(4KB) / bios7.bin(16KB) / firmware.bin(128KB 或 256KB) 放进
+//   /storage/emulated/0/DualPane/bios/
+// 有就整组换掉 FreeBIOS，没有就保持现状（不是必需项，不影响其它 ROM）。
+static bool readExactFile(const std::string& path, u8* dst, size_t want)
+{
+    int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) return false;
+    size_t got = 0;
+    while (got < want)
+    {
+        ssize_t n = ::read(fd, dst + got, want - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    ::close(fd);
+    return got == want;
+}
+
+static std::string biosDir()
+{
+    // diagPath 给的是 <外部私有目录>/xxx，BIOS 放在它旁边的 bios/
+    std::string p = diagPath("bios");
+    return p;
+}
+
+static void tryLoadRealBIOS(melonDS::NDS& nds)
+{
+    const std::string dir = biosDir();
+    std::string b9 = dir + "/bios9.bin";
+    std::string b7 = dir + "/bios7.bin";
+    std::string fw = dir + "/firmware.bin";
+    if (::access(b9.c_str(), R_OK) != 0 || ::access(b7.c_str(), R_OK) != 0)
+    {
+        nstage("BIOS：FreeBIOS（未找到 DualPane/bios/bios9.bin+bios7.bin）");
+        return;
+    }
+    std::array<u8, melonDS::ARM9BIOSSize> ab9{};
+    std::array<u8, melonDS::ARM7BIOSSize> ab7{};
+    if (!readExactFile(b9, ab9.data(), ab9.size()) || !readExactFile(b7, ab7.data(), ab7.size()))
+    {
+        nstage("BIOS：文件大小不对（bios9 要 4096B，bios7 要 16384B），仍用 FreeBIOS");
+        return;
+    }
+    nds.SetARM9BIOS(ab9);
+    nds.SetARM7BIOS(ab7);
+    nstage("BIOS：已装真 bios9/bios7");
+
+    if (::access(fw.c_str(), R_OK) == 0)
+    {
+        // 固件长度 128KB/256KB 都收，读多少算多少
+        u8 buf[0x40000];
+        int fd = ::open(fw.c_str(), O_RDONLY);
+        if (fd >= 0)
+        {
+            ssize_t n = ::read(fd, buf, sizeof(buf));
+            ::close(fd);
+            if (n == 0x20000 || n == 0x40000)
+            {
+                nds.SetFirmware(melonDS::Firmware(buf, (u32)n));
+                nstage(n == 0x40000 ? "BIOS：固件 256KB 已装入" : "BIOS：固件 128KB 已装入");
+            }
+            else
+            {
+                nstage("BIOS：firmware.bin 大小不是 128K/256K，忽略");
+            }
+        }
+    }
+    else
+    {
+        nstage("BIOS：无 firmware.bin，用内核合成的固件");
+    }
+}
+
 static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen = 0)
 {
     if (!data || len == 0) { delete[] data; return false; }
@@ -365,6 +443,7 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
 
         gNds = std::make_unique<melonDS::NDS>();
         nstage("NDS 对象创建完成");
+        tryLoadRealBIOS(*gNds);
 
         gNds->SetRenderer(std::make_unique<melonDS::SoftRenderer>(*gNds));
         nstage("软渲染器就绪");
@@ -416,18 +495,30 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
 
         // 【0.1.147】把 ROM 头与存档长度落到阶段日志：黑屏排查第一步就是确认
         // 「内核认的是哪份 ROM、按几 MB 的卡带挂的、存档到底给了多大」。
-        // 以前这几项只能靠 Java 侧「ROM 体检」另开一条流去读，失败时对不上号。
+        // 【0.1.149】再加三项：安全区处理结果（0~4）、入口处的 ROM 原始指令、ARM9 BIOS 来源。
+        // 黑屏时这三项能直接分出「安全区被补丁改过」「入口代码是别的架构」「缺真 BIOS」。
         {
-            char b[320];
+            char b[400];
             const auto* cart = gNds->GetNDSCart();
             const auto& hdr = cart->GetHeader();
+            const u8* rom = cart->GetROM();
+            u32 entryOff = 0;
+            if (hdr.ARM9EntryAddress >= hdr.ARM9RAMAddress)
+                entryOff = hdr.ARM9ROMOffset + (hdr.ARM9EntryAddress - hdr.ARM9RAMAddress);
+            u32 w0 = 0, w1 = 0;
+            if (entryOff + 8 <= len) {
+                w0 = *(const u32*)&rom[entryOff];
+                w1 = *(const u32*)&rom[entryOff + 4];
+            }
             std::snprintf(b, sizeof(b),
                           "rom-info GameCode=%08X 头声明=%uMB 实际=%uMB ARM9=0x%08X@0x%08X "
-                          "ARM7=0x%08X@0x%08X 存档=%uB",
+                          "ARM7=0x%08X@0x%08X 存档=%uB 安全区=%d 入口字=%08X,%08X BIOS=%s",
                           (unsigned)cart->ID(), (unsigned)(hdr.ROMSize >> 20),
                           (unsigned)(len >> 20), (unsigned)hdr.ARM9EntryAddress,
                           (unsigned)hdr.ARM9ROMOffset, (unsigned)hdr.ARM7EntryAddress,
-                          (unsigned)hdr.ARM7ROMOffset, (unsigned)gNds->GetNDSSaveLength());
+                          (unsigned)hdr.ARM7ROMOffset, (unsigned)gNds->GetNDSSaveLength(),
+                          melonDS::NDSCart::gSecureAreaState, (unsigned)w0, (unsigned)w1,
+                          gNds->IsLoadedARM9BIOSKnownNative() ? "真" : "FreeBIOS");
             nstage(b);
         }
 
@@ -638,10 +729,13 @@ static void ndsCpuProbe(const jint* top, u32 frame)
     }
     char b[320];
     std::snprintf(b, sizeof(b),
-                  "cpu-probe 帧=%u 上屏亮点=%d/482 ARM9 pc=0x%08X cpsr=0x%08X halt=%u "
-                  "ARM7 pc=0x%08X halt=%u 存档len=%u",
+                  "cpu-probe 帧=%u 上屏亮点=%d/806 ARM9 pc=0x%08X cpsr=0x%08X halt=%u "
+                  "字=%08X,%08X,%08X ARM7 pc=0x%08X halt=%u 存档len=%u",
                   (unsigned)frame, lit, (unsigned)gNds->ARM9.R[15],
                   (unsigned)gNds->ARM9.CPSR, (unsigned)gNds->ARM9.Halted,
+                  (unsigned)gNds->ARM9Read32(gNds->ARM9.R[15]),
+                  (unsigned)gNds->ARM9Read32(gNds->ARM9.R[15] + 4),
+                  (unsigned)gNds->ARM9Read32(gNds->ARM9.R[15] + 8),
                   (unsigned)gNds->ARM7.R[15], (unsigned)gNds->ARM7.Halted,
                   (unsigned)gNds->GetNDSSaveLength());
     nstage(b);

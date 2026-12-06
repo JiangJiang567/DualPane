@@ -335,6 +335,8 @@ bool ReadROMParams(u32 gamecode, ROMListEntry* params)
 }
 
 
+int gSecureAreaState = 0;
+
 void NDSCartSlot::DecryptSecureArea(u8* out) noexcept
 {
     const NDSHeader& header = Cart->GetHeader();
@@ -345,6 +347,24 @@ void NDSCartSlot::DecryptSecureArea(u8* out) noexcept
 
     memcpy(out, &cartrom[arm9base], 0x800);
 
+    // 【DualPane 0.1.149】汉化/魔改 ROM 常见两种安全区形态，上游只认第一种：
+    //   ① 真加密（零售卡）—— 按 Key1 解一次能解出 "encryObj"
+    //   ② 已经被补丁工具解成明文，文件里直接就是代码（首 8 字节不一定是 "encryObj"）
+    // 上游对 ② 也硬解一遍 → 解出乱码 → 判定失败 → 整块 0x800 填 0xE7FFDEFF。
+    // 于是游戏入口附近的行为全变（表现：帧率正常但全黑）。
+    u8 raw[0x800];
+    memcpy(raw, out, 0x800);
+
+    if (!memcmp(out, "encryObj", 8))
+    {
+        // 已经是明文标记：不要再解，按 BIOS 的做法把前 8 字节换成死循环占位
+        gSecureAreaState = 2;
+        Log(LogLevel::Info, "Secure area already plaintext (encryObj in ROM)\n");
+        *(u32*)&out[0] = 0xE7FFDEFF;
+        *(u32*)&out[4] = 0xE7FFDEFF;
+        return;
+    }
+
     Key1_InitKeycode(false, gamecode, 2, 2);
     Key1_Decrypt((u32*)&out[0]);
 
@@ -354,16 +374,27 @@ void NDSCartSlot::DecryptSecureArea(u8* out) noexcept
 
     if (!strncmp((const char*)out, "encryObj", 8))
     {
+        gSecureAreaState = 1;
         Log(LogLevel::Info, "Secure area decryption OK\n");
         *(u32*)&out[0] = 0xE7FFDEFF;
         *(u32*)&out[4] = 0xE7FFDEFF;
+        return;
     }
-    else
+
+    // 解密失败。看原始 0x800 首字是不是「分支指令」（cond|101）：被补丁改过的明文代码
+    // 第一句几乎一定是 B/BL，此时用原文比塞死循环靠谱；否则维持上游行为。
+    if ((*(const u32*)raw & 0x0E000000) == 0x0A000000)
     {
-        Log(LogLevel::Warn, "Secure area decryption failed\n");
-        for (u32 i = 0; i < 0x800; i += 4)
-            *(u32*)&out[i] = 0xE7FFDEFF;
+        gSecureAreaState = 3;
+        Log(LogLevel::Warn, "Secure area decryption failed, keeping raw bytes\n");
+        memcpy(out, raw, 0x800);
+        return;
     }
+
+    gSecureAreaState = 4;
+    Log(LogLevel::Warn, "Secure area decryption failed\n");
+    for (u32 i = 0; i < 0x800; i += 4)
+        *(u32*)&out[i] = 0xE7FFDEFF;
 }
 
 bool ValidateROM(u32 romlen, NDSHeader& header)

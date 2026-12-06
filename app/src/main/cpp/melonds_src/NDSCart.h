@@ -63,6 +63,10 @@ struct NDSCartArgs
     u32 SRAMLength = 0;
 };
 
+/// 【DualPane 0.1.149】安全区处理结果，给阶段日志看：
+/// 0=没跑 1=Key1 解密成功 2=ROM 里本来就是明文（"encryObj"）3=解密失败按明文兜底 4=解密失败（填死循环）
+extern int gSecureAreaState;
+
 class NDSCartSlot
 {
 public:
