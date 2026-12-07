@@ -34,6 +34,11 @@ namespace melonDS
 using Platform::Log;
 using Platform::LogLevel;
 
+// 【DualPane 0.1.162】ARM7 HALT 相关计数，只有 jni_bridge 的探针会读，用来区分
+// 「等 VBlank 正常打转」和「真没被叫醒」。纯计数，不参与任何判断。
+u32 gDpArm7Wake = 0;
+u32 gDpArm7HaltTick = 0;
+
 #ifdef GDBSTUB_ENABLED
 void ARM::GdbCheckA()
 {
@@ -744,11 +749,16 @@ void ARMv4::Execute()
         else if (NDS.HaltInterrupted(1))
         {
             Halted = 0;
+            gDpArm7Wake++;
             if (NDS.IME[1] & 0x1)
                 TriggerIRQ();
         }
         else
         {
+            // 【DualPane 0.1.162】ARM7 整个时间片都没等到中断，原地返回。
+            // 这个计数持续增长 = ARM7 真的没被叫醒（死锁方向）；
+            // 每帧只涨一点点 = 正常等 VBlank。
+            gDpArm7HaltTick++;
             NDS.ARM7Timestamp = NDS.ARM7Target;
             return;
         }

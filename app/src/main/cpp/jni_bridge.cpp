@@ -968,6 +968,90 @@ static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
         nextAt = (frame < 6000) ? (nextAt + 600) : (nextAt + 3000);
 }
 
+// 【0.1.162】ARM7 HALT 计数（定义在 melonds_src/ARM.cpp）
+namespace melonDS { extern u32 gDpArm7Wake; extern u32 gDpArm7HaltTick; }
+
+/**
+ * 【0.1.162】卡死触发式抓包。
+ *
+ * 之前的探针是按帧数定时采的，而采到的相位永远是 VCOUNT≈10，那里的 ARM7 本来就该
+ * halt 等 VBlank、IF 本来就该是 0，所以「IF=0 / 可唤醒=0」既不能证明死锁也不能排除。
+ *
+ * 这里换判据：只有「上屏连续 120 帧像素完全一致（画面真的不动）+ 这 120 帧里 ARM9
+ * 的 PC 几乎不变」才落现场，并且把当时的 VCOUNT 一起记下来 —— 有了 VCOUNT 就能判断
+ * 这次采样有没有又踩到「等 VBlank」的正常相位。
+ *
+ * 同时落 ARM7 的两个计数在本窗口内的增量：
+ *   唤醒增量为 0 且 haltTick 猛涨 → ARM7 整个窗口没被叫醒（死锁方向）
+ *   唤醒增量约等于帧数         → ARM7 在正常轮转（负载/等同步方向）
+ */
+static void dpFreezeWatch(const jint* top, u32 frame)
+{
+    if (!top) return;
+
+    static u32 lastHash = 0x12345678u;
+    static u32 sameFrames = 0;
+    static u32 winFrame = 0, winPc = 0;
+    static u32 lastDumpFrame = 0x80000000u;
+    static u32 lastWake = 0, lastHalt = 0;
+
+    u32 h = 2166136261u;
+    for (int i = 0; i < 256 * 192; i += 97)
+        h = (h ^ (u32)top[i]) * 16777619u;
+    if (h == lastHash) sameFrames++; else { lastHash = h; sameFrames = 0; }
+
+    const u32 pcChanges = gPc9Changes.load();
+    if (frame - winFrame < 120) return;
+    const u32 dPc = pcChanges - winPc;
+    const u32 dFrames = frame - winFrame;
+    winFrame = frame;
+    winPc = pcChanges;
+
+    if (sameFrames < 120 || dPc > 40) return;         // 画面还在动 / 代码在跑，不算卡
+    if (frame - lastDumpFrame < 3000) return;         // 同一个卡点只抓一次
+
+    int lit = 0;
+    for (int i = 0; i < 256 * 192; i += 61)
+        if ((top[i] & 0x00FFFFFF) != 0) lit++;
+
+    const u32 wake = melonDS::gDpArm7Wake, halt = melonDS::gDpArm7HaltTick;
+    char b[560];
+    std::snprintf(b, sizeof(b),
+                  "冻结现场 帧=%u 画面静止=%u帧 PC变化=%u/%u帧 VCOUNT=%u 亮点=%d/806 "
+                  "ARM9 pc=0x%08X cpsr=0x%08X halt9=%u ARM7 pc=0x%08X halt7=%u 唤醒+%u haltTick+%u "
+                  "IME7=%u IE7=%04X IF7=%04X",
+                  (unsigned)frame, (unsigned)sameFrames, (unsigned)dPc, (unsigned)dFrames,
+                  (unsigned)(gNds->ARM9Read32(0x04000006) & 0x1FF), lit,
+                  (unsigned)gNds->ARM9.R[15], (unsigned)gNds->ARM9.CPSR,
+                  (unsigned)gNds->ARM9.Halted,
+                  (unsigned)gNds->ARM7.R[15], (unsigned)gNds->ARM7.Halted,
+                  (unsigned)(wake - lastWake), (unsigned)(halt - lastHalt),
+                  (unsigned)(gNds->IME[1] & 0x1), (unsigned)(gNds->IE[1] & 0xFFFF),
+                  (unsigned)(gNds->IF[1] & 0xFFFF));
+    nstage(b);
+    lastWake = wake;
+    lastHalt = halt;
+
+    {
+        const u32 r1 = (u32)gNds->ARM9.R[1];
+        char b2[420];
+        std::snprintf(b2, sizeof(b2),
+                      "冻结现场2 r0=%08X r1=%08X r2=%08X r3=%08X r12=%08X "
+                      "[r1]=%08X,%08X,%08X 循环=%08X,%08X,%08X,%08X",
+                      (unsigned)gNds->ARM9.R[0], (unsigned)r1,
+                      (unsigned)gNds->ARM9.R[2], (unsigned)gNds->ARM9.R[3],
+                      (unsigned)gNds->ARM9.R[12],
+                      (unsigned)gNds->ARM9Read32(r1), (unsigned)gNds->ARM9Read32(r1 + 4),
+                      (unsigned)gNds->ARM9Read32(r1 + 8),
+                      (unsigned)gPc9Ring[(gPc9RingAt + 0) & 7],
+                      (unsigned)gPc9Ring[(gPc9RingAt + 1) & 7],
+                      (unsigned)gPc9Ring[(gPc9RingAt + 2) & 7],
+                      (unsigned)gPc9Ring[(gPc9RingAt + 3) & 7]);
+        nstage(b2);
+    }
+    lastDumpFrame = frame;
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray jTop, jintArray jBottom)
 {
@@ -1054,6 +1138,7 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
         env->SetIntArrayRegion(jTop, 0, need, tTopGL.data());
         env->SetIntArrayRegion(jBottom, 0, need, tBottomGL.data());
         ndsCpuProbe(tTopGL.data(), gFrame);
+        dpFreezeWatch(tTopGL.data(), gFrame);
         return (jint)gFrame;
     }
 #endif
@@ -1079,6 +1164,7 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
     env->SetIntArrayRegion(jTop, 0, count, tTop.data());
     env->SetIntArrayRegion(jBottom, 0, count, tBottom.data());
     ndsCpuProbe(tTop.data(), gFrame);
+    dpFreezeWatch(tTop.data(), gFrame);
 
     return (jint)gFrame;
 }
