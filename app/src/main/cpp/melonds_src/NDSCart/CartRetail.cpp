@@ -59,6 +59,43 @@ void DpSpiRingPush(u8 val, bool isCmd)
     gDpSpiBytes++;
 }
 
+// 【DualPane 0.1.164】成对记账：每个 SPI 事务记下「命令 + 前 8 个数据字节的 (发送, 返回)」。
+// 0.1.163 只记了发送侧，所以白2 那次只能看出「发了 03/05 没发写擦」，看不出芯片到底回了什么。
+// 有了返回侧就能分辨：
+//   05 状态读回来的值不是 0 → 芯片状态位让游戏判死；
+//   03 数据读回来全是 FF/00 → 地址算错或越界，读到的不是真存档；
+//   命令一个字节都没到芯片（事务在 IR 层被吞） → 见 gDpIrSwallow。
+struct DpSpiTxn
+{
+    u8 cmd;
+    u8 len;        // 数据阶段字节数（不含命令字节），最多 255
+    u8 tx[8];
+    u8 rx[8];
+};
+DpSpiTxn gDpSpiTxn[16];
+u32 gDpSpiTxnSeq = 0;   // 已开始的事务总数；当前事务下标 = (seq-1) & 15
+
+void DpSpiTxnBegin()
+{
+    gDpSpiTxnSeq++;
+    DpSpiTxn& t = gDpSpiTxn[(gDpSpiTxnSeq - 1) & 15];
+    memset(&t, 0, sizeof(t));
+    t.cmd = 0xFF;
+}
+
+void DpSpiTxnRecord(u8 tx, u8 rx, bool isCmd)
+{
+    if (!gDpSpiTxnSeq) return;
+    DpSpiTxn& t = gDpSpiTxn[(gDpSpiTxnSeq - 1) & 15];
+    if (isCmd) { t.cmd = tx; return; }
+    if (t.len < 8)
+    {
+        t.tx[t.len] = tx;
+        t.rx[t.len] = rx;
+    }
+    if (t.len < 255) t.len++;
+}
+
 CartRetail::CartRetail(const u8* rom, u32 len, u32 chipid, bool badDSiDump, ROMListEntry romparams, std::unique_ptr<u8[]>&& sram, u32 sramlen, void* userdata, melonDS::NDSCart::CartType type) :
     CartRetail(CopyToUnique(rom, len), len, chipid, badDSiDump, romparams, std::move(sram), sramlen, userdata, type)
 {
@@ -183,6 +220,7 @@ void CartRetail::SPISelect()
 {
     SRAMPos = 0;
     gDpSpiSel++;   // 【DualPane 0.1.163】一次完整事务的开头
+    DpSpiTxnBegin();   // 【DualPane 0.1.164】
 }
 
 void CartRetail::SPIRelease()
@@ -212,6 +250,7 @@ u8 CartRetail::SPITransmitReceive(u8 val)
     if (SRAMType == 0) return 0;
 
     u8 ret = 0xFF;
+    const bool wasCmd = (SRAMPos == 0);
 
     if (SRAMPos == 0)
     {
@@ -220,10 +259,12 @@ u8 CartRetail::SPITransmitReceive(u8 val)
         {
         case 0x04: // write disable
             SRAMStatus &= ~(1<<1);
+            DpSpiTxnRecord(val, 0, true);   // 【0.1.164】这两个命令不递增 SRAMPos，单独记
             return 0;
         case 0x06: // write enable
             SRAMStatus |= (1<<1);
             gDpFlashWe++;
+            DpSpiTxnRecord(val, 0, true);
             return 0;
 
         default:
@@ -244,6 +285,7 @@ u8 CartRetail::SPITransmitReceive(u8 val)
     }
 
     SRAMPos++;
+    DpSpiTxnRecord(val, ret, wasCmd);
     return ret;
 }
 

@@ -19,6 +19,7 @@
 #include "CartRetailIR.h"
 #include "../NDS.h"
 #include "../Utils.h"
+#include <cstring>   // 【0.1.164】memset
 
 // CartRetailIR: NDS cartridge with IR transceiver (Pokémon games)
 // the IR transceiver is connected to the SPI interface, with a passthrough command for SRAM access
@@ -38,6 +39,15 @@ u32 gDpIrPassThru = 0;   // 第一字节 0x00（直通，存档命令能到芯�
 u32 gDpIrIdAsk = 0;      // 第一字节 0x08（查红外模块 ID）
 u32 gDpIrSwallowed = 0;  // 第一字节既不是 0x00 也不是 0x08（被 IR 层吞掉，芯片收不到）
 u32 gDpIrLastCmd = 0;    // 最近一次被吞掉的第一字节，方便看游戏到底发了什么
+
+// 【DualPane 0.1.164】被吞事务的前 4 个字节。
+// 0.1.163 只知道「有 3732 次第一字节是 0x03 的事务被吞了」，但 0x03 到底是
+// 一条没带 0x00 前缀的存档读命令（后面跟着 24 位地址），还是一段红外协议的载荷，
+// 光看首字节分不出来。这里把被吞事务的前 4 个字节原样存下来：
+// 若形如 03 <A2><A1><A0> 且拼出的地址 < 存档长度 → 就是存档读，IR 层判错了。
+u8 gDpIrSwallow[8][4];
+u8 gDpIrSwallowBad[8];   // 该事务的第一字节是否被吞（1=被吞，只有被吞的才值得打印）
+u32 gDpIrTxn = 0;        // 事务序号，环下标 = txn & 7
 
 CartRetailIR::CartRetailIR(const u8* rom, u32 len, u32 chipid, u32 irversion, bool badDSiDump, ROMListEntry romparams, std::unique_ptr<u8[]>&& sram, u32 sramlen, void* userdata) :
     CartRetailIR(CopyToUnique(rom, len), len, chipid, irversion, badDSiDump, romparams, std::move(sram), sramlen, userdata)
@@ -80,20 +90,28 @@ void CartRetailIR::SPISelect()
 {
     CartRetail::SPISelect();
     IRPos = 0;
+    // 【0.1.164】开一个新事务的字节槽
+    gDpIrTxn++;
+    memset(gDpIrSwallow[gDpIrTxn & 7], 0, 4);
+    gDpIrSwallowBad[gDpIrTxn & 7] = 0;
 }
 
 u8 CartRetailIR::SPITransmitReceive(u8 val)
 {
+    u8* slot = gDpIrSwallow[gDpIrTxn & 7];   // 【0.1.164】当前事务的前 4 字节
     if (IRPos == 0)
     {
         IRCmd = val;
         IRPos++;
+        slot[0] = val;
         // 【DualPane 0.1.163】按第一字节分类，看白2 走的是哪条路。
         if (val == 0x00) gDpIrPassThru++;
         else if (val == 0x08) gDpIrIdAsk++;
-        else { gDpIrSwallowed++; gDpIrLastCmd = val; }
+        else { gDpIrSwallowed++; gDpIrLastCmd = val; gDpIrSwallowBad[gDpIrTxn & 7] = 1; }
         return 0;
     }
+
+    if (IRPos <= 3) slot[IRPos] = val;   // 【0.1.164】地址/数据前几个字节
 
     // TODO: emulate actual IR comm
 

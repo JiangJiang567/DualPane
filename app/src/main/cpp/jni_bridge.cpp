@@ -854,6 +854,19 @@ extern u32 gDpIrPassThru;
 extern u32 gDpIrIdAsk;
 extern u32 gDpIrSwallowed;
 extern u32 gDpIrLastCmd;
+// 【0.1.164】SPI 收发成对记录 + 被吞事务前 4 字节
+struct DpSpiTxn
+{
+    u8 cmd;
+    u8 len;
+    u8 tx[8];
+    u8 rx[8];
+};
+extern DpSpiTxn gDpSpiTxn[16];
+extern u32 gDpSpiTxnSeq;
+extern u8 gDpIrSwallow[8][4];
+extern u8 gDpIrSwallowBad[8];
+extern u32 gDpIrTxn;
 } }
 
 static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
@@ -1016,6 +1029,46 @@ static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
                       ring);
         nstage(b5);
     }
+    // 【0.1.164】第六行：SPI 收发成对 + 被吞事务前 4 字节。判读口径：
+    //   05 n=1 且返回 0x00 → 状态寄存器读回「空闲」，游戏若要求 WIP/BP 位就不认；
+    //   03 读回来全是 FF → 地址越界或没落到 SRAM，游戏读到空数据即判「备份故障」；
+    //   被吞事务形如 03 00 0A 3C 且 0x000A3C < 存档长 → 那是存档读，IR 层判错，要改直通。
+    {
+        char b6[900]; int p = 0; b6[0] = 0;
+        u32 seq = melonDS::NDSCart::gDpSpiTxnSeq;
+        u32 show = seq < 5 ? seq : 5;
+        p += std::snprintf(b6 + p, sizeof(b6) - p,
+                           "cpu-probe6 事务总数=%u 最近%u条(旧→新)", (unsigned)seq, (unsigned)show);
+        for (u32 i = 0; i < show && p < (int)sizeof(b6) - 140; i++)
+        {
+            u32 idx = (seq - show + i) & 15;
+            const melonDS::NDSCart::DpSpiTxn& t = melonDS::NDSCart::gDpSpiTxn[idx];
+            p += std::snprintf(b6 + p, sizeof(b6) - p, " [%02X n=%u", (unsigned)t.cmd, (unsigned)t.len);
+            u32 m = t.len < 8 ? t.len : 8;
+            for (u32 k = 0; k < m && p < (int)sizeof(b6) - 16; k++)
+                p += std::snprintf(b6 + p, sizeof(b6) - p, " %02X>%02X",
+                                   (unsigned)t.tx[k], (unsigned)t.rx[k]);
+            p += std::snprintf(b6 + p, sizeof(b6) - p, "]");
+        }
+        if (p < (int)sizeof(b6) - 24)
+            p += std::snprintf(b6 + p, sizeof(b6) - p, " 被吞前4字节:");
+        u32 it = melonDS::NDSCart::gDpIrTxn;
+        u32 seen = 0;
+        for (u32 i = 0; i < 8 && seen < 3 && p < (int)sizeof(b6) - 16; i++)
+        {
+            u32 idx = (it - i) & 7;
+            if (!melonDS::NDSCart::gDpIrSwallowBad[idx]) continue;
+            seen++;
+            p += std::snprintf(b6 + p, sizeof(b6) - p, " %02X%02X%02X%02X",
+                               (unsigned)melonDS::NDSCart::gDpIrSwallow[idx][0],
+                               (unsigned)melonDS::NDSCart::gDpIrSwallow[idx][1],
+                               (unsigned)melonDS::NDSCart::gDpIrSwallow[idx][2],
+                               (unsigned)melonDS::NDSCart::gDpIrSwallow[idx][3]);
+        }
+        if (p >= (int)sizeof(b6)) p = (int)sizeof(b6) - 1;
+        b6[p] = 0;
+        nstage(b6);
+    }
     // 【0.1.160】采样节奏改成「前 6000 帧每 600 帧一次，之后每 3000 帧一次」。
     // 以前是 300/600/1200/2400 翻倍然后停，测不同 ROM 时卡在第 3000 帧就什么都抓不到。
     if (!force)
@@ -1027,6 +1080,8 @@ static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
 namespace melonDS {
 extern u32 gDpArm7Wake; extern u32 gDpArm7HaltTick;
 extern u32 gDpArm9IrqTaken; extern u32 gDpArm9IrqMasked;
+// 【0.1.164】JIT 块派发计数（同在 ARM.cpp）
+extern u32 gDpJitDispatch; extern u32 gDpJitCompile;
 }
 
 /**
@@ -1115,6 +1170,9 @@ static void dpFreezeWatch(const jint* top, u32 frame)
     // 同时落 ARM9 的中断投递增量：taken 为 0 而 masked 涨 → 回调根本没机会执行。
     {
         const u32 taken = melonDS::gDpArm9IrqTaken, masked = melonDS::gDpArm9IrqMasked;
+        // 【0.1.164】JIT 块派发/编译增量：见 ARM.cpp 里的说明
+        static u32 lastJitDispatch = 0, lastJitCompile = 0;
+        const u32 jitDisp = melonDS::gDpJitDispatch, jitComp = melonDS::gDpJitCompile;
         const u32 r10 = (u32)gNds->ARM9.R[10];
         char ctx[400]; int p = 0; ctx[0] = 0;
         int space = -1;
@@ -1132,17 +1190,20 @@ static void dpFreezeWatch(const jint* top, u32 frame)
         {
             std::snprintf(ctx, sizeof(ctx), "（r10 不在 RAM，非音频路径）");
         }
-        char b3[720];
+        char b3[860];
         std::snprintf(b3, sizeof(b3),
                       "冻结现场3 r9=%08X r10=%08X sp=%08X lr=%08X 剩余空间=%d "
-                      "ARM9中断 进入+%u 被I位挡+%u ctx[90..d8]=%s",
+                      "ARM9中断 进入+%u 被I位挡+%u JIT派发+%u JIT编译+%u ctx[90..d8]=%s",
                       (unsigned)gNds->ARM9.R[9], (unsigned)r10,
                       (unsigned)gNds->ARM9.R[13], (unsigned)gNds->ARM9.R[14],
                       space, (unsigned)(taken - lastIrqTaken), (unsigned)(masked - lastIrqMasked),
+                      (unsigned)(jitDisp - lastJitDispatch), (unsigned)(jitComp - lastJitCompile),
                       ctx);
         nstage(b3);
         lastIrqTaken = taken;
         lastIrqMasked = masked;
+        lastJitDispatch = jitDisp;
+        lastJitCompile = jitComp;
     }
     lastDumpFrame = frame;
 }

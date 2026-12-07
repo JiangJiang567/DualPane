@@ -4837,7 +4837,16 @@ public class MainActivity extends Activity {
             // 【0.1.155】文件名带版本号：0.1.153/0.1.154 存下来的档全是「内核没启动时的死状态
             // （PC 停在入口、画面全黑）」，读回来只会把黑屏原样复现。换成 auto2.state 后
             // 旧档自动作废，不再污染新版本。
-            return new File(dir, "auto2.state");
+            // 【0.1.164】再加一道：文件名必须带 romKey。
+            // states/ 是「一个存档目录下所有 NDS 游戏共用」的（saveDirPath 是全局静态），
+            // 之前写死 auto2.state 等于全机型共用一个自动档：白2 卡死退出存的档，
+            // 会被 FF3 的「继续进度」原样读进去（loadstate 复原白2 的内存和画面，
+            // PC 直接跑到白2 的 0x02035DA0），表现为「换游戏了画面还是上一个游戏」。
+            // 手动槽本来就是 `<romKey>.slotN.sta`，自动档这一条以前漏了。
+            String key = core.romKey();
+            if (key == null) key = "";
+            if (key.isEmpty()) key = "rom";   // 与 ToolPanels 手动槽的兜底一致
+            return new File(dir, "auto2." + key + ".state");
         } catch (Throwable t) {
             return null;
         }
@@ -4855,6 +4864,14 @@ public class MainActivity extends Activity {
     private boolean saveAutoStateNow(CoreSource core) {
         File f = autoStateFile(core);
         if (f == null) return false;
+        // 【0.1.164】内核已经卡死就不要再存：那一刻的档等于「卡死快照」，
+        // 下次点「继续进度」会把卡死原样复现（而且存档还要抢被占住的 gNdsLock，必然超时）。
+        // 这里统一挡掉，所有自动存档入口（切换 ROM / 关闭）都受益。
+        // 注意保留旧档：更早那份往往还是能玩的，删掉只会让用户丢进度。
+        if (kernelStalled()) {
+            BootTrace.stage(this, "auto-save: 跳过（内核已卡死，存档会复现卡死）");
+            return false;
+        }
         boolean ok = false;
         try {
             ok = core.saveState(f.getAbsolutePath());
@@ -4889,6 +4906,20 @@ public class MainActivity extends Activity {
      */
     private void askResumeOrColdStart(final CoreSource core, final Runnable next) {
         if (core == null) { next.run(); return; }
+        // 【0.1.164】顺手清掉 0.1.163 及以前那份全局共用的 auto2.state（不分游戏，
+        // 留在盘上只会白白占十几 MB，还有被后人误读的风险）。
+        try {
+            File dir = core.statesDir();
+            if (dir != null) {
+                File legacy = new File(dir, "auto2.state");
+                if (legacy.isFile()) {
+                    long n = legacy.length();
+                    if (legacy.delete()) BootTrace.stage(this, "auto-save: 已清理遗留 auto2.state " + n + "B");
+                }
+            }
+        } catch (Throwable t) {
+            CrashLog.note("auto-save-legacy", t);
+        }
         final File f = autoStateFile(core);
         if (!autoResumeEnabled() || f == null || !f.isFile() || f.length() <= 0) { next.run(); return; }
         handler.post(() -> {

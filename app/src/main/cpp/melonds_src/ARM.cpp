@@ -46,6 +46,14 @@ u32 gDpArm7HaltTick = 0;
 u32 gDpArm9IrqTaken = 0;
 u32 gDpArm9IrqMasked = 0;
 
+// 【DualPane 0.1.164】JIT 块派发计数，用来区分「PC 不动」的两种完全不同的死法：
+//   gDpJitDispatch 每次真的跳进一个已编译块就 +1；gDpJitCompile 每次编译新块 +1。
+//   窗口内 dispatch 猛涨而 PC 不动 → 块之间来回跳但一点进展都没有（块链/自跳转坏了）；
+//   dispatch 完全不涨、PC 不动、画面也定格 → 卡在某个块的 native 代码里出不来。
+// 纯计数，不参与任何判断。
+u32 gDpJitDispatch = 0;
+u32 gDpJitCompile = 0;
+
 #ifdef GDBSTUB_ENABLED
 void ARM::GdbCheckA()
 {
@@ -650,9 +658,15 @@ void ARMv5::Execute()
             JitBlockEntry block = NDS.JIT.LookUpBlock(0, FastBlockLookup,
                 instrAddr - FastBlockLookupStart, instrAddr);
             if (block)
+            {
+                gDpJitDispatch++;   // 【0.1.164】
                 ARM_Dispatch(this, block);
+            }
             else
+            {
+                gDpJitCompile++;
                 NDS.JIT.CompileBlock(this);
+            }
 
             if (StopExecution)
             {
