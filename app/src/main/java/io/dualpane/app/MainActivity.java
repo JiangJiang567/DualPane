@@ -4287,58 +4287,20 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 从「游戏库已授权的 ROM 目录」里挑一个 .cia 安装。
+     * 安装 CIA：直接拉起系统文件选择器，让用户自己去找 DLC / 更新补丁。
      *
-     * 这里没有用系统文件选择器：这个 ROM 上打开 SAF 会强制竖屏，一进来就被系统收回，
-     * 点了没反应还容易点到后台的设置页。走已授权的目录（DocumentFile）更稳，
-     * 也和游戏库的交互一致。
+     * 【0.1.169】以前只在「游戏库授权过的那个 ROM 目录」里列 .cia 让人挑，可 DLC 和补丁
+     * 通常跟本体不在一处（网盘下载目录、别的文件夹），等于必须先手动挪过来。改成走
+     * ACTION_OPEN_DOCUMENT 后，任何能访问的位置都能选；选中的 uri 由 onActivityResult
+     * 的 REQ_CIA_INSTALL 分支接着交给 installCiaFromUri()。
      */
     private void pickCia() {
-        Uri tree = RomStore.tree(this);
-        if (tree == null) {
-            Toast.makeText(this, "先在「游戏库」里选一个 ROM 目录；安装包会从该目录里挑",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        java.util.List<RomStore.Entry> all = RomStore.listRoms(this, tree);
-        final java.util.List<RomStore.Entry> cias = new java.util.ArrayList<>();
-        for (RomStore.Entry e : all) {
-            String n = e.name == null ? "" : e.name.toLowerCase();
-            if (n.endsWith(".cia") || n.endsWith(".bcia")) cias.add(e);
-        }
-        if (cias.isEmpty()) {
-            Toast.makeText(this,
-                    "这个目录里没有 .cia 文件。把更新包 / DLC 放进 ROM 同目录再试",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        // 按名字排一下，用户找起来有固定顺序（文件系统返回的顺序是乱的）
-        java.util.Collections.sort(cias, (a, b) -> {
-            String x = a.name == null ? "" : a.name.toLowerCase();
-            String y = b.name == null ? "" : b.name.toLowerCase();
-            return x.compareTo(y);
-        });
-        final String[] names = new String[cias.size()];
-        for (int i = 0; i < cias.size(); i++) {
-            long mb = Math.max(1, cias.get(i).size / (1024L * 1024L));
-            names[i] = cias.get(i).name + "    " + mb + " MB";
-        }
-        final android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
-                .setTitle("安装哪个 CIA？")
-                .setItems(names, (d, i) -> installCiaFromUri(cias.get(i).uri))
-                .setNegativeButton("取消", null)
-                .create();
-        // 横屏只有 1080px 高，默认对话框放 4 项时会把最后一项压成一条线（实测 12px）。
-        // 给列表一个固定高度让它自己滚，条目高度才正常。
-        dlg.setOnShowListener(d -> {
-            android.widget.ListView lv = dlg.getListView();
-            if (lv != null) {
-                android.view.ViewGroup.LayoutParams lp = lv.getLayoutParams();
-                lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.55f);
-                lv.setLayoutParams(lp);
-            }
-        });
-        dlg.show();
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        // 侧载 CIA 的 MIME 各家报得乱七八糟（application/octet-stream / 空 / 甚至 text/plain），
+        // 这里不限制类型，选完由 installCiaFromUri 自己判是不是真 CIA。
+        startActivityForResult(intent, REQ_CIA_INSTALL);
     }
 
     /**
