@@ -895,6 +895,27 @@ static void ndsCpuProbe(const jint* top, u32 frame)
                       (unsigned)(gNds->ARM9Read32(0x04000006) & 0x1FF));
         nstage(b3);
     }
+    // 【0.1.159】第四行：ARM7 那边的中断状态。
+    // ARM7 从 HALT 里被叫醒的条件是 IF[1] & IE[1]（melonDS ARM.cpp:744 的 HaltInterrupted(1)），
+    // 所以「halt=1 一直不动」只有三种可能：
+    //   IF[1]==0            → 该发的事件根本没发（定时器 / IPC / 声音 DMA）
+    //   IF[1]&IE[1]==0      → 事件来了但被 IE 屏蔽
+    //   IF[1]&IE[1]!=0      → 中断备好了却没被处理（Halted 清位/CPSR 的 I 位问题）
+    // 同时记 ARM7 的 CPSR：I 位（0x80）为 1 时它本来就不收 IRQ。
+    {
+        char b4[420];
+        std::snprintf(b4, sizeof(b4),
+                      "cpu-probe4 帧=%u ARM7 IME=%u IE=%04X IF=%04X irq7=%u halt7=%u "
+                      "cpsr7=%08X I位=%u pc7=%08X 可唤醒=%u",
+                      (unsigned)frame, (unsigned)(gNds->IME[1] & 0x1),
+                      (unsigned)(gNds->IE[1] & 0xFFFF), (unsigned)(gNds->IF[1] & 0xFFFF),
+                      (unsigned)gNds->ARM7.IRQ, (unsigned)gNds->ARM7.Halted,
+                      (unsigned)gNds->ARM7.CPSR,
+                      (unsigned)((gNds->ARM7.CPSR >> 7) & 0x1),
+                      (unsigned)gNds->ARM7.R[15],
+                      (unsigned)((gNds->IF[1] & gNds->IE[1]) ? 1 : 0));
+        nstage(b4);
+    }
     nextAt = (nextAt < 4000) ? nextAt * 2 : 0xFFFFFFFFu;
 }
 
