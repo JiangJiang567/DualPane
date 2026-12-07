@@ -259,6 +259,10 @@ public final class EmulatorCore implements CoreSource {
         romKey = keyOf(path);
         nativeSetSaveDir(saveDirPath);
         nativeSetQuality(ndsQuality);
+        try {
+            nativeSet3DCompat(nds3DCompat);
+        } catch (Throwable ignored) {
+        }
         ready = nativeInit(path);
         if (ready) {
             try {
@@ -277,6 +281,10 @@ public final class EmulatorCore implements CoreSource {
         romKey = keyOf(name);
         nativeSetSaveDir(saveDirPath);
         nativeSetQuality(ndsQuality);
+        try {
+            nativeSet3DCompat(nds3DCompat);
+        } catch (Throwable ignored) {
+        }
         ready = nativeInitFd(fd, size, name);
         if (ready) {
             try {
@@ -311,6 +319,21 @@ public final class EmulatorCore implements CoreSource {
 
     public static int quality() {
         return ndsQuality;
+    }
+
+    /**
+     * 【0.1.175】NDS 3D 兼容渲染开关（按 ROM 生效，载入前设）。
+     * 关掉 GL 侧的两个「优化」：高分辨率顶点坐标（HiresCoordinates）与改进多边形切分
+     * （BetterPolygons）。部分游戏在这两项打开时会出上屏几何破碎/贴图错位。
+     */
+    private static boolean nds3DCompat = false;
+
+    public static void set3DCompat(boolean on) {
+        nds3DCompat = on;
+    }
+
+    public static boolean compat3D() {
+        return nds3DCompat;
     }
 
     public boolean isReady() {
@@ -539,6 +562,9 @@ public final class EmulatorCore implements CoreSource {
 
     /** 内部渲染倍率（1~4），载入前设置；GL 渲染器下才真的影响出图尺寸。 */
     private native void nativeSetQuality(int scale);
+
+    /** 【0.1.175】3D 兼容渲染（关 HiresCoordinates / BetterPolygons），载入前设，重载生效。 */
+    private native void nativeSet3DCompat(boolean on);
 
     /** 0.1.114：加速倍率（1=原速，2/3=一次 tick 推进多帧）。 */
     private static native void nativeSetSpeed(int speed);

@@ -84,6 +84,9 @@ static bool gWantJit = true;
 // 这里再用 dynamic_cast 复核一次，保证 gGl 与实际渲染器一致。
 static bool gGl = false;
 static int gQuality = 2;     // 内部倍率 1~4，载入前设置
+// 【0.1.175】3D 兼容渲染：关掉 GL 渲染器的 HiresCoordinates / BetterPolygons。
+// 这两个是 melonDS 的「优化」，部分游戏（如塞尔达 PH 的上屏）在这两项打开时会出几何破碎。
+static bool g3DCompat = false;
 static u32 gReadFbo = 0;     // GL 读回用的 FBO（懒创建）
 
 // 加速倍率（1=原速，2/3=一次 tick 跑多帧）。
@@ -559,10 +562,11 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
             melonDS::RendererSettings rs{};
             rs.ScaleFactor = gQuality;
             rs.Threaded = false;
-            rs.HiresCoordinates = true;   // 高分辨率顶点坐标：放大后多边形不抖
-            rs.BetterPolygons = true;     // 改进的多边形切分：三角形边缘更干净
+            rs.HiresCoordinates = !g3DCompat;   // 高分辨率顶点坐标：放大后多边形不抖
+            rs.BetterPolygons = !g3DCompat;     // 改进的多边形切分：三角形边缘更干净
             gNds->GPU.GetRenderer().SetRenderSettings(rs);
-            nstage((std::string("渲染：GL x") + std::to_string(gQuality)).c_str());
+            nstage((std::string("渲染：GL x") + std::to_string(gQuality) +
+                    (g3DCompat ? "（3D 兼容：关高分辨率坐标/改进多边形）" : "")).c_str());
         } else {
             nstage("渲染：软 256×192");
         }
@@ -1951,6 +1955,13 @@ Java_io_dualpane_app_EmulatorCore_nativeSetQuality(JNIEnv*, jobject, jint scale)
     if (scale < 1) scale = 1;
     if (scale > 4) scale = 4;
     gQuality = (int)scale;
+}
+
+/** 【0.1.175】3D 兼容渲染：关掉 GL 渲染器里两个「优化」，部分游戏的几何/贴图错位靠它排雷。 */
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSet3DCompat(JNIEnv*, jobject, jboolean on)
+{
+    g3DCompat = on == JNI_TRUE;
 }
 
 /** 当前帧的屏尺寸（GL 下随倍率变，软渲染恒为 256×192）。 */

@@ -2570,6 +2570,21 @@ public class MainActivity extends Activity {
                     : "游戏库里还没有 3DS ROM", Toast.LENGTH_LONG).show();
             return;
         }
+        // 【0.1.175】上次把体检卡死的那一款排到最后：native 死锁解不开，
+        // 但它不该毁掉后面所有款的结论。
+        String lastHang = getSharedPreferences("dp_pref", MODE_PRIVATE)
+                .getString("batch_hang", "");
+        if (!lastHang.isEmpty()) {
+            RomEntry hang = null;
+            java.util.List<RomEntry> ordered = new java.util.ArrayList<>();
+            for (RomEntry e : list) {
+                if (lastHang.equals(e.name)) hang = e;
+                else ordered.add(e);
+            }
+            if (hang != null) ordered.add(hang);
+            list.clear();
+            list.addAll(ordered);
+        }
         final int frames = 300;
         final int extras = extraCount;
         new AlertDialog.Builder(this)
@@ -2625,10 +2640,18 @@ public class MainActivity extends Activity {
                 }
                 if (!batchRunning) return;
                 if (batchInRom && System.currentTimeMillis() - batchRomT0 > BATCH_ROM_TIMEOUT_MS) {
+                    getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                            .putString("batch_hang", batchRomName).apply();
                     sb.append("\n!! 中止：").append(batchRomName)
                       .append(" 超过 ").append(BATCH_ROM_TIMEOUT_MS / 1000)
                       .append(" 秒没有任何进展（内核卡在跑帧里，不是慢，是死锁）。")
                       .append("\n   这一款需要单独开起来看 dp3ds-stage.txt。\n");
+                    // 【0.1.175】顺手把卡死现场打出来：跑帧线程抱着锁，但这个探针故意不取锁，
+                    // 正好能看到「它最后在跟哪个服务说话」。报告里直接带上，省一次往返。
+                    try {
+                        sb.append("  卡死现场：").append(Emulator3DS.stallProbe()).append("\n");
+                    } catch (Throwable ignored) {
+                    }
                     finishBatch(pd, sb, true);
                     return;
                 }
@@ -3062,6 +3085,8 @@ public class MainActivity extends Activity {
         EmulatorCore.setForceLoad(ndsPrefs().getBoolean("force_" + gc, false));
         // 【0.1.154】默认开 JIT；黑屏排查时可在 ROM 体检页把它关掉试一次（解释器）。
         EmulatorCore.setJit(ndsPrefs().getBoolean("jit", true));
+        // 【0.1.175】3D 兼容渲染按 ROM 记：上屏几何破碎时开它排雷。
+        EmulatorCore.set3DCompat(ndsPrefs().getBoolean("compat3d_" + gc, false));
     }
 
     /** 库页 ⋮ → ROM 体检：从「游戏库」的完整清单里选一颗 NDS ROM。 */
@@ -3125,11 +3150,13 @@ public class MainActivity extends Activity {
         final int ov = ndsPrefs().getInt("save_" + gc, -1);
         final boolean force = ndsPrefs().getBoolean("force_" + gc, false);
         final boolean jit = ndsPrefs().getBoolean("jit", true);
+        final boolean c3d = ndsPrefs().getBoolean("compat3d_" + gc, false);
         String saveLabel = ov < 0 ? "自动（按兼容表）" : RomDiag.saveName(ov);
         String[] items = {
                 "存档类型：" + saveLabel,
                 "强制载入：" + (force ? "开" : "关"),
-                "JIT 加速：" + (jit ? "开（默认）" : "关（兼容模式 / 解释器）")
+                "JIT 加速：" + (jit ? "开（默认）" : "关（兼容模式 / 解释器）"),
+                "3D 兼容渲染：" + (c3d ? "开（关高分辨率坐标/改进多边形）" : "关（默认）")
         };
         new AlertDialog.Builder(this)
                 .setTitle("调整：" + gc)
@@ -3141,12 +3168,20 @@ public class MainActivity extends Activity {
                         Toast.makeText(this, next ? "已开强制载入：重新载入生效" : "已关强制载入",
                                 Toast.LENGTH_SHORT).show();
                         showRomDiag(e);
-                    } else {
+                    } else if (which == 2) {
                         boolean next = !jit;
                         ndsPrefs().edit().putBoolean("jit", next).apply();
                         Toast.makeText(this, next
                                         ? "JIT 已开（默认）。重载生效"
                                         : "已关 JIT：改用解释器，画面若从黑屏恢复即可确认是 JIT 问题（会明显变慢）",
+                                Toast.LENGTH_LONG).show();
+                        showRomDiag(e);
+                    } else {
+                        boolean next = !c3d;
+                        ndsPrefs().edit().putBoolean("compat3d_" + gc, next).apply();
+                        Toast.makeText(this, next
+                                        ? "已开 3D 兼容渲染：重载生效。上屏贴图破碎/多边形的游戏用它排雷"
+                                        : "已关 3D 兼容渲染：恢复默认（高分辨率坐标 + 改进多边形）",
                                 Toast.LENGTH_LONG).show();
                         showRomDiag(e);
                     }
