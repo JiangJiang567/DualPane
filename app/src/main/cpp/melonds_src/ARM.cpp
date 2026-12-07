@@ -54,6 +54,12 @@ u32 gDpArm9IrqMasked = 0;
 u32 gDpJitDispatch = 0;
 u32 gDpJitCompile = 0;
 
+// 【DualPane 0.1.166】JIT 块入口环：把最近 32 次派发的块入口地址记下来。
+// FF3 的 CG 卡死里 PC 采样只给出 0x02036908 这一个地址（帧级采样会锁相到同一相位），
+// 看不出这圈循环到底有多宽、是不是在两三个块之间来回跳。块级环没这个问题。
+u32 gDpJitRing[32] {};
+u32 gDpJitRingAt = 0;
+
 #ifdef GDBSTUB_ENABLED
 void ARM::GdbCheckA()
 {
@@ -660,6 +666,8 @@ void ARMv5::Execute()
             if (block)
             {
                 gDpJitDispatch++;   // 【0.1.164】
+                gDpJitRing[gDpJitRingAt & 31] = instrAddr;   // 【0.1.166】块入口环
+                gDpJitRingAt++;
                 ARM_Dispatch(this, block);
             }
             else

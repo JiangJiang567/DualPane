@@ -1085,6 +1085,7 @@ extern u32 gDpArm7Wake; extern u32 gDpArm7HaltTick;
 extern u32 gDpArm9IrqTaken; extern u32 gDpArm9IrqMasked;
 // 【0.1.164】JIT 块派发计数（同在 ARM.cpp）
 extern u32 gDpJitDispatch; extern u32 gDpJitCompile;
+extern u32 gDpJitRing[32]; extern u32 gDpJitRingAt;
 }
 
 /**
@@ -1193,15 +1194,27 @@ static void dpFreezeWatch(const jint* top, u32 frame)
         {
             std::snprintf(ctx, sizeof(ctx), "（r10 不在 RAM，非音频路径）");
         }
-        char b3[860];
+        char b3[1180]; int q = 0; char ring[300]; ring[0] = 0;
+        // 【0.1.166】块级入口环：帧级 PC 采样会锁相到同一条指令上，看不出循环宽度。
+        for (int i = 28; i >= 0; i -= 4)
+        {
+            // 只打最近 4 个块入口（每 4 个点一次，够看出「几个地址来回跳」）
+            ring[q] = 0;
+            q += std::snprintf(ring + q, sizeof(ring) - q, "%08X ",
+                               (unsigned)melonDS::gDpJitRing[(melonDS::gDpJitRingAt + i) & 31]);
+            if (q > (int)sizeof(ring) - 12) break;
+        }
         std::snprintf(b3, sizeof(b3),
                       "冻结现场3 r9=%08X r10=%08X sp=%08X lr=%08X 剩余空间=%d "
-                      "ARM9中断 进入+%u 被I位挡+%u JIT派发+%u JIT编译+%u ctx[90..d8]=%s",
+                      "ARM9中断 进入+%u 被I位挡+%u JIT派发+%u JIT编译+%u "
+                      "DIVCNT=%08X SQRTCNT=%08X JIT环≈%s ctx[90..d8]=%s",
                       (unsigned)gNds->ARM9.R[9], (unsigned)r10,
                       (unsigned)gNds->ARM9.R[13], (unsigned)gNds->ARM9.R[14],
                       space, (unsigned)(taken - lastIrqTaken), (unsigned)(masked - lastIrqMasked),
                       (unsigned)(jitDisp - lastJitDispatch), (unsigned)(jitComp - lastJitCompile),
-                      ctx);
+                      (unsigned)gNds->ARM9Read32(0x04000280),
+                      (unsigned)gNds->ARM9Read32(0x040002B0),
+                      ring, ctx);
         nstage(b3);
         lastIrqTaken = taken;
         lastIrqMasked = masked;
