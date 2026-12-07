@@ -27,6 +27,15 @@
 namespace melonDS
 {
 
+// 【DualPane 0.1.181】DS 多边形 attr bit14 = 「深度相等测试」。上游此处为了能跑，
+// 把它退化成了 GL_LEQUAL（文件里那行 TODO 注释），于是「本该只在深度完全相等处落笔」
+// 的背景/天空层会盖到更远的画面上（塞尔达两作上屏的浅蓝色块就是这么来的）。
+// 这个开关由 DualPane 的 jni_bridge.cpp 定义、按 ROM 打开：
+//   false = 上游行为（LEQUAL，兼容优先）
+//   true  = 严格的 GL_EQUAL（语义正确，验证用）
+// 同一份几何画两遍时 fZ 逐位一致，EQUAL 能命中，所以先按严格来实现。
+extern bool gDualPaneDepthEqStrict;
+
 #include "OpenGL_shaders/3DClearVS.h"
 #include "OpenGL_shaders/3DClearFS.h"
 #include "OpenGL_shaders/3DClearBitmapVS.h"
@@ -928,7 +937,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
         if (rp->PolyData->Translucent) { i++; continue; }
 
         if (rp->PolyData->Attr & (1<<14))
-            glDepthFunc(GL_LEQUAL);
+            glDepthFunc(gDualPaneDepthEqStrict ? GL_EQUAL : GL_LEQUAL);
         else
             glDepthFunc(GL_LESS);
 
@@ -1022,7 +1031,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
                     u32 polyid = (polyattr >> 24) & 0x3F;
 
                     if (polyattr & (1<<14))
-                        glDepthFunc(GL_LEQUAL);
+                        glDepthFunc(gDualPaneDepthEqStrict ? GL_EQUAL : GL_LEQUAL);
                     else
                         glDepthFunc(GL_LESS);
 
@@ -1134,7 +1143,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
                 u32 polyid = (polyattr >> 24) & 0x3F;
 
                 if (polyattr & (1<<14))
-                    glDepthFunc(GL_LEQUAL);
+                    glDepthFunc(gDualPaneDepthEqStrict ? GL_EQUAL : GL_LEQUAL);
                 else
                     glDepthFunc(GL_LESS);
 

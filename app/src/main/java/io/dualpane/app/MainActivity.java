@@ -3234,6 +3234,8 @@ public class MainActivity extends Activity {
         EmulatorCore.set3DCompat(ndsPrefs().getBoolean("compat3d_" + gc, false));
         // 【0.1.180】强制软渲染按 ROM 记：画面错误归属判定（GL 侧 vs 3D 核心侧）。
         EmulatorCore.setNdsSoft(ndsPrefs().getBoolean("soft_" + gc, false));
+        // 【0.1.181】深度相等测试按 ROM 记：塞尔达上屏色块的头号嫌疑。
+        EmulatorCore.setDepthEqStrict(ndsPrefs().getBoolean("deq_" + gc, false));
     }
 
     /** 库页 ⋮ → ROM 体检：从「游戏库」的完整清单里选一颗 NDS ROM。 */
@@ -3299,13 +3301,15 @@ public class MainActivity extends Activity {
         final boolean jit = ndsPrefs().getBoolean("jit", true);
         final boolean c3d = ndsPrefs().getBoolean("compat3d_" + gc, false);
         final boolean soft = ndsPrefs().getBoolean("soft_" + gc, false);
+        final boolean deq = ndsPrefs().getBoolean("deq_" + gc, false);
         String saveLabel = ov < 0 ? "自动（按兼容表）" : RomDiag.saveName(ov);
         String[] items = {
                 "存档类型：" + saveLabel,
                 "强制载入：" + (force ? "开" : "关"),
                 "JIT 加速：" + (jit ? "开（默认）" : "关（兼容模式 / 解释器）"),
                 "3D 兼容渲染：" + (c3d ? "开（关高分辨率坐标/改进多边形）" : "关（默认）"),
-                "兼容渲染（软）：" + (soft ? "开（CPU 软渲染 1x，判画面错误用）" : "关（默认）")
+                "兼容渲染（软）：" + (soft ? "开（CPU 软渲染 1x，判画面错误用）" : "关（默认）"),
+                "深度相等测试：" + (deq ? "开（严格 EQUAL，实验）" : "关（上游 LEQUAL，默认）")
         };
         new AlertDialog.Builder(this)
                 .setTitle("调整：" + gc)
@@ -3333,12 +3337,20 @@ public class MainActivity extends Activity {
                                         : "已关 3D 兼容渲染：恢复默认（高分辨率坐标 + 改进多边形）",
                                 Toast.LENGTH_LONG).show();
                         showRomDiag(e);
-                    } else {
+                    } else if (which == 4) {
                         boolean next = !soft;
                         ndsPrefs().edit().putBoolean("soft_" + gc, next).apply();
                         Toast.makeText(this, next
                                         ? "已开兼容渲染（软）：重载生效。会变成 1x 粗糙画面，只用来判断画面错误出在 GL 侧还是 3D 核心侧"
                                         : "已关兼容渲染（软）：回到默认 GL 渲染",
+                                Toast.LENGTH_LONG).show();
+                        showRomDiag(e);
+                    } else {
+                        boolean next = !deq;
+                        ndsPrefs().edit().putBoolean("deq_" + gc, next).apply();
+                        Toast.makeText(this, next
+                                        ? "已开深度相等测试（严格 EQUAL）：重载生效。塞尔达上屏色块若消失就锁定病因"
+                                        : "已关深度相等测试：回到上游 LEQUAL 行为",
                                 Toast.LENGTH_LONG).show();
                         showRomDiag(e);
                     }

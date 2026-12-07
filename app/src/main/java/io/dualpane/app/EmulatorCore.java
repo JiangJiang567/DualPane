@@ -271,6 +271,10 @@ public final class EmulatorCore implements CoreSource {
             nativeSetNdsSoft(ndsSoft);
         } catch (Throwable ignored) {
         }
+        try {
+            nativeSetDepthEqStrict(ndsDepthEqStrict);
+        } catch (Throwable ignored) {
+        }
         ready = nativeInit(path);
         if (ready) {
             try {
@@ -295,6 +299,10 @@ public final class EmulatorCore implements CoreSource {
         }
         try {
             nativeSetNdsSoft(ndsSoft);
+        } catch (Throwable ignored) {
+        }
+        try {
+            nativeSetDepthEqStrict(ndsDepthEqStrict);
         } catch (Throwable ignored) {
         }
         ready = nativeInitFd(fd, size, name);
@@ -361,6 +369,21 @@ public final class EmulatorCore implements CoreSource {
 
     public static boolean isNdsSoft() {
         return ndsSoft;
+    }
+
+    /**
+     * 【0.1.181】深度相等测试：DS 多边形 attr bit14 语义是「深度完全相等才落笔」，
+     * 上游 GL 渲染器把它退化成了 LEQUAL，会让天空/背景层盖到画面上
+     * （塞尔达两作上屏的浅蓝色块）。开这个开关改用严格 EQUAL 验证。
+     */
+    private static boolean ndsDepthEqStrict = false;
+
+    public static void setDepthEqStrict(boolean on) {
+        ndsDepthEqStrict = on;
+    }
+
+    public static boolean depthEqStrict() {
+        return ndsDepthEqStrict;
     }
 
     public boolean isReady() {
@@ -597,6 +620,7 @@ public final class EmulatorCore implements CoreSource {
     /** 【0.1.175】3D 兼容渲染（关 HiresCoordinates / BetterPolygons），载入前设，重载生效。 */
     private native void nativeSet3DCompat(boolean on);
     private native void nativeSetNdsSoft(boolean on);
+    private native void nativeSetDepthEqStrict(boolean on);
 
     /** 0.1.114：加速倍率（1=原速，2/3=一次 tick 推进多帧）。 */
     private static native void nativeSetSpeed(int speed);

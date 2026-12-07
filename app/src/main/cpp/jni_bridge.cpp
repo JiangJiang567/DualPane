@@ -47,6 +47,10 @@
 #define DP_TAG "DualPaneNDS"
 
 using melonDS::u8;
+
+// 【0.1.181】给 GPU3D_OpenGL.cpp 用的开关：多边形 attr bit14（深度相等测试）
+// 走严格 GL_EQUAL 还是上游的 GL_LEQUAL。声明在 melonDS 命名空间里，定义也必须在这里。
+namespace melonDS { bool gDualPaneDepthEqStrict = false; }
 using melonDS::u32;
 using melonDS::u16;
 using melonDS::s16;
@@ -1348,10 +1352,19 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
     static thread_local std::vector<jint> tTop;
     static thread_local std::vector<jint> tBottom;
     if ((int)tTop.size() < count) { tTop.resize(count); tBottom.resize(count); }
-    for (int i = 0; i < count; i++)
+    // 【0.1.181】行序：GL 路径在 readGlScreen 里已经翻过一次（配合 Java 侧 frameFlipV 的默认翻转），
+    // 软渲染路径原来直接照搬，漏了这一翻，整幅画面就上下颠倒——倒过来的字看起来也像镜像。
+    for (int y = 0; y < 192; y++)
     {
-        tTop[i] = (jint)srcTop[i];
-        tBottom[i] = (jint)srcBottom[i];
+        const u32* sTop = srcTop + (size_t)(191 - y) * 256;
+        const u32* sBot = srcBottom + (size_t)(191 - y) * 256;
+        jint* dTop = tTop.data() + (size_t)y * 256;
+        jint* dBot = tBottom.data() + (size_t)y * 256;
+        for (int x = 0; x < 256; x++)
+        {
+            dTop[x] = (jint)sTop[x];
+            dBot[x] = (jint)sBot[x];
+        }
     }
     env->SetIntArrayRegion(jTop, 0, count, tTop.data());
     env->SetIntArrayRegion(jBottom, 0, count, tBottom.data());
@@ -1977,6 +1990,18 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeSetNdsSoft(JNIEnv*, jobject, jboolean on)
 {
     gNdsSoft = on == JNI_TRUE;
+}
+
+/**
+ * 【0.1.181】深度相等测试：DS 多边形 attr bit14 的语义是「深度完全相等才落笔」。
+ * 上游 melonDS 的 GL 渲染器把它退化成了 GL_LEQUAL（代码里挂着 TODO），
+ * 表现为「本该只在等深处落笔的天空/背景层盖到画面上」（塞尔达两作的上屏色块）。
+ * 开这个开关改用严格 GL_EQUAL 验证。默认关。
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSetDepthEqStrict(JNIEnv*, jobject, jboolean on)
+{
+    melonDS::gDualPaneDepthEqStrict = on == JNI_TRUE;
 }
 
 /** 当前帧的屏尺寸（GL 下随倍率变，软渲染恒为 256×192）。 */
