@@ -174,6 +174,8 @@ public class EmulatorActivity extends Activity {
     /** 【0.1.174】触摸坐标显示（诊断用）：看触屏点不准到底是映射偏了还是游戏没响应 */
     private boolean touchHudOn = false;
     private TextView touchHud;
+    /** 【0.1.176】⚙ 工具组里的开关按钮，点一次就能开/关坐标尺 */
+    private TextView touchHudBtn;
     /** 上次写进角标的文字（相同就不 setText，省掉每帧的 UI 重排） */
     private String fpsTextLast = "";
     /** 0.1.114：加速倍率（1/2/3），按内核各存一份偏好 */
@@ -2127,6 +2129,13 @@ public class EmulatorActivity extends Activity {
         TextView restartBtn = quickItem("↻", "重启游戏", "重新载入 ROM");
         restartBtn.setOnClickListener(v -> restartGame());
         addQuickRow(restartBtn);
+
+        // 【0.1.176】触摸坐标尺提到 ⚙ 第一层。上一版放在「布局调整 → 屏幕与按键」里，
+        // 等于藏起来了：没人会想到诊断工具在布局页。放到「工具」组，一次点开。
+        touchHudBtn = quickItem("✛", "触摸坐标", touchHudOn ? "开" : "关");
+        touchHudBtn.setOnClickListener(v -> setTouchHud(!touchHudOn));
+        addQuickRow(touchHudBtn);
+
         if (tools) {
         // 0.1.114：工具三件套（金手指 / 内存 / 即时存档）。都开在对话框里，不占画面。
         TextView cheatBtn = quickItem("✧", "金手指", "");
@@ -2501,8 +2510,7 @@ public class EmulatorActivity extends Activity {
         // 打开后每次触摸都会在左下角显示归一化坐标和 256×192 / 400×240 的像素坐标。
         LinearLayout rowT = row();
         rowT.addView(pbtn(touchHudOn ? "触摸坐标 开" : "触摸坐标", touchHudOn, () -> {
-            touchHudOn = !touchHudOn;
-            if (!touchHudOn && touchHud != null) touchHud.setVisibility(View.GONE);
+            setTouchHud(!touchHudOn);
             showPanel(1);
         }));
         rowT.addView(pbtn("关闭", false, () -> showPanel(0)));
@@ -3328,26 +3336,45 @@ public class EmulatorActivity extends Activity {
      */
     private void updateTouchHud(CoreSource c, float nx, float ny) {
         if (!touchHudOn || root == null) return;
-        if (touchHud == null) {
-            touchHud = new TextView(this);
-            touchHud.setTextColor(Color.WHITE);
-            touchHud.setTextSize(11f);
-            touchHud.setPadding(dp(6), dp(3), dp(6), dp(3));
-            touchHud.setBackgroundColor(0xB0000000);
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT);
-            lp.gravity = Gravity.BOTTOM | Gravity.START;
-            lp.leftMargin = dp(6);
-            lp.bottomMargin = dp(40);
-            root.addView(touchHud, lp);
-        }
+        ensureTouchHud();
+        if (touchHud == null) return;
         int w = Math.max(1, c.widthOf(c.touchSid()) - 1);
         int h = Math.max(1, c.heightOf(c.touchSid()) - 1);
         touchHud.setText(String.format(java.util.Locale.US,
                 "触摸 n=(%.3f, %.3f) → 像素 (%d, %d) / %d×%d",
                 nx, ny, Math.round(nx * w), Math.round(ny * h), w + 1, h + 1));
         touchHud.setVisibility(View.VISIBLE);
+    }
+
+    /** 【0.1.176】懒建坐标尺，并统一从这里开关：开的时候立刻显示一行提示，别让人以为没生效 */
+    private void setTouchHud(boolean on) {
+        touchHudOn = on;
+        if (touchHudBtn != null) setQuickText(touchHudBtn, "✛", "触摸坐标", on ? "开" : "关");
+        if (on) {
+            ensureTouchHud();
+            if (touchHud != null) {
+                touchHud.setText("触摸坐标：点一下下屏，这里显示换算结果");
+                touchHud.setVisibility(View.VISIBLE);
+            }
+        } else if (touchHud != null) {
+            touchHud.setVisibility(View.GONE);
+        }
+    }
+
+    private void ensureTouchHud() {
+        if (touchHud != null || root == null) return;
+        touchHud = new TextView(this);
+        touchHud.setTextColor(Color.WHITE);
+        touchHud.setTextSize(11f);
+        touchHud.setPadding(dp(6), dp(3), dp(6), dp(3));
+        touchHud.setBackgroundColor(0xB0000000);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.BOTTOM | Gravity.START;
+        lp.leftMargin = dp(6);
+        lp.bottomMargin = dp(40);
+        root.addView(touchHud, lp);
     }
 
     private int touchSidIndex() {        CoreSource c = core;
