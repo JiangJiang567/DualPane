@@ -2538,81 +2538,160 @@ public class MainActivity extends Activity {
     // 既慢又没法比较版本。这里做成「一次跑完库里所有 3DS ROM，每款固定帧数，统一口径记录」，
     // 每版 APK 跑一遍，通过款数和失败形态就是版本回归的硬指标。
 
+    // 【0.1.174】体检的进度状态：给看门狗用。
+    // 卡死的是跑帧线程（native 里死锁时 stepFrame 永远不返回），主线程还活着，
+    // 所以只能由另一条线程盯着「当前这款已经多久没动了」，超时就中止并落盘已有结果。
+    private volatile boolean batchRunning = false;
+    private volatile boolean batchFinished = false;
+    private volatile boolean batchInRom = false;
+    private volatile long batchRomT0 = 0;
+    private volatile String batchRomName = "";
+    private static final long BATCH_ROM_TIMEOUT_MS = 45000;
+
     private void run3dsBatchCheck() {
         java.util.List<RomEntry> all = library.all();
         final java.util.List<RomEntry> list = new java.util.ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
+        int extraCount = 0;
         for (RomEntry e : all) {
             if (e.missing || e.path == null) continue;
             if (!SystemDef.MODE_3DS.equals(e.system)) continue;
             // 库里同一款可能有重复副本，按文件名去重，避免同一颗 ROM 跑三遍
             if (!seen.add(e.name == null ? e.path : e.name)) continue;
+            // 补丁 / DLC 没有可执行程序，载入必失败，跑它们只是白等；但要在报告里点出来
+            if (looksLike3dsExtra(e.name)) {
+                extraCount++;
+                continue;
+            }
             list.add(e);
         }
         if (list.isEmpty()) {
-            Toast.makeText(this, "游戏库里还没有 3DS ROM", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, extraCount > 0 ? "库里只有补丁/DLC，没有可运行的 3DS 本体"
+                    : "游戏库里还没有 3DS ROM", Toast.LENGTH_LONG).show();
             return;
         }
         final int frames = 300;
+        final int extras = extraCount;
         new AlertDialog.Builder(this)
                 .setTitle("3DS 批量体检")
                 .setMessage("依次载入 " + list.size() + " 款 3DS ROM，每款跑 " + frames
                         + " 帧，按统一口径记录载入/画面/致命。\n\n"
+                        + (extras > 0 ? "已跳过 " + extras + " 个补丁/DLC（没有可执行程序，跑了也只会载入失败）。\n\n" : "")
                         + "预计 " + Math.max(1, Math.round(list.size() * 12 / 60f))
-                        + " 分钟。期间请不要切走、不要锁屏。\n只读运行，不改存档。")
-                .setPositiveButton("开始", (d, w) -> start3dsBatch(list, frames))
+                        + " 分钟。单款 45 秒没有任何进展会自动中止，已有结果照样保留。")
+                .setPositiveButton("开始", (d, w) -> start3dsBatch(list, frames, extras))
                 .setNegativeButton("取消", null)
                 .show();
     }
 
-    private void start3dsBatch(final java.util.List<RomEntry> list, final int frames) {
+    /** 更新包（0004000E）/ DLC（0004008C）的启发式判断，只看文件名，真正的判据是 program_id。 */
+    private static boolean looksLike3dsExtra(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(java.util.Locale.US);
+        return n.contains("dlc") || name.contains("补丁") || name.contains("更新")
+                || n.contains("update") || n.contains("patch");
+    }
+
+    private void start3dsBatch(final java.util.List<RomEntry> list, final int frames,
+                               final int skippedExtras) {
         final android.app.ProgressDialog pd = new android.app.ProgressDialog(this);
         pd.setTitle("3DS 批量体检");
         pd.setCancelable(false);
         pd.setMax(list.size());
         pd.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
         pd.show();
+        final StringBuilder sb = new StringBuilder();
+        sb.append("DualPane 3DS 批量体检 ")
+          .append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                  .format(new java.util.Date()))
+          .append("\n设备 ").append(android.os.Build.MODEL)
+          .append(" / API ").append(android.os.Build.VERSION.SDK_INT)
+          .append(" / 每款 ").append(frames).append(" 帧\n");
+        if (skippedExtras > 0) {
+            sb.append("已跳过 ").append(skippedExtras).append(" 个补丁/DLC（不可运行）\n");
+        }
+        sb.append("\n");
+        batchRunning = true;
+        batchFinished = false;
+        batchInRom = false;
+
+        // 看门狗：跑帧线程被 native 死锁卡住时，只有这条线程还能动。
+        Thread wd = new Thread(() -> {
+            while (batchRunning) {
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (!batchRunning) return;
+                if (batchInRom && System.currentTimeMillis() - batchRomT0 > BATCH_ROM_TIMEOUT_MS) {
+                    sb.append("\n!! 中止：").append(batchRomName)
+                      .append(" 超过 ").append(BATCH_ROM_TIMEOUT_MS / 1000)
+                      .append(" 秒没有任何进展（内核卡在跑帧里，不是慢，是死锁）。")
+                      .append("\n   这一款需要单独开起来看 dp3ds-stage.txt。\n");
+                    finishBatch(pd, sb, true);
+                    return;
+                }
+            }
+        }, "3ds-batch-wd");
+        wd.setDaemon(true);
+        wd.start();
+
         new Thread(() -> {
-            StringBuilder sb = new StringBuilder();
-            sb.append("DualPane 3DS 批量体检 ")
-              .append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
-                      .format(new java.util.Date()))
-              .append("\n设备 ").append(android.os.Build.MODEL)
-              .append(" / API ").append(android.os.Build.VERSION.SDK_INT)
-              .append(" / 每款 ").append(frames).append(" 帧\n\n");
-            int ok = 0, still = 0, bad = 0;
-            for (int i = 0; i < list.size(); i++) {
+            int ok = 0, still = 0, bad = 0, skipped = 0;
+            for (int i = 0; i < list.size() && batchRunning; i++) {
                 final RomEntry e = list.get(i);
                 final int idx = i;
+                batchInRom = true;
+                batchRomT0 = System.currentTimeMillis();
+                batchRomName = e.name;
                 runOnUiThread(() -> {
                     pd.setProgress(idx);
                     pd.setMessage(e.name);
                 });
                 String line = check3dsOne(e, frames);
+                batchInRom = false;
                 sb.append(line).append("\n\n");
                 if (line.contains("结论=正常")) ok++;
                 else if (line.contains("结论=画面静止")) still++;
+                else if (line.contains("结论=补丁/DLC")) skipped++;
                 else bad++;
+                runOnUiThread(() -> pd.setMessage(e.name + " ✓"));
             }
             sb.append("合计：正常 ").append(ok).append(" 款 / 画面静止 ").append(still)
-              .append(" 款 / 其它失败 ").append(bad).append(" 款（共 ").append(list.size())
-              .append(" 款）\n");
-            final String report = sb.toString();
-            String where = "";
-            try {
-                java.io.File f = new java.io.File(getFilesDir(), "3ds-health.txt");
-                try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
-                    out.write(report.getBytes("UTF-8"));
-                }
-                where = f.getAbsolutePath();
-            } catch (Exception ignored) {
-            }
-            final String w2 = where;
-            runOnUiThread(() -> {
-                pd.dismiss();
-                show3dsBatchReport(report, w2);
-            });
+              .append(" 款 / 其它失败 ").append(bad);
+            if (skipped > 0) sb.append(" / 补丁DLC ").append(skipped).append(" 个");
+            sb.append("（共 ").append(list.size()).append(" 项）\n");
+            finishBatch(pd, sb, false);
         }, "3ds-batch").start();
+    }
+
+    /** 收尾：写报告、关进度、弹结果。跑帧线程和看门狗都可能调，只允许第一次生效。 */
+    private void finishBatch(android.app.ProgressDialog pd, StringBuilder sb, boolean aborted) {
+        synchronized (MainActivity.this) {
+            if (batchFinished) return;
+            batchFinished = true;
+            batchRunning = false;
+        }
+        final String report;
+        synchronized (sb) {
+            report = sb.toString();
+        }
+        batchInRom = false;
+        String where = "";
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), "3ds-health.txt");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                out.write(report.getBytes("UTF-8"));
+            }
+            where = f.getAbsolutePath();
+        } catch (Exception ignored) {
+        }
+        final String w2 = where;
+        runOnUiThread(() -> {
+            pd.dismiss();
+            show3dsBatchReport(report, w2);
+        });
     }
 
     /** 跑一款 ROM：载入 → 固定帧数 → 取末态。返回报告文本（结论=xxx 供统计）。 */
@@ -2625,6 +2704,16 @@ public class MainActivity extends Activity {
             if (!emu.loadRom(e.path)) {
                 sb.append("\n  载入=失败 ").append(nullToEmpty(emu.lastError()));
                 sb.append("\n  结论=载入失败");
+                return sb.toString();
+            }
+            // 【0.1.174】补丁 / DLC 的真实判据在 program_id：0004000E = 更新补丁，0004008C = DLC。
+            // 这两类没有可执行程序，载入能过但跑不出画面，白占 300 帧，报告里要单独标出来。
+            String pid = Emulator3DS.programId();
+            if (pid != null && (pid.startsWith("0004000E") || pid.startsWith("0004008C"))) {
+                sb.append("\n  载入=通过 program_id=").append(pid).append("（")
+                  .append(pid.startsWith("0004000E") ? "更新补丁" : "DLC")
+                  .append("，没有可执行程序）");
+                sb.append("\n  结论=补丁/DLC（不可运行）");
                 return sb.toString();
             }
             String first = "";

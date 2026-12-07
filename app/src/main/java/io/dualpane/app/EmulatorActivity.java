@@ -171,6 +171,9 @@ public class EmulatorActivity extends Activity {
     /** 0.1.113：实时帧率角标（PerfProbe 快照，0.5s 刷新）；默认开，可在 ⚙ 面板里关 */
     private TextView fpsOverlay;
     private boolean fpsOverlayOn = true;
+    /** 【0.1.174】触摸坐标显示（诊断用）：看触屏点不准到底是映射偏了还是游戏没响应 */
+    private boolean touchHudOn = false;
+    private TextView touchHud;
     /** 上次写进角标的文字（相同就不 setText，省掉每帧的 UI 重排） */
     private String fpsTextLast = "";
     /** 0.1.114：加速倍率（1/2/3），按内核各存一份偏好 */
@@ -2494,6 +2497,17 @@ public class EmulatorActivity extends Activity {
         row3.addView(pbtn("按键设置", false, () -> showPanel(3)));
         panelBody.addView(row3);
 
+        // 【0.1.174】触摸坐标显示：NDS 起名/菜单点不准时，用它一次定位是「映射偏了」还是「游戏没响应」。
+        // 打开后每次触摸都会在左下角显示归一化坐标和 256×192 / 400×240 的像素坐标。
+        LinearLayout rowT = row();
+        rowT.addView(pbtn(touchHudOn ? "触摸坐标 开" : "触摸坐标", touchHudOn, () -> {
+            touchHudOn = !touchHudOn;
+            if (!touchHudOn && touchHud != null) touchHud.setVisibility(View.GONE);
+            showPanel(1);
+        }));
+        rowT.addView(pbtn("关闭", false, () -> showPanel(0)));
+        panelBody.addView(rowT);
+
         LinearLayout row4 = row();
         row4.addView(pbtn("高级（尺寸/朝向/导出）", false, () -> showPanel(4)));
         row4.addView(pbtn("关闭", false, () -> showPanel(0)));
@@ -3291,6 +3305,7 @@ public class EmulatorActivity extends Activity {
                     float[] n = new float[2];
                     if (view.mapTouch(ev, n)) {
                         c.touch(c.touchSid(), n[0], n[1]);
+                        updateTouchHud(c, n[0], n[1]);
                     }
                     break;
                 }
@@ -3305,8 +3320,37 @@ public class EmulatorActivity extends Activity {
         });
     }
 
-    private int touchSidIndex() {
-        CoreSource c = core;
+    /**
+     * 【0.1.174】触摸坐标显示：把归一化坐标和「换算成内核像素」的结果直接打在左下角。
+     * 用法：⚙ → 触摸坐标 → 在游戏里点字/点确认，看显示的点是否落在手指位置。
+     *   · 显示的点跟着手指走但偏一格 → 屏幕矩阵/翻转对不上（我们修映射）
+     *   · 显示正确但游戏没反应 → 游戏侧问题（比如它要的是按下-抬起序列）
+     */
+    private void updateTouchHud(CoreSource c, float nx, float ny) {
+        if (!touchHudOn || root == null) return;
+        if (touchHud == null) {
+            touchHud = new TextView(this);
+            touchHud.setTextColor(Color.WHITE);
+            touchHud.setTextSize(11f);
+            touchHud.setPadding(dp(6), dp(3), dp(6), dp(3));
+            touchHud.setBackgroundColor(0xB0000000);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.BOTTOM | Gravity.START;
+            lp.leftMargin = dp(6);
+            lp.bottomMargin = dp(40);
+            root.addView(touchHud, lp);
+        }
+        int w = Math.max(1, c.widthOf(c.touchSid()) - 1);
+        int h = Math.max(1, c.heightOf(c.touchSid()) - 1);
+        touchHud.setText(String.format(java.util.Locale.US,
+                "触摸 n=(%.3f, %.3f) → 像素 (%d, %d) / %d×%d",
+                nx, ny, Math.round(nx * w), Math.round(ny * h), w + 1, h + 1));
+        touchHud.setVisibility(View.VISIBLE);
+    }
+
+    private int touchSidIndex() {        CoreSource c = core;
         if (c == null || !c.isReady()) return AdjustBus.BOTTOM;
         String[] sids = c.sids();
         String touch = c.touchSid();
