@@ -269,6 +269,11 @@ public final class MjpegServer {
     private volatile long lastSlowLog = 0;
     private volatile long lastPerfStage = 0;
 
+    /** 最近一次跑完一帧的时刻（elapsedRealtime）。界面用它判断内核是否已经卡死。 */
+    public long lastTickAt() {
+        return lastTickAt;
+    }
+
     private Thread emuThread;
 
     /**

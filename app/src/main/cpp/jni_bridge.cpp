@@ -22,6 +22,8 @@
 #include <new>
 #include <exception>
 #include <mutex>
+#include <chrono>
+#include <thread>
 #include <vector>
 #include <array>
 
@@ -93,6 +95,28 @@ static std::atomic<int> gTurbo{1};
 // 不加锁的话，释放时正有一帧在 RunFrame 里跑 → use-after-free，
 // 堆被写坏后进程 abort（用户机上第三次重载就是这么崩的）。
 static std::mutex gNdsLock;
+
+// 【0.1.156】跑帧线程可能永远留在 RunFrame() 里（游戏里自旋等硬件标志，halt 不掉），
+// 这时它一直占着 gNdsLock，Java 侧的「存档 / 释放 / 换 ROM」就会无限阻塞在 lock_guard 上，
+// 表现就是：✕ 按了没反应、画面停在最后一帧、音频线程继续嗡嗡响。
+// gNdsDead 记住「有一个内核线程已经放弃回收」，此后拒绝再建新内核（只能重启应用），
+// 否则新内核会和那个卡死线程抢同一个全局指针 gNds。
+static std::atomic<bool> gNdsDead{false};
+static std::atomic<bool> gNdsReleaseTimedOut{false};
+
+// 带超时的抢锁：等不到就返回 false，绝不无限等。
+// std::mutex 没有 try_lock_for，这里用 try_lock + 短睡眠轮询实现。
+static bool lockNdsTimed(std::unique_lock<std::mutex>& lk, int ms)
+{
+    lk = std::unique_lock<std::mutex>(gNdsLock, std::defer_lock);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        if (lk.try_lock()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+    return lk.try_lock();
+}
 
 // ---- 诊断：阶段日志 + 原生崩溃快照 --------------------------------------
 // 内核是原生代码，段错误直接杀进程，Java 侧连栈都拿不到。这里做两件事：
@@ -422,7 +446,24 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
 {
     if (!data || len == 0) { delete[] data; return false; }
     if (realLen == 0 || realLen > len) realLen = len;
-    std::lock_guard<std::mutex> lock(gNdsLock);
+    if (gNdsDead.load())
+    {
+        // 上一个内核的跑帧线程还没退出 RunFrame()，它随时会读全局 gNds。
+        // 这里再建新内核 = 两个线程踩同一个对象，只能让用户重启应用。
+        setError("上一个游戏的内核线程已卡死，请结束应用后重新打开");
+        nstage("boot: 拒绝新建内核（上一个内核线程卡死，需重启应用）");
+        delete[] data;
+        return false;
+    }
+    std::unique_lock<std::mutex> lock;
+    if (!lockNdsTimed(lock, 4000))
+    {
+        gNdsDead.store(true);
+        setError("上一个游戏的内核线程已卡死，请结束应用后重新打开");
+        nstage("boot: 抢 gNdsLock 超时（跑帧线程卡在 RunFrame），标记需重启");
+        delete[] data;
+        return false;
+    }
     gError.clear();
     // 新内核建之前先把旧的放掉：旧对象里还压着整份 ROM（改动后 128MB 起步），
     // 连续重载几次就会把内存吃干净
@@ -1411,7 +1452,13 @@ Java_io_dualpane_app_EmulatorCore_nativeSaveState(JNIEnv* env, jobject, jstring 
     std::string path = chars;
     env->ReleaseStringUTFChars(jpath, chars);
 
-    std::lock_guard<std::mutex> lock(gNdsLock);
+    // 【0.1.156】带超时：跑帧线程卡死时存档抢不到锁，直接报失败（上层会提示进度未保存），
+    // 不再让 UI 线程陪着一起等。
+    std::unique_lock<std::mutex> lock;
+    if (!lockNdsTimed(lock, 2500)) {
+        nstageS("savestate: 等锁超时（内核卡在跑帧），放弃本次存档");
+        return JNI_FALSE;
+    }
     if (!gNds) return JNI_FALSE;
 
     melonDS::Savestate st(melonDS::Savestate::DEFAULT_SIZE);
@@ -1459,7 +1506,11 @@ Java_io_dualpane_app_EmulatorCore_nativeLoadState(JNIEnv* env, jobject, jstring 
         return JNI_FALSE;
     }
 
-    std::lock_guard<std::mutex> lock(gNdsLock);
+    std::unique_lock<std::mutex> lock;
+    if (!lockNdsTimed(lock, 2500)) {
+        nstageS("loadstate: 等锁超时（内核卡在跑帧），放弃本次读档");
+        return JNI_FALSE;
+    }
     if (!gNds) return JNI_FALSE;
 
     melonDS::Savestate st(data.data(), static_cast<u32>(data.size()), false);
@@ -1492,8 +1543,16 @@ Java_io_dualpane_app_EmulatorCore_nativeKeyMask(JNIEnv*, jobject, jint mask)
 extern "C" JNIEXPORT void JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeStop(JNIEnv*, jobject)
 {
-    // 拿到锁再释放：等编码线程手里那一帧跑完，避免释放后还被读
-    std::lock_guard<std::mutex> lock(gNdsLock);
+    // 拿到锁再释放：等编码线程手里那一帧跑完，避免释放后还被读。
+    // 【0.1.156】但不能无限等：跑帧线程要是卡在 RunFrame() 里，永远等下去就是「✕ 没反应」。
+    std::unique_lock<std::mutex> lock;
+    if (!lockNdsTimed(lock, 2000))
+    {
+        gNdsDead.store(true);
+        gNdsReleaseTimedOut.store(true);
+        nstage("释放内核：跑帧线程卡死，等锁 2 秒超时，放弃回收（需重启应用）");
+        return;   // gNds 原样留着，避免卡死线程读到空指针
+    }
 #if DP_HAS_GL
     // GL 渲染器的析构要 glDeleteTextures/Framebuffers，必须先把上下文绑回来
     if (gGl) dualpane_nds::MakeCurrent();
@@ -1564,7 +1623,9 @@ Java_io_dualpane_app_EmulatorCore_nativeSetJit(JNIEnv*, jclass, jboolean on)
 extern "C" JNIEXPORT jboolean JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeIsRunning(JNIEnv*, jobject)
 {
-    std::lock_guard<std::mutex> lock(gNdsLock);
+    // 只读一个 bool，但也要抢锁；卡死时不能把调用方（UI）一起挂住
+    std::unique_lock<std::mutex> lock;
+    if (!lockNdsTimed(lock, 300)) return JNI_FALSE;
     return (gNds && gNds->IsRunning()) ? JNI_TRUE : JNI_FALSE;
 }
 

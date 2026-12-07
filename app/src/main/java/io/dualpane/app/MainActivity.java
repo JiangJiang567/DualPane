@@ -14,6 +14,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -4560,6 +4561,12 @@ public class MainActivity extends Activity {
     }
 
     private boolean loadRomFile(File file) {
+        // 【0.1.156】上一个游戏的内核卡死时，native 的 gNdsLock 被跑帧线程占着，
+        // 这里再载入新 ROM 只会一起卡死在 nativeInit，UI 直接冻住 → 必须先请用户结束应用。
+        if (kernelStalled()) {
+            warnNeedRestart();
+            return false;
+        }
         // 【0.1.153】切 ROM 前先把上一款游戏的进度存下来再彻底中断：
         // 「旧内核还活着就载入新内核」是我们之前所有上下文/线程互踩问题的来源。
         releaseEmulatorSaving();
@@ -4635,8 +4642,8 @@ public class MainActivity extends Activity {
         romLoaded = true;
         romLabel = name == null || name.isEmpty() ? "rom" : name;
         server.setKernelInfo(kernelLabel, romLabel);
-        // 【0.1.153】这款游戏上次是「正常退出」的话，这里直接把进度接回去
-        tryAutoResume(core);
+        // 【0.1.156】不再自动读档：给用户「继续上次进度 / 从新游戏开始」两个选择
+        askResumeOrColdStart(core);
         // 第一次载入成功自动进游戏画面；之后再载入不叠 Activity，只提示一句，
         // 免得「连续重载」测试时在栈上堆一串一样的界面。
         if (!viewOpened) {
@@ -4863,11 +4870,34 @@ public class MainActivity extends Activity {
         releaseEmulator();
     }
 
-    /** 载入成功后尝试续档；失败就冷启动，不打扰用户（只落一行 BootTrace）。 */
-    private void tryAutoResume(final CoreSource core) {
-        if (core == null || !autoResumeEnabled()) return;
+    /**
+     * 【0.1.156】载入成功后不再「自动读档」，改成让用户二选一：
+     *   继续上次进度 —— 读 auto2.state；从新游戏开始 —— 忽略它（文件留着，不删）。
+     * 之前自动读档有个坑：如果上一次退出时画面已经卡住，那份档本身就是「卡死瞬间」，
+     * 读回来等于把卡死原样复现，用户看到的就是「重启也没用」。
+     */
+    private void askResumeOrColdStart(final CoreSource core) {
+        if (core == null) return;
         final File f = autoStateFile(core);
-        if (f == null || !f.isFile() || f.length() <= 0) return;
+        if (!autoResumeEnabled() || f == null || !f.isFile() || f.length() <= 0) return;
+        handler.post(() -> {
+            if (isFinishing() || emulator != core) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("继续游戏")
+                    .setMessage("检测到上次退出游戏时保存的进度。\n\n"
+                            + "「继续上次进度」：直接从上次退出处接着玩。\n"
+                            + "「从新游戏开始」：忽略这份进度，从游戏开头进入（存档文件保留，不会被删除）。")
+                    .setPositiveButton("继续上次进度", (d, w) -> doAutoResume(core, f))
+                    .setNegativeButton("从新游戏开始", (d, w) ->
+                            BootTrace.stage(MainActivity.this, "auto-resume: 用户选择从新游戏开始"))
+                    .setCancelable(false)
+                    .show();
+        });
+    }
+
+    /** 用户选了「继续上次进度」才真的读档；失败就冷启动（只落日志）。 */
+    private void doAutoResume(final CoreSource core, final File f) {
+        Toast.makeText(this, "正在读取上次进度…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             boolean ok = false;
             try {
@@ -4878,15 +4908,29 @@ public class MainActivity extends Activity {
             final boolean resumed = ok;
             // 【0.1.155】续档后自检：档里的内核状态若本身就是「没在跑」，等于把黑屏读回来，
             // 这种情况记一条明确日志（用户可见的仍是黑屏，但日志能一眼看出是旧档污染）。
-            boolean alive = true;
-            if (core instanceof EmulatorCore) alive = ((EmulatorCore) core).isKernelRunning();
+            boolean run = true;
+            if (core instanceof EmulatorCore) run = ((EmulatorCore) core).isKernelRunning();
+            final boolean alive = run;
             BootTrace.stage(MainActivity.this, "auto-resume: " + (resumed ? "已从上次退出处继续" : "读档失败，按冷启动")
                     + (resumed ? (alive ? "（内核在跑）" : "（警告：内核未启动，此档无效）") : ""));
-            if (resumed && alive) {
-                handler.post(() -> Toast.makeText(MainActivity.this,
-                        "已从上次退出处继续游戏", Toast.LENGTH_SHORT).show());
-            }
+            handler.post(() -> Toast.makeText(MainActivity.this,
+                    resumed && alive ? "已从上次退出处继续游戏"
+                            : "上次进度读取失败，已从游戏开头开始",
+                    Toast.LENGTH_SHORT).show());
         }, "dp-auto-resume").start();
+    }
+
+    /**
+     * 【0.1.156】内核跑帧线程是否已经卡住：emu-clock 每帧都会刷新 lastTickAt，
+     * 超过 3 秒不刷新就说明某一次 stepFrame 没返回（游戏里那种 halt 不到的死循环）。
+     * 这种状态下任何「再载入 / 存档 / 释放」都会去抢 native 的 gNdsLock，UI 会一起冻住，
+     * 所以必须先判出来，别再往里塞新动作。
+     */
+    private boolean kernelStalled() {
+        if (!romLoaded || server == null) return false;
+        long last = server.lastTickAt();
+        if (last <= 0) return false;
+        return SystemClock.elapsedRealtime() - last > 3000L;
     }
 
     /**
@@ -4903,6 +4947,12 @@ public class MainActivity extends Activity {
         if (!autoResumeEnabled()) {
             releaseEmulator();
             refreshRomText();
+            return;
+        }
+        // 【0.1.156】内核已经卡死：存档会去抢被占住的 gNdsLock（必然超时），
+        // 画面也定格在最后一帧。直接走「无响应」流程，别让用户以为还能继续玩。
+        if (kernelStalled()) {
+            askCloseStuck();
             return;
         }
         final File f = autoStateFile(core);
@@ -4924,7 +4974,7 @@ public class MainActivity extends Activity {
             BootTrace.stage(this, "auto-save(关闭): " + (saved ? "已保存，下次自动继续" : "失败，转确认框"));
             handler.post(() -> {
                 if (saved) {
-                    Toast.makeText(this, "进度已保存，下次进入将从此处继续", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "进度已保存，下次进入可选择从此处继续", Toast.LENGTH_SHORT).show();
                     releaseEmulator();
                     refreshRomText();
                 } else {
@@ -4932,6 +4982,45 @@ public class MainActivity extends Activity {
                 }
             });
         }, "dp-autosave-close").start();
+    }
+
+    /**
+     * 【0.1.156】内核卡死时的关闭流程。
+     * 此时跑帧线程还停在 RunFrame() 里没出来，native 的释放/存档都可能抢不到锁；
+     * 我们把「放弃卡死内核」这件事做成一条明确提示，避免出现「✕ 按了没反应、声音一直嗡嗡」的观感。
+     */
+    private void askCloseStuck() {
+        if (isFinishing() || isDestroyed()) {
+            releaseEmulator();
+            refreshRomText();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("游戏已无响应")
+                .setMessage("模拟内核已停止响应（画面停在最后一帧，声音可能重复）。\n\n"
+                        + "本次进度无法保存。关闭游戏后，请从最近任务中彻底结束本应用再重新打开，"
+                        + "否则内核仍然处于卡死状态，载入任何游戏都会失败。")
+                .setPositiveButton("关闭游戏", (d, w) -> {
+                    BootTrace.stage(this, "close: 内核卡死，用户选择关闭（放弃进度）");
+                    releaseEmulator();
+                    refreshRomText();
+                })
+                .setNegativeButton("继续等待", null)
+                .setCancelable(false)
+                .show();
+    }
+
+    /** 内核卡死时想切 ROM 的提示：只能重启应用，不能硬来。 */
+    private void warnNeedRestart() {
+        handler.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("需要重新启动应用")
+                    .setMessage("上一个游戏的内核线程已经卡死，此时载入新的游戏会一起卡住。\n\n"
+                            + "请从最近任务中彻底结束本应用，再重新打开。")
+                    .setPositiveButton("确定", null)
+                    .show();
+        });
     }
 
     /** 未能自动存档时的确认框：文案按「官方提示」口径写，不带口语。 */
