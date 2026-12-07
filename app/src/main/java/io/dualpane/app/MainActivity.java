@@ -2513,6 +2513,7 @@ public class MainActivity extends Activity {
         pm.getMenu().add(0, 6, 5, "库信息");
         pm.getMenu().add(0, 7, 6, "ROM 体检（NDS）");
         pm.getMenu().add(0, 8, 7, "清理重复副本");
+        pm.getMenu().add(0, 9, 8, "3DS 批量体检");
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: refreshLibrary(true); return true;
@@ -2523,10 +2524,219 @@ public class MainActivity extends Activity {
                 case 6: showLibraryInfo(); return true;
                 case 7: showRomDiagPicker(); return true;
                 case 8: showDedupeDialog(); return true;
+                case 9: run3dsBatchCheck(); return true;
                 default: return false;
             }
         });
         pm.show();
+    }
+
+    // ===== 0.1.172：3DS 批量兼容性体检 =====
+    //
+    // 背景：3DS 侧的问题不是「某一款 ROM 的兼容性」，而是「换个内核就换一套症状」——
+    // 动森停在标题、马里奥 3D 大陆野指针、其余四款正常。靠一款一款手动试、凭截图判断，
+    // 既慢又没法比较版本。这里做成「一次跑完库里所有 3DS ROM，每款固定帧数，统一口径记录」，
+    // 每版 APK 跑一遍，通过款数和失败形态就是版本回归的硬指标。
+
+    private void run3dsBatchCheck() {
+        java.util.List<RomEntry> all = library.all();
+        final java.util.List<RomEntry> list = new java.util.ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (RomEntry e : all) {
+            if (e.missing || e.path == null) continue;
+            if (!SystemDef.MODE_3DS.equals(e.system)) continue;
+            // 库里同一款可能有重复副本，按文件名去重，避免同一颗 ROM 跑三遍
+            if (!seen.add(e.name == null ? e.path : e.name)) continue;
+            list.add(e);
+        }
+        if (list.isEmpty()) {
+            Toast.makeText(this, "游戏库里还没有 3DS ROM", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final int frames = 300;
+        new AlertDialog.Builder(this)
+                .setTitle("3DS 批量体检")
+                .setMessage("依次载入 " + list.size() + " 款 3DS ROM，每款跑 " + frames
+                        + " 帧，按统一口径记录载入/画面/致命。\n\n"
+                        + "预计 " + Math.max(1, Math.round(list.size() * 12 / 60f))
+                        + " 分钟。期间请不要切走、不要锁屏。\n只读运行，不改存档。")
+                .setPositiveButton("开始", (d, w) -> start3dsBatch(list, frames))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void start3dsBatch(final java.util.List<RomEntry> list, final int frames) {
+        final android.app.ProgressDialog pd = new android.app.ProgressDialog(this);
+        pd.setTitle("3DS 批量体检");
+        pd.setCancelable(false);
+        pd.setMax(list.size());
+        pd.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
+        pd.show();
+        new Thread(() -> {
+            StringBuilder sb = new StringBuilder();
+            sb.append("DualPane 3DS 批量体检 ")
+              .append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                      .format(new java.util.Date()))
+              .append("\n设备 ").append(android.os.Build.MODEL)
+              .append(" / API ").append(android.os.Build.VERSION.SDK_INT)
+              .append(" / 每款 ").append(frames).append(" 帧\n\n");
+            int ok = 0, still = 0, bad = 0;
+            for (int i = 0; i < list.size(); i++) {
+                final RomEntry e = list.get(i);
+                final int idx = i;
+                runOnUiThread(() -> {
+                    pd.setProgress(idx);
+                    pd.setMessage(e.name);
+                });
+                String line = check3dsOne(e, frames);
+                sb.append(line).append("\n\n");
+                if (line.contains("结论=正常")) ok++;
+                else if (line.contains("结论=画面静止")) still++;
+                else bad++;
+            }
+            sb.append("合计：正常 ").append(ok).append(" 款 / 画面静止 ").append(still)
+              .append(" 款 / 其它失败 ").append(bad).append(" 款（共 ").append(list.size())
+              .append(" 款）\n");
+            final String report = sb.toString();
+            String where = "";
+            try {
+                java.io.File f = new java.io.File(getFilesDir(), "3ds-health.txt");
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                    out.write(report.getBytes("UTF-8"));
+                }
+                where = f.getAbsolutePath();
+            } catch (Exception ignored) {
+            }
+            final String w2 = where;
+            runOnUiThread(() -> {
+                pd.dismiss();
+                show3dsBatchReport(report, w2);
+            });
+        }, "3ds-batch").start();
+    }
+
+    /** 跑一款 ROM：载入 → 固定帧数 → 取末态。返回报告文本（结论=xxx 供统计）。 */
+    private String check3dsOne(RomEntry e, int frames) {
+        Emulator3DS emu = null;
+        StringBuilder sb = new StringBuilder("■ ").append(e.name);
+        long t0 = System.currentTimeMillis();
+        try {
+            emu = new Emulator3DS();
+            if (!emu.loadRom(e.path)) {
+                sb.append("\n  载入=失败 ").append(nullToEmpty(emu.lastError()));
+                sb.append("\n  结论=载入失败");
+                return sb.toString();
+            }
+            String first = "";
+            String last = "";
+            int done = 0;
+            for (int i = 0; i < frames; i++) {
+                if (emu.stepFrame() < 0) break;
+                done++;
+                if (i == 9) first = Emulator3DS.frameStats();
+                if (i % 30 == 29) last = Emulator3DS.frameStats();
+            }
+            if (last.isEmpty()) last = Emulator3DS.frameStats();
+            sb.append("\n  帧=").append(done).append("/").append(frames)
+              .append(" 耗时=").append(System.currentTimeMillis() - t0).append("ms");
+            sb.append("\n  起始 ").append(first);
+            sb.append("\n  末态 ").append(last);
+            if (!emu.isReady()) {
+                sb.append("\n  致命=").append(nullToEmpty(emu.lastError()));
+                sb.append("\n  结论=运行中致命");
+            } else {
+                sb.append("\n  结论=").append(verdictOf(first, last, done, frames));
+            }
+        } catch (Throwable t) {
+            sb.append("\n  异常=").append(t);
+            sb.append("\n  结论=抛异常");
+        } finally {
+            if (emu != null) {
+                try {
+                    emu.release();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 判定口径（和探针里的字段一一对应，避免靠感觉）：
+     *   截图失败 / 没出帧          → 抓帧未完成
+     *   亮度正常且 tick 在走        → 正常
+     *   tick 在走但画面全黑         → 画面全黑
+     *   tick 不动                  → 画面静止（动森、马里奥3D大陆就是这一档）
+     */
+    private static String verdictOf(String first, String last, int done, int frames) {
+        if (done < frames / 2) return "出帧不足";
+        long t1 = tickOf(first), t2 = tickOf(last);
+        boolean tickMoving = t1 >= 0 && t2 > t1;
+        int bright = brightnessOf(last);
+        boolean capOk = last != null && last.contains("cap=1");
+        if (!capOk) return "抓帧未完成";
+        if (bright >= 100) return "正常";
+        if (tickMoving) return "画面全黑";
+        return "画面静止";
+    }
+
+    private static long tickOf(String stats) {
+        if (stats == null) return -1;
+        int i = stats.indexOf("tick=");
+        if (i < 0) return -1;
+        long v = 0;
+        int j = i + 5;
+        boolean any = false;
+        while (j < stats.length() && Character.isDigit(stats.charAt(j))) {
+            v = v * 10 + (stats.charAt(j) - '0');
+            j++;
+            any = true;
+        }
+        return any ? v : -1;
+    }
+
+    private static int brightnessOf(String stats) {
+        if (stats == null) return -1;
+        int i = stats.indexOf("上屏");
+        if (i < 0) return -1;
+        int v = 0;
+        int j = i + 2;
+        boolean any = false;
+        while (j < stats.length() && Character.isDigit(stats.charAt(j))) {
+            v = v * 10 + (stats.charAt(j) - '0');
+            j++;
+            any = true;
+        }
+        return any ? v : -1;
+    }
+
+    private static String nullToEmpty(String s) {
+        return s == null ? "" : s;
+    }
+
+    private void show3dsBatchReport(String report, String where) {
+        android.widget.TextView tv = new android.widget.TextView(this);
+        tv.setText(report);
+        tv.setTextSize(11f);
+        tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+        int pad = (int) (12 * getResources().getDisplayMetrics().density);
+        tv.setPadding(pad, pad, pad, pad);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(tv);
+        new AlertDialog.Builder(this)
+                .setTitle("3DS 批量体检结果")
+                .setView(sv)
+                .setPositiveButton("复制报告", (d, w) -> {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("3dshealth", report));
+                    }
+                    Toast.makeText(this, where.isEmpty() ? "已复制" : ("已复制，文件：" + where),
+                            Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     // ===== 0.1.168：3DS 「装入内部」+ 库内重复副本清理 =====

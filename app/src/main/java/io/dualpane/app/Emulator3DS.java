@@ -849,6 +849,21 @@ public final class Emulator3DS implements CoreSource {
     /** 【0.1.171】卡死探针：内核状态 + 最近 64 次同步请求 + tick/GPU 流量。 */
     private static native String nativeStallDump();
 
+    /**
+     * 【0.1.172】轻量帧状态（不落盘）：抓帧是否成功、亮度、累计 tick、IPC 未实现计数。
+     * 给「3DS 批量体检」用——每款跑几百帧后取一次，就能分出「正常/画面静止/致命」。
+     */
+    static String frameStats() {
+        if (!libReady) return "";
+        try {
+            return nativeFrameStats();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static native String nativeFrameStats();
+
     // ---- CIA 安装（更新包 / DLC）----
     //
     // 内核早就有 Service::AM::InstallCIA 的完整实现，但 App 一直没有入口：之前只能把 .cia
