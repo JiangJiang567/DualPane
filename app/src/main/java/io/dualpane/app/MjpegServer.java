@@ -299,6 +299,15 @@ public final class MjpegServer {
                         + " 客户端=" + clients.get()
                         + " 堆已用=" + ((rt.totalMemory() - rt.freeMemory()) / 1048576) + "MB"
                         + " 堆上限=" + (rt.maxMemory() / 1048576) + "MB";
+                // 【0.1.171】3DS 卡死（画面静止但没崩）时补一份内核侧探针：
+                // 最近 64 次同步请求 + tick/GPU 流量，否则崩溃包里只有「没崩」这一条信息。
+                try {
+                    String probe = Emulator3DS.stallProbe();
+                    if (probe != null && !probe.isEmpty()) {
+                        detail += "\n3DS 卡死探针：\n" + probe;
+                    }
+                } catch (Throwable ignored) {
+                }
                 CrashLog.watch("emu-stall", detail, emuThread);
             }
         }

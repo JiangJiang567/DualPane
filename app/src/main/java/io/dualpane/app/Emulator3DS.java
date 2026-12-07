@@ -43,6 +43,23 @@ public final class Emulator3DS implements CoreSource {
         return libError;
     }
 
+    /** 【0.1.171】当前活着的 3DS 内核实例，供看门狗取卡死探针（没有实例就是 null）。 */
+    private static volatile Emulator3DS active;
+
+    /**
+     * 卡死探针：画面静止但没崩时由 MjpegServer 的看门狗调用。
+     * 返回内核状态 + 最近 64 次同步请求 + tick/GPU 流量；没有 3DS 内核在跑就返回 null。
+     */
+    static String stallProbe() {
+        Emulator3DS cur = active;
+        if (cur == null || !libReady) return null;
+        try {
+            return nativeStallDump();
+        } catch (Throwable e) {
+            return "卡死探针取失败：" + e;
+        }
+    }
+
     public static final int TOP_W = 400;
     public static final int TOP_H = 240;
     public static final int BOT_W = 320;
@@ -530,6 +547,7 @@ public final class Emulator3DS implements CoreSource {
             // 当前 so 还没编进加速符号（回退版内核）：保持原速，绝不因此让载入失败
         }
         int code = nativeInit(path, saveDir);        ready = code == 0;
+        active = ready ? this : active;   // 【0.1.171】看门狗从这里取卡死探针
         errorText = ready ? "" : nativeLastError();
         if (ready) {
             topW = topH = botW = botH = 0;
@@ -701,6 +719,7 @@ public final class Emulator3DS implements CoreSource {
             } catch (Throwable ignored) {
             }
         }
+        if (active == this) active = null;
         fatal = false;
         ready = false;
         topBitmap = null;
@@ -826,6 +845,9 @@ public final class Emulator3DS implements CoreSource {
     private static native String nativeGeometry();
 
     private static native String nativeLastError();
+
+    /** 【0.1.171】卡死探针：内核状态 + 最近 64 次同步请求 + tick/GPU 流量。 */
+    private static native String nativeStallDump();
 
     // ---- CIA 安装（更新包 / DLC）----
     //
