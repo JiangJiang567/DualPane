@@ -78,6 +78,10 @@ public final class EmulatorCore implements CoreSource {
         return frameFlipV;
     }
 
+    /** 【0.1.178】最近一次真正下发给内核的触摸像素坐标（诊断用，0.1.177 的坐标尺只显示了显示层坐标） */
+    public static volatile int lastTouchKx = -1;
+    public static volatile int lastTouchKy = -1;
+
     /** 最近一次 stepFrame 的帧序号，界面用来判断「到底有没有在跑帧」 */
     private volatile int lastFrame = -1;
 
@@ -446,10 +450,14 @@ public final class EmulatorCore implements CoreSource {
     /** 归一化坐标（0~1）打到下屏；保留旧签名给 MainActivity/调试用。 */
     public void touch(float nx, float ny) {
         if (!ready) return;
-        // 显示层翻正过（frameFlipV），触摸坐标要跟着翻回去，否则点上面点到下面。
-        if (frameFlipV) ny = 1f - ny;
+        // 【0.1.178】这里原来还有一次 `if (frameFlipV) ny = 1f - ny`。
+        // 但从 0.1.111-fix3 起上下翻转已经挪到像素层（见 frameFlipV 的注释），
+        // 屏上看到的画面方向与内核坐标系已经一致，再翻一次就成了上下镜像：
+        // 用户点下屏的「确定」，游戏收到的是上屏那一行——正是「点不准 / 点了没反应」的真因。
         int x = (int) (nx * (SCREEN_W - 1));
         int y = (int) (ny * (SCREEN_H - 1));
+        lastTouchKx = x;
+        lastTouchKy = y;
         nativeTouch(x, y);
     }
 

@@ -3340,9 +3340,12 @@ public class EmulatorActivity extends Activity {
         if (touchHud == null) return;
         int w = Math.max(1, c.widthOf(c.touchSid()) - 1);
         int h = Math.max(1, c.heightOf(c.touchSid()) - 1);
+        // 【0.1.178】同时打「显示层坐标」和「真正下发给内核的像素」。
+        // 只看显示层坐标判断不了翻转有没有多翻一次，这一行两个数一比就清楚。
         touchHud.setText(String.format(java.util.Locale.US,
-                "触摸 n=(%.3f, %.3f) → 像素 (%d, %d) / %d×%d",
-                nx, ny, Math.round(nx * w), Math.round(ny * h), w + 1, h + 1));
+                "触摸 n=(%.3f, %.3f) 显示(%d, %d) 内核(%d, %d) / %d×%d",
+                nx, ny, Math.round(nx * w), Math.round(ny * h),
+                EmulatorCore.lastTouchKx, EmulatorCore.lastTouchKy, w + 1, h + 1));
         touchHud.setVisibility(View.VISIBLE);
     }
 
