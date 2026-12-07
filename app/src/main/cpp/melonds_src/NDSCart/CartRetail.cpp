@@ -41,6 +41,24 @@ u32 gDpFlashWe = 0;
 u32 gDpFlashRejected = 0;
 u32 gDpFlashIdReads = 0;
 
+// 【DualPane 0.1.163】SPI 原始流量环 + 分命令计数。
+// 宝可梦白2 是红外卡带（CartRetailIR），SPI 第一字节会被 IR 层当命令吃掉，只有 0x00 才把
+// 后续字节透传给存档芯片。所以要回答的是「游戏到底发了什么」——是 0x00 前缀的直通命令，
+// 还是直接把 0x06/0x02/0x9F 甩上总线（那样会被 IR 层吞掉，芯片永远收不到东西）。
+// 环里每格：0x100 位记「是不是命令字节（SRAMPos==0）」，低 8 位是字节本身。
+u16 gDpSpiRing[64];
+u32 gDpSpiRingAt = 0;
+u32 gDpSpiCmdCnt[256];       // 按命令字节统计（SRAMPos==0 时到达的字节）
+u32 gDpSpiBytes = 0;         // 累计收发的字节数
+u32 gDpSpiSel = 0;           // SPI 片选次数（一次完整事务一次）
+
+void DpSpiRingPush(u8 val, bool isCmd)
+{
+    gDpSpiRing[gDpSpiRingAt & 63] = (u16)(val | (isCmd ? 0x100 : 0));
+    gDpSpiRingAt++;
+    gDpSpiBytes++;
+}
+
 CartRetail::CartRetail(const u8* rom, u32 len, u32 chipid, bool badDSiDump, ROMListEntry romparams, std::unique_ptr<u8[]>&& sram, u32 sramlen, void* userdata, melonDS::NDSCart::CartType type) :
     CartRetail(CopyToUnique(rom, len), len, chipid, badDSiDump, romparams, std::move(sram), sramlen, userdata, type)
 {
@@ -164,6 +182,7 @@ void CartRetail::SetSaveMemory(const u8* savedata, u32 savelen)
 void CartRetail::SPISelect()
 {
     SRAMPos = 0;
+    gDpSpiSel++;   // 【DualPane 0.1.163】一次完整事务的开头
 }
 
 void CartRetail::SPIRelease()
@@ -183,6 +202,13 @@ void CartRetail::SPIRelease()
 
 u8 CartRetail::SPITransmitReceive(u8 val)
 {
+    // 【DualPane 0.1.163】先记账再干活：SRAMPos==0 的这一字节才是命令字节。
+    {
+        const bool isCmd = (SRAMPos == 0);
+        DpSpiRingPush(val, isCmd);
+        if (isCmd) gDpSpiCmdCnt[val]++;
+    }
+
     if (SRAMType == 0) return 0;
 
     u8 ret = 0xFF;

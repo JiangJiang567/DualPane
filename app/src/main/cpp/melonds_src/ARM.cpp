@@ -39,6 +39,13 @@ using Platform::LogLevel;
 u32 gDpArm7Wake = 0;
 u32 gDpArm7HaltTick = 0;
 
+// 【DualPane 0.1.163】ARM9 中断投递计数，用来回答「声音缓冲播完的回调到底有没有机会跑」：
+//   gDpArm9IrqTaken  = 真正跳进异常向量 0x18（handler 被执行）
+//   gDpArm9IrqMasked = 中断备好了，但被 CPSR 的 I 位挡掉（TriggerIRQ 直接 return）
+// 冻结窗口里 taken 增量为 0 而 masked 猛涨 → 游戏在关中断状态下自旋等回调，永远等不到。
+u32 gDpArm9IrqTaken = 0;
+u32 gDpArm9IrqMasked = 0;
+
 #ifdef GDBSTUB_ENABLED
 void ARM::GdbCheckA()
 {
@@ -531,8 +538,14 @@ void ARM::UpdateMode(u32 oldmode, u32 newmode, bool phony)
 
 void ARM::TriggerIRQ()
 {
+    // 【DualPane 0.1.163】ARM9 的中断投递计数，纯观测。
     if (CPSR & 0x80)
+    {
+        if (Num == 0) gDpArm9IrqMasked++;
         return;
+    }
+
+    if (Num == 0) gDpArm9IrqTaken++;
 
     u32 oldcpsr = CPSR;
     CPSR &= ~0xFF;

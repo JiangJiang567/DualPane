@@ -843,6 +843,17 @@ extern u32 gDpFlashPageWrites;
 extern u32 gDpFlashErases;
 extern u32 gDpFlashWe;
 extern u32 gDpFlashRejected;
+// 【0.1.163】SPI 流量环与分命令计数
+extern u16 gDpSpiRing[64];
+extern u32 gDpSpiRingAt;
+extern u32 gDpSpiCmdCnt[256];
+extern u32 gDpSpiBytes;
+extern u32 gDpSpiSel;
+// 【0.1.163】红外层第一字节分类
+extern u32 gDpIrPassThru;
+extern u32 gDpIrIdAsk;
+extern u32 gDpIrSwallowed;
+extern u32 gDpIrLastCmd;
 } }
 
 static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
@@ -962,6 +973,49 @@ static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
                       (unsigned)melonDS::NDSCart::gDpFlashRejected);
         nstage(b4);
     }
+    // 【0.1.163】第五行：SPI 总线记账。白2 是红外卡带，存档命令要先发 0x00 前缀才能到芯片，
+    // 所以这一行要能回答「游戏到底发了什么」：
+    //   直通>0 且 02/0A 有计数 → 命令确实到芯片了，问题在芯片应答或游戏校验；
+    //   被吞>0（吞的首字节是 06/02/9F 之类） → IR 层把存档命令吃掉了，芯片一个字节都没收到；
+    //   全为 0 → 游戏连 SPI 都没碰，卡在更前面（比如卡带挂载/存档类型判定）。
+    {
+        char ring[240]; int p = 0; ring[0] = 0;
+        {
+            u32 n = melonDS::NDSCart::gDpSpiRingAt;
+            if (n > 32) n = 32;
+            for (u32 i = 0; i < n && p < (int)sizeof(ring) - 6; i++)
+            {
+                u32 idx = (melonDS::NDSCart::gDpSpiRingAt - n + i) & 63;
+                u16 e = melonDS::NDSCart::gDpSpiRing[idx];
+                p += std::snprintf(ring + p, sizeof(ring) - p,
+                                   (e & 0x100) ? "*%02X " : "%02X ", (unsigned)(e & 0xFF));
+            }
+        }
+        char b5[820];
+        std::snprintf(b5, sizeof(b5),
+                      "cpu-probe5 帧=%u SPI选择=%u 字节=%u IR直通=%u IR查ID=%u IR被吞=%u 吞的首字节=%02X "
+                      "命令 00=%u 02=%u 03=%u 04=%u 05=%u 06=%u 0A=%u 0B=%u 9F=%u D8=%u DB=%u 环(%s)",
+                      (unsigned)frame,
+                      (unsigned)melonDS::NDSCart::gDpSpiSel,
+                      (unsigned)melonDS::NDSCart::gDpSpiBytes,
+                      (unsigned)melonDS::NDSCart::gDpIrPassThru,
+                      (unsigned)melonDS::NDSCart::gDpIrIdAsk,
+                      (unsigned)melonDS::NDSCart::gDpIrSwallowed,
+                      (unsigned)melonDS::NDSCart::gDpIrLastCmd,
+                      (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0x00],
+                      (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0x02],
+                      (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0x03],
+                      (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0x04],
+                      (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0x05],
+                      (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0x06],
+                      (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0x0A],
+                      (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0x0B],
+                      (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0x9F],
+                      (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0xD8],
+                      (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0xDB],
+                      ring);
+        nstage(b5);
+    }
     // 【0.1.160】采样节奏改成「前 6000 帧每 600 帧一次，之后每 3000 帧一次」。
     // 以前是 300/600/1200/2400 翻倍然后停，测不同 ROM 时卡在第 3000 帧就什么都抓不到。
     if (!force)
@@ -969,7 +1023,11 @@ static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
 }
 
 // 【0.1.162】ARM7 HALT 计数（定义在 melonds_src/ARM.cpp）
-namespace melonDS { extern u32 gDpArm7Wake; extern u32 gDpArm7HaltTick; }
+// 【0.1.163】ARM9 中断投递计数（同文件）：taken=真进 handler，masked=被 I 位挡掉
+namespace melonDS {
+extern u32 gDpArm7Wake; extern u32 gDpArm7HaltTick;
+extern u32 gDpArm9IrqTaken; extern u32 gDpArm9IrqMasked;
+}
 
 /**
  * 【0.1.162】卡死触发式抓包。
@@ -994,6 +1052,7 @@ static void dpFreezeWatch(const jint* top, u32 frame)
     static u32 winFrame = 0, winPc = 0;
     static u32 lastDumpFrame = 0x80000000u;
     static u32 lastWake = 0, lastHalt = 0;
+    static u32 lastIrqTaken = 0, lastIrqMasked = 0;   // 【0.1.163】
 
     u32 h = 2166136261u;
     for (int i = 0; i < 256 * 192; i += 97)
@@ -1048,6 +1107,42 @@ static void dpFreezeWatch(const jint* top, u32 frame)
                       (unsigned)gPc9Ring[(gPc9RingAt + 2) & 7],
                       (unsigned)gPc9Ring[(gPc9RingAt + 3) & 7]);
         nstage(b2);
+    }
+
+    // 【0.1.163】第三行：FF3 的 CG 卡在「音频缓冲等空间」的自旋里（ROM 0x0206E5F0：
+    // 空间 = [ctx+0xcc] - ([ctx+0xc4] - [ctx+0xc8])，等于 0 就原地等）。
+    // 这里把 r10（=sl，音频上下文指针）附近 dump 出来，直接看 c4/c8/cc 三个值到底动不动；
+    // 同时落 ARM9 的中断投递增量：taken 为 0 而 masked 涨 → 回调根本没机会执行。
+    {
+        const u32 taken = melonDS::gDpArm9IrqTaken, masked = melonDS::gDpArm9IrqMasked;
+        const u32 r10 = (u32)gNds->ARM9.R[10];
+        char ctx[400]; int p = 0; ctx[0] = 0;
+        int space = -1;
+        if (r10 >= 0x02000000u && r10 < 0x03000000u)
+        {
+            for (u32 off = 0x90; off <= 0xd8 && p < (int)sizeof(ctx) - 12; off += 4)
+                p += std::snprintf(ctx + p, sizeof(ctx) - p, "%08X ",
+                                   (unsigned)gNds->ARM9Read32(r10 + off));
+            const u32 c4 = (u32)gNds->ARM9Read32(r10 + 0xc4);
+            const u32 c8 = (u32)gNds->ARM9Read32(r10 + 0xc8);
+            const u32 cc = (u32)gNds->ARM9Read32(r10 + 0xcc);
+            space = (int)(cc - (c4 - c8));
+        }
+        else
+        {
+            std::snprintf(ctx, sizeof(ctx), "（r10 不在 RAM，非音频路径）");
+        }
+        char b3[720];
+        std::snprintf(b3, sizeof(b3),
+                      "冻结现场3 r9=%08X r10=%08X sp=%08X lr=%08X 剩余空间=%d "
+                      "ARM9中断 进入+%u 被I位挡+%u ctx[90..d8]=%s",
+                      (unsigned)gNds->ARM9.R[9], (unsigned)r10,
+                      (unsigned)gNds->ARM9.R[13], (unsigned)gNds->ARM9.R[14],
+                      space, (unsigned)(taken - lastIrqTaken), (unsigned)(masked - lastIrqMasked),
+                      ctx);
+        nstage(b3);
+        lastIrqTaken = taken;
+        lastIrqMasked = masked;
     }
     lastDumpFrame = frame;
 }
