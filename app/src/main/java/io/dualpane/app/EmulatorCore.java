@@ -275,6 +275,11 @@ public final class EmulatorCore implements CoreSource {
             nativeSetDepthEqStrict(ndsDepthEqStrict);
         } catch (Throwable ignored) {
         }
+        try {
+            nativeSetNdsNoFog(ndsNoFog);
+            nativeSetNdsNoEdge(ndsNoEdge);
+        } catch (Throwable ignored) {
+        }
         ready = nativeInit(path);
         if (ready) {
             try {
@@ -303,6 +308,11 @@ public final class EmulatorCore implements CoreSource {
         }
         try {
             nativeSetDepthEqStrict(ndsDepthEqStrict);
+        } catch (Throwable ignored) {
+        }
+        try {
+            nativeSetNdsNoFog(ndsNoFog);
+            nativeSetNdsNoEdge(ndsNoEdge);
         } catch (Throwable ignored) {
         }
         ready = nativeInitFd(fd, size, name);
@@ -384,6 +394,21 @@ public final class EmulatorCore implements CoreSource {
 
     public static boolean depthEqStrict() {
         return ndsDepthEqStrict;
+    }
+
+    /**
+     * 【0.1.182】关雾效 / 关边缘标记：这两个都是 3D 最后一遍全屏绘制，
+     * 塞尔达上屏色块先在这两处做 A/B（雾色本身就是那片浅蓝）。
+     */
+    private static boolean ndsNoFog = false;
+    private static boolean ndsNoEdge = false;
+
+    public static void setNoFog(boolean on) {
+        ndsNoFog = on;
+    }
+
+    public static void setNoEdge(boolean on) {
+        ndsNoEdge = on;
     }
 
     public boolean isReady() {
@@ -621,6 +646,8 @@ public final class EmulatorCore implements CoreSource {
     private native void nativeSet3DCompat(boolean on);
     private native void nativeSetNdsSoft(boolean on);
     private native void nativeSetDepthEqStrict(boolean on);
+    private native void nativeSetNdsNoFog(boolean on);
+    private native void nativeSetNdsNoEdge(boolean on);
 
     /** 0.1.114：加速倍率（1=原速，2/3=一次 tick 推进多帧）。 */
     private static native void nativeSetSpeed(int speed);

@@ -51,6 +51,9 @@ using melonDS::u8;
 // 【0.1.181】给 GPU3D_OpenGL.cpp 用的开关：多边形 attr bit14（深度相等测试）
 // 走严格 GL_EQUAL 还是上游的 GL_LEQUAL。声明在 melonDS 命名空间里，定义也必须在这里。
 namespace melonDS { bool gDualPaneDepthEqStrict = false; }
+// 【0.1.182】雾效 / 边缘标记的 A/B 开关，定义同上（声明在 GPU3D_OpenGL.cpp）。
+namespace melonDS { bool gDualPaneNoFog = false; }
+namespace melonDS { bool gDualPaneNoEdge = false; }
 using melonDS::u32;
 using melonDS::u16;
 using melonDS::s16;
@@ -2002,6 +2005,20 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeSetDepthEqStrict(JNIEnv*, jobject, jboolean on)
 {
     melonDS::gDualPaneDepthEqStrict = on == JNI_TRUE;
+}
+
+/** 【0.1.182】关掉 3D 雾效（雾色就是塞尔达上屏那片浅蓝，先拿它做 A/B）。 */
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSetNdsNoFog(JNIEnv*, jobject, jboolean on)
+{
+    melonDS::gDualPaneNoFog = on == JNI_TRUE;
+}
+
+/** 【0.1.182】关掉 3D 边缘标记（最后一遍全屏绘制，另一个嫌疑）。 */
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSetNdsNoEdge(JNIEnv*, jobject, jboolean on)
+{
+    melonDS::gDualPaneNoEdge = on == JNI_TRUE;
 }
 
 /** 当前帧的屏尺寸（GL 下随倍率变，软渲染恒为 256×192）。 */

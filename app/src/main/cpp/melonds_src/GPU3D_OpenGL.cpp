@@ -35,6 +35,11 @@ namespace melonDS
 //   true  = 严格的 GL_EQUAL（语义正确，验证用）
 // 同一份几何画两遍时 fZ 逐位一致，EQUAL 能命中，所以先按严格来实现。
 extern bool gDualPaneDepthEqStrict;
+// 【0.1.182】塞尔达上屏色块的下一组嫌疑，逐个 A/B：
+//   gDualPaneNoFog  关掉雾效（雾色就是那片浅蓝；雾是按 depth+attr 在最后一遍铺的）
+//   gDualPaneNoEdge 关掉边缘标记（这一遍也是最后一遍全屏绘制）
+extern bool gDualPaneNoFog;
+extern bool gDualPaneNoEdge;
 
 #include "OpenGL_shaders/3DClearVS.h"
 #include "OpenGL_shaders/3DClearFS.h"
@@ -890,7 +895,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
 
     //if (h != 192) glScissor(0, y<<ScaleFactor, 256<<ScaleFactor, h<<ScaleFactor);
 
-    GLboolean fogenable = (GPU3D.RenderDispCnt & (1<<7)) ? GL_TRUE : GL_FALSE;
+    GLboolean fogenable = ((GPU3D.RenderDispCnt & (1<<7)) && !gDualPaneNoFog) ? GL_TRUE : GL_FALSE;
 
     // TODO: proper 'equal' depth test!
     // (has margin of +-0x200 in Z-buffer mode, +-0xFF in W-buffer mode)
@@ -1246,7 +1251,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
         glBindBuffer(GL_ARRAY_BUFFER, ClearVertexBufferID);
         glBindVertexArray(ClearVertexArrayID);
 
-        if (GPU3D.RenderDispCnt & (1<<5))
+        if ((GPU3D.RenderDispCnt & (1<<5)) && !gDualPaneNoEdge)
         {
             // edge marking
             // TODO: depth/polyid values at screen edges
@@ -1258,7 +1263,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
             glDrawArrays(GL_TRIANGLES, 0, 2*3);
         }
 
-        if (GPU3D.RenderDispCnt & (1<<7))
+        if ((GPU3D.RenderDispCnt & (1<<7)) && !gDualPaneNoFog)
         {
             // fog
 
