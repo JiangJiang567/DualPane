@@ -28,6 +28,7 @@
 #include <array>
 
 #include "NDS.h"
+#include "Platform.h"
 #include "NDSCart.h"
 #include "GPU.h"
 #include "GPU_Soft.h"
@@ -317,9 +318,25 @@ static std::string headerProblem(const uint8_t* data, uint32_t realLen)
 
     std::ifstream in(path, std::ios::binary);
     if (!in) return;
-    std::vector<u8> savedata(savelen, 0);
+
+    // 【0.1.161】擦除态必须是 0xFF，不是 0x00。
+    // 以前这里用 0 填充：只要 .sav 比卡带短一截（上次落盘被中断、或早期把 64KB 存档写进了
+    // 512KB 的卡带），后半段就是一片 0x00。NDS 的 FLASH 擦除态是 0xFF，游戏读到 0x00
+    // 会判定「存档芯片异常 / 备份功能故障」，宝可梦白2 正好就停在那个弹窗上。
+    std::vector<u8> savedata(savelen, 0xFF);
+    in.seekg(0, std::ios::end);
+    const long long fileLen = (long long)in.tellg();
+    in.seekg(0, std::ios::beg);
     in.read((char*)savedata.data(), (std::streamsize)savelen);
-    if (in.gcount() > 0) gNds->SetNDSSave(savedata.data(), savelen);
+    const std::streamsize got = in.gcount();
+    {
+        char b[220];
+        std::snprintf(b, sizeof(b), "存档注入 文件=%lldB 卡带=%uB 实读=%lldB%s",
+                      fileLen, (unsigned)savelen, (long long)got,
+                      (fileLen != (long long)savelen) ? "（长度不符，尾部按 0xFF 擦除态补齐）" : "");
+        nstage(b);
+    }
+    if (got > 0) gNds->SetNDSSave(savedata.data(), savelen);
 }
 
 // ---- GL 路径：把 FPOutputTex 的某一层读回成 Java 的 int 像素 --------------
@@ -820,23 +837,47 @@ Java_io_dualpane_app_EmulatorCore_nativeInit(JNIEnv* env, jobject, jstring jRomP
  *   ② PC 在 0x00000000~0x0000FFFF（BIOS/异常向量）打转 —— SWI 或数据中止
  *   ③ 不 halt 但亮点为 0 —— 画面层被关掉，是渲染问题不是死机
  */
+// 【0.1.161】存档芯片活动计数（定义在 melonds_src/NDSCart/CartRetail.cpp）
+namespace melonDS { namespace NDSCart {
+extern u32 gDpFlashPageWrites;
+extern u32 gDpFlashErases;
+extern u32 gDpFlashWe;
+extern u32 gDpFlashRejected;
+} }
+
 static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
 {
     if (!gNds) return;
     static u32 nextAt = 300;
     if (!force && frame < nextAt) return;
+
+    // 【0.1.161】帧率实测：探针每次都在固定帧数被叫到，两次之间的墙钟差就能算出
+    // 真实 fps 和单帧耗时。之前只有底栏的瞬时值，导出日志里看不到，没法判断
+    // 「CG 卡顿是模拟器跑不满 60」还是「游戏自己在等」。
+    static uint64_t lastUs = 0;
+    static u32 lastFrame = 0;
+    const uint64_t nowUs = melonDS::Platform::GetUSCount();
+    double probeFps = 0.0, probeFrameMs = 0.0;
+    if (lastUs && nowUs > lastUs && frame > lastFrame) {
+        const double secs = (nowUs - lastUs) / 1000000.0;
+        probeFps = (double)(frame - lastFrame) / secs;
+        probeFrameMs = secs * 1000.0 / (double)(frame - lastFrame);
+    }
+    lastUs = nowUs;
+    lastFrame = frame;
+
     int lit = -1;
     if (top) {
         lit = 0;
         for (int i = 0; i < 256 * 192; i += 61)
             if ((top[i] & 0x00FFFFFF) != 0) lit++;
     }
-    char b[420];
+    char b[520];
     std::snprintf(b, sizeof(b),
-                  "cpu-probe 帧=%u 上屏亮点=%d/806 ARM9 pc=0x%08X cpsr=0x%08X halt=%u "
+                  "cpu-probe 帧=%u fps=%.1f 帧时=%.2fms 上屏亮点=%d/806 ARM9 pc=0x%08X cpsr=0x%08X halt=%u "
                   "字=%08X,%08X,%08X ARM7 pc=0x%08X halt=%u 存档len=%u "
                   "PC动=%u 范围=0x%08X~0x%08X",
-                  (unsigned)frame, lit, (unsigned)gNds->ARM9.R[15],
+                  (unsigned)frame, probeFps, probeFrameMs, lit, (unsigned)gNds->ARM9.R[15],
                   (unsigned)gNds->ARM9.CPSR, (unsigned)gNds->ARM9.Halted,
                   (unsigned)gNds->ARM9Read32(gNds->ARM9.R[15]),
                   (unsigned)gNds->ARM9Read32(gNds->ARM9.R[15] + 4),
@@ -903,17 +944,22 @@ static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
     //   IF[1]&IE[1]!=0      → 中断备好了却没被处理（Halted 清位/CPSR 的 I 位问题）
     // 同时记 ARM7 的 CPSR：I 位（0x80）为 1 时它本来就不收 IRQ。
     {
-        char b4[420];
+        char b4[520];
         std::snprintf(b4, sizeof(b4),
                       "cpu-probe4 帧=%u ARM7 IME=%u IE=%04X IF=%04X irq7=%u halt7=%u "
-                      "cpsr7=%08X I位=%u pc7=%08X 可唤醒=%u",
+                      "cpsr7=%08X I位=%u pc7=%08X 可唤醒=%u 存档芯片=%u 写=%u 擦=%u WE=%u 被拒=%u",
                       (unsigned)frame, (unsigned)(gNds->IME[1] & 0x1),
                       (unsigned)(gNds->IE[1] & 0xFFFF), (unsigned)(gNds->IF[1] & 0xFFFF),
                       (unsigned)gNds->ARM7.IRQ, (unsigned)gNds->ARM7.Halted,
                       (unsigned)gNds->ARM7.CPSR,
                       (unsigned)((gNds->ARM7.CPSR >> 7) & 0x1),
                       (unsigned)gNds->ARM7.R[15],
-                      (unsigned)((gNds->IF[1] & gNds->IE[1]) ? 1 : 0));
+                      (unsigned)((gNds->IF[1] & gNds->IE[1]) ? 1 : 0),
+                      (unsigned)gNds->GetNDSSaveLength(),
+                      (unsigned)melonDS::NDSCart::gDpFlashPageWrites,
+                      (unsigned)melonDS::NDSCart::gDpFlashErases,
+                      (unsigned)melonDS::NDSCart::gDpFlashWe,
+                      (unsigned)melonDS::NDSCart::gDpFlashRejected);
         nstage(b4);
     }
     // 【0.1.160】采样节奏改成「前 6000 帧每 600 帧一次，之后每 3000 帧一次」。

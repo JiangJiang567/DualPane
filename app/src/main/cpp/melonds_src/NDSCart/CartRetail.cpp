@@ -32,6 +32,15 @@ namespace NDSCart
 
 // SRAM TODO: emulate write delays???
 
+// 【DualPane 0.1.161】存档芯片活动计数。
+// 「游戏说无法保存」有两种完全不同的现场：一种是一个写命令都没发（游戏侧判定芯片异常），
+// 另一种是发了但被 WriteEnable 状态丢掉。只看代码猜不出来，直接计数，探针里读出来即可。
+u32 gDpFlashPageWrites = 0;
+u32 gDpFlashErases = 0;
+u32 gDpFlashWe = 0;
+u32 gDpFlashRejected = 0;
+u32 gDpFlashIdReads = 0;
+
 CartRetail::CartRetail(const u8* rom, u32 len, u32 chipid, bool badDSiDump, ROMListEntry romparams, std::unique_ptr<u8[]>&& sram, u32 sramlen, void* userdata, melonDS::NDSCart::CartType type) :
     CartRetail(CopyToUnique(rom, len), len, chipid, badDSiDump, romparams, std::move(sram), sramlen, userdata, type)
 {
@@ -188,6 +197,7 @@ u8 CartRetail::SPITransmitReceive(u8 val)
             return 0;
         case 0x06: // write enable
             SRAMStatus |= (1<<1);
+            gDpFlashWe++;
             return 0;
 
         default:
@@ -302,7 +312,9 @@ u8 CartRetail::SRAMWrite_EEPROM(u8 val)
             {
                 SRAM[SRAMAddr & (SRAMLength-1)] = val;
                 SRAMSaveLen++;
+                gDpFlashPageWrites++;
             }
+            else gDpFlashRejected++;
             SRAMAddr++;
         }
         return 0;
@@ -357,7 +369,9 @@ u8 CartRetail::SRAMWrite_FLASH(u8 val)
                 // CHECKME: should it be &=~val ??
                 SRAM[SRAMAddr & (SRAMLength-1)] = 0;
                 SRAMSaveLen++;
+                gDpFlashPageWrites++;
             }
+            else gDpFlashRejected++;
             SRAMAddr++;
         }
         return 0;
@@ -390,7 +404,9 @@ u8 CartRetail::SRAMWrite_FLASH(u8 val)
             {
                 SRAM[SRAMAddr & (SRAMLength-1)] = val;
                 SRAMSaveLen++;
+                gDpFlashPageWrites++;
             }
+            else gDpFlashRejected++;
             SRAMAddr++;
         }
         return 0;
@@ -435,6 +451,7 @@ u8 CartRetail::SRAMWrite_FLASH(u8 val)
                 SRAMAddr++;
             }
             SRAMSaveLen = 0x10000;
+            gDpFlashErases++;
         }
         return 0;
 
@@ -454,6 +471,7 @@ u8 CartRetail::SRAMWrite_FLASH(u8 val)
                 SRAMAddr++;
             }
             SRAMSaveLen = 0x100;
+            gDpFlashErases++;
         }
         return 0;
 
