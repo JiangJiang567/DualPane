@@ -278,6 +278,7 @@ public final class EmulatorCore implements CoreSource {
         try {
             nativeSetNdsNoFog(ndsNoFog);
             nativeSetNdsNoEdge(ndsNoEdge);
+            nativeSetNdsFogDebug(ndsFogDebug);
         } catch (Throwable ignored) {
         }
         ready = nativeInit(path);
@@ -313,6 +314,7 @@ public final class EmulatorCore implements CoreSource {
         try {
             nativeSetNdsNoFog(ndsNoFog);
             nativeSetNdsNoEdge(ndsNoEdge);
+            nativeSetNdsFogDebug(ndsFogDebug);
         } catch (Throwable ignored) {
         }
         ready = nativeInitFd(fd, size, name);
@@ -402,6 +404,12 @@ public final class EmulatorCore implements CoreSource {
      */
     private static boolean ndsNoFog = false;
     private static boolean ndsNoEdge = false;
+    /** 【0.1.185】雾密度诊断：0=正常，1=把雾密度当灰度铺满屏。 */
+    private static int ndsFogDebug = 0;
+
+    public static void setFogDebug(int mode) {
+        ndsFogDebug = mode;
+    }
 
     public static void setNoFog(boolean on) {
         ndsNoFog = on;
@@ -647,6 +655,7 @@ public final class EmulatorCore implements CoreSource {
     private native void nativeSetNdsSoft(boolean on);
     private native void nativeSetDepthEqStrict(boolean on);
     private native void nativeSetNdsNoFog(boolean on);
+    private native void nativeSetNdsFogDebug(int mode);
     private native void nativeSetNdsNoEdge(boolean on);
 
     /** 0.1.114：加速倍率（1=原速，2/3=一次 tick 推进多帧）。 */

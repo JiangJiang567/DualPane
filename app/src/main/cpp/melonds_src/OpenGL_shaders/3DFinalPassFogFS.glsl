@@ -23,6 +23,9 @@ layout(std140) uniform uConfig
 
 layout(location = 0) out vec4 oColor;
 
+// 【0.1.185】1 = 诊断：把算出来的雾密度当灰度铺满屏（配合 C++ 侧的替换混合）
+uniform int uFogDebug;
+
 vec4 CalculateFog(float depth)
 {
     int idepth = int(depth * 16777216.0);
@@ -61,6 +64,14 @@ void main()
     vec4 ret = vec4(0,0,0,0);
     vec4 depth = texelFetch(DepthBuffer, coord, 0);
     vec4 attr = texelFetch(AttrBuffer, coord, 0);
+
+    if (uFogDebug != 0)
+    {
+        // 诊断：忽略雾标志，把这块像素的雾密度直接画成灰度
+        float d = CalculateFog(depth.r).r;
+        oColor = vec4(d, d, d, 1.0);
+        return;
+    }
 
     if (attr.b != 0.0) ret = CalculateFog(depth.r);
 

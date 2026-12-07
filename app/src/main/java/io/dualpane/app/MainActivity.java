@@ -3239,6 +3239,8 @@ public class MainActivity extends Activity {
         // 【0.1.182】雾效 / 边缘标记按 ROM 记：两个最后的全屏 3D 处理遍，逐个 A/B。
         EmulatorCore.setNoFog(ndsPrefs().getBoolean("nofog_" + gc, false));
         EmulatorCore.setNoEdge(ndsPrefs().getBoolean("noedge_" + gc, false));
+        // 【0.1.185】"雾效"这一项现在三档：0=开 1=关 2=看雾密度（诊断）
+        EmulatorCore.setFogDebug(ndsPrefs().getInt("fogdbg_" + gc, 0));
     }
 
     /** 库页 ⋮ → ROM 体检：从「游戏库」的完整清单里选一颗 NDS ROM。 */
@@ -3307,6 +3309,9 @@ public class MainActivity extends Activity {
         final boolean deq = ndsPrefs().getBoolean("deq_" + gc, false);
         final boolean nofog = ndsPrefs().getBoolean("nofog_" + gc, false);
         final boolean noedge = ndsPrefs().getBoolean("noedge_" + gc, false);
+        final int fogdbg = ndsPrefs().getInt("fogdbg_" + gc, 0);
+        String fogLabel = fogdbg != 0 ? "看密度（诊断：灰度越白=雾越浓）"
+                : (nofog ? "关（实验）" : "开（默认）");
         String saveLabel = ov < 0 ? "自动（按兼容表）" : RomDiag.saveName(ov);
         String[] items = {
                 "存档类型：" + saveLabel,
@@ -3315,7 +3320,7 @@ public class MainActivity extends Activity {
                 "3D 兼容渲染：" + (c3d ? "开（关高分辨率坐标/改进多边形）" : "关（默认）"),
                 "兼容渲染（软）：" + (soft ? "开（CPU 软渲染 1x，判画面错误用）" : "关（默认）"),
                 "深度相等测试：" + (deq ? "开（严格 EQUAL，实验）" : "关（上游 LEQUAL，默认）"),
-                "雾效：" + (nofog ? "关（实验）" : "开（默认）"),
+                "雾效：" + fogLabel,
                 "边缘标记：" + (noedge ? "关（实验）" : "开（默认）")
         };
         new AlertDialog.Builder(this)
@@ -3361,12 +3366,23 @@ public class MainActivity extends Activity {
                                 Toast.LENGTH_LONG).show();
                         showRomDiag(e);
                     } else if (which == 6) {
-                        boolean next = !nofog;
-                        ndsPrefs().edit().putBoolean("nofog_" + gc, next).apply();
-                        Toast.makeText(this, next
-                                        ? "已关雾效：重载生效。塞尔达上屏那片浅蓝若跟着消失，说明色块是雾铺出来的"
-                                        : "已开雾效：恢复默认",
-                                Toast.LENGTH_LONG).show();
+                        // 【0.1.185】三档循环：开 → 关 → 看密度（诊断）→ 开
+                        if (fogdbg != 0) {
+                            // 从"看密度"退出：回到正常开雾
+                            ndsPrefs().edit().putInt("fogdbg_" + gc, 0)
+                                    .putBoolean("nofog_" + gc, false).apply();
+                            Toast.makeText(this, "已退出雾密度诊断：恢复开雾", Toast.LENGTH_SHORT).show();
+                        } else if (!nofog) {
+                            ndsPrefs().edit().putBoolean("nofog_" + gc, true).apply();
+                            Toast.makeText(this, "已关雾效：重载生效。塞尔达上屏那片浅蓝若跟着消失，说明色块是雾铺出来的",
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            ndsPrefs().edit().putInt("fogdbg_" + gc, 1)
+                                    .putBoolean("nofog_" + gc, false).apply();
+                            Toast.makeText(this, "已切到「看雾密度」：重载生效。整屏变灰度，越白=这一像素的雾越浓（纯白=雾打满）。"
+                                            + "把天空那块的白度和云所在位置对比一下",
+                                    Toast.LENGTH_LONG).show();
+                        }
                         showRomDiag(e);
                     } else {
                         boolean next = !noedge;

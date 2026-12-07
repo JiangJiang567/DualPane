@@ -40,6 +40,7 @@ extern bool gDualPaneDepthEqStrict;
 //   gDualPaneNoEdge 关掉边缘标记（这一遍也是最后一遍全屏绘制）
 extern bool gDualPaneNoFog;
 extern bool gDualPaneNoEdge;
+extern int gDualPaneFogDebug;
 // jni_bridge.cpp 里的阶段日志（写 native-stage.txt，日志页可见）
 extern "C" void dp_stage_line(const char* line);
 
@@ -214,6 +215,9 @@ bool GLRenderer3D::Init()
     glUniform1i(uni_id, 0);
     uni_id = glGetUniformLocation(FinalPassFogShader, "AttrBuffer");
     glUniform1i(uni_id, 1);
+    // 【0.1.185】雾密度诊断开关（0=正常，1=把密度当灰度铺满屏）
+    FogDebugULoc = glGetUniformLocation(FinalPassFogShader, "uFogDebug");
+    glUniform1i(FogDebugULoc, 0);
 
 
     memset(&ShaderConfig, 0, sizeof(ShaderConfig));
@@ -1297,7 +1301,13 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
 
             glUseProgram(FinalPassFogShader);
 
-            if (GPU3D.RenderDispCnt & (1<<6))
+            // 【0.1.185】诊断模式：直接把雾密度当灰度铺满屏（替换混合，不受雾色影响），
+            // 用来分辨「密度被打满」还是「贴图/几何画歪」。
+            glUniform1i(FogDebugULoc, gDualPaneFogDebug ? 1 : 0);
+
+            if (gDualPaneFogDebug)
+                glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
+            else if (GPU3D.RenderDispCnt & (1<<6))
                 glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_CONSTANT_COLOR, GL_ONE_MINUS_SRC_ALPHA);
             else
                 glBlendFuncSeparate(GL_CONSTANT_COLOR, GL_ONE_MINUS_SRC_ALPHA, GL_CONSTANT_COLOR, GL_ONE_MINUS_SRC_ALPHA);

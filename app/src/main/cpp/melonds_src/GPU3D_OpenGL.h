@@ -104,6 +104,7 @@ private:
 
     GLuint FinalPassEdgeShader {};
     GLuint FinalPassFogShader {};
+    GLint FogDebugULoc = -1;   // 【0.1.185】雾密度诊断开关
 
     // std140 compliant structure
     struct

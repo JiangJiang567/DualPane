@@ -53,6 +53,7 @@ using melonDS::u8;
 namespace melonDS { bool gDualPaneDepthEqStrict = false; }
 // 【0.1.182】雾效 / 边缘标记的 A/B 开关，定义同上（声明在 GPU3D_OpenGL.cpp）。
 namespace melonDS { bool gDualPaneNoFog = false; }
+namespace melonDS { int gDualPaneFogDebug = 0; }
 namespace melonDS { bool gDualPaneNoEdge = false; }
 using melonDS::u32;
 using melonDS::u16;
@@ -2019,6 +2020,14 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeSetNdsNoEdge(JNIEnv*, jobject, jboolean on)
 {
     melonDS::gDualPaneNoEdge = on == JNI_TRUE;
+}
+
+/** 【0.1.185】雾密度诊断：把最终雾密度当灰度直接铺到屏幕上（替换混合），
+ *  用来判断浅蓝色块到底是「雾密度被打满」还是「贴图/几何画歪了」。 */
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSetNdsFogDebug(JNIEnv*, jobject, jint mode)
+{
+    melonDS::gDualPaneFogDebug = (int)mode;
 }
 
 /** 当前帧的屏尺寸（GL 下随倍率变，软渲染恒为 256×192）。 */
