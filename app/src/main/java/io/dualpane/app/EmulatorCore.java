@@ -267,6 +267,10 @@ public final class EmulatorCore implements CoreSource {
             nativeSet3DCompat(nds3DCompat);
         } catch (Throwable ignored) {
         }
+        try {
+            nativeSetNdsSoft(ndsSoft);
+        } catch (Throwable ignored) {
+        }
         ready = nativeInit(path);
         if (ready) {
             try {
@@ -287,6 +291,10 @@ public final class EmulatorCore implements CoreSource {
         nativeSetQuality(ndsQuality);
         try {
             nativeSet3DCompat(nds3DCompat);
+        } catch (Throwable ignored) {
+        }
+        try {
+            nativeSetNdsSoft(ndsSoft);
         } catch (Throwable ignored) {
         }
         ready = nativeInitFd(fd, size, name);
@@ -338,6 +346,21 @@ public final class EmulatorCore implements CoreSource {
 
     public static boolean compat3D() {
         return nds3DCompat;
+    }
+
+    /**
+     * 【0.1.180】按 ROM 强制 CPU 软渲染（melonDS SoftRenderer，输出恒 256×192）。
+     * 只用于画面错误的 A/B 判定：软渲染干净 = 错在我们的 GL 路径；
+     * 软渲染同样花 = 错在 3D 核心 / GPU 状态解释层。默认关。
+     */
+    private static boolean ndsSoft = false;
+
+    public static void setNdsSoft(boolean on) {
+        ndsSoft = on;
+    }
+
+    public static boolean isNdsSoft() {
+        return ndsSoft;
     }
 
     public boolean isReady() {
@@ -573,6 +596,7 @@ public final class EmulatorCore implements CoreSource {
 
     /** 【0.1.175】3D 兼容渲染（关 HiresCoordinates / BetterPolygons），载入前设，重载生效。 */
     private native void nativeSet3DCompat(boolean on);
+    private native void nativeSetNdsSoft(boolean on);
 
     /** 0.1.114：加速倍率（1=原速，2/3=一次 tick 推进多帧）。 */
     private static native void nativeSetSpeed(int speed);

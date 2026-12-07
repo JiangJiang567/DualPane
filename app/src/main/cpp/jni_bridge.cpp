@@ -87,6 +87,11 @@ static int gQuality = 2;     // 内部倍率 1~4，载入前设置
 // 【0.1.175】3D 兼容渲染：关掉 GL 渲染器的 HiresCoordinates / BetterPolygons。
 // 这两个是 melonDS 的「优化」，部分游戏（如塞尔达 PH 的上屏）在这两项打开时会出几何破碎。
 static bool g3DCompat = false;
+// 【0.1.180】验证用：按 ROM 强制走 melonDS 官方 CPU 软渲染（输出恒 256×192）。
+// 目的不是日常玩，是给「上屏色块/贴图错」这类画面错误做 A/B：软渲染绕开我们这套
+// GL 路径，画面干净就说明错在 GL 侧（alpha test / 深度 / 纹理），
+// 依旧花就说明错在 3D 核心或 GPU 状态解释层。
+static bool gNdsSoft = false;
 static u32 gReadFbo = 0;     // GL 读回用的 FBO（懒创建）
 
 // 加速倍率（1=原速，2/3=一次 tick 跑多帧）。
@@ -548,7 +553,10 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
         // 只有 GL 渲染器能真正按倍率出画面。
         bool wantGl = false;
         gGl = false;
-        if (dualpane_nds::InitGL()) {
+        if (gNdsSoft) {
+            // 【0.1.180】A/B 用：不建 GL 渲染器，保留上面的软渲染器。
+            nstage("软渲染：按 ROM 强制（1x，仅用于判画面错误归属）");
+        } else if (dualpane_nds::InitGL()) {
             gNds->SetRenderer(std::make_unique<melonDS::GLRenderer>(*gNds, false));
             // GPU::SetRenderer 在 Init 失败时会自己退回软渲染，这里复核实际类型
             gGl = dynamic_cast<melonDS::GLRenderer*>(&gNds->GPU.GetRenderer()) != nullptr;
@@ -1962,6 +1970,13 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeSet3DCompat(JNIEnv*, jobject, jboolean on)
 {
     g3DCompat = on == JNI_TRUE;
+}
+
+/** 【0.1.180】按 ROM 强制软渲染：画面错误归属判定用（GL 侧 vs 3D 核心侧）。 */
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeSetNdsSoft(JNIEnv*, jobject, jboolean on)
+{
+    gNdsSoft = on == JNI_TRUE;
 }
 
 /** 当前帧的屏尺寸（GL 下随倍率变，软渲染恒为 256×192）。 */
