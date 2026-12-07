@@ -40,6 +40,8 @@ extern bool gDualPaneDepthEqStrict;
 //   gDualPaneNoEdge 关掉边缘标记（这一遍也是最后一遍全屏绘制）
 extern bool gDualPaneNoFog;
 extern bool gDualPaneNoEdge;
+// jni_bridge.cpp 里的阶段日志（写 native-stage.txt，日志页可见）
+extern "C" void dp_stage_line(const char* line);
 
 #include "OpenGL_shaders/3DClearVS.h"
 #include "OpenGL_shaders/3DClearFS.h"
@@ -892,6 +894,32 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
 {
     bool flags = GPU3D.RenderPolygonRAM[0]->WBuffer;
     UseRenderShader(flags);
+
+    // 【0.1.184 诊断】每 120 帧往阶段日志落一行：这批多边形里 W/Z 缓冲各多少条、
+    // 有多少条打开了「多边形雾标志」(attr bit15)、以及雾的寄存器参数。
+    // 目的是判断「浅蓝色块」到底是「雾被错误地应用在天空多边形上」还是「深度被算成最远」。
+    {
+        static int dbgCount = 0;
+        if (++dbgCount >= 120)
+        {
+            dbgCount = 0;
+            int nw = 0, nz = 0, nfog = 0;
+            for (int i = 0; i < NumFinalPolys; i++)
+            {
+                const Polygon* p = PolygonList[i].PolyData;
+                if (p->WBuffer) nw++; else nz++;
+                if (p->Attr & (1<<15)) nfog++;
+            }
+            char b[240];
+            std::snprintf(b, sizeof(b),
+                "NDS3D 场景: 首多边W=%d W多边=%d Z多边=%d 带雾标志=%d 雾开关=%d 雾偏移=%d 雾移位=%d 雾色=%06X 多边形=%d",
+                flags ? 1 : 0, nw, nz, nfog,
+                (GPU3D.RenderDispCnt & (1<<7)) ? 1 : 0,
+                GPU3D.RenderFogOffset, GPU3D.RenderFogShift,
+                GPU3D.RenderFogColor, NumFinalPolys);
+            dp_stage_line(b);
+        }
+    }
 
     //if (h != 192) glScissor(0, y<<ScaleFactor, 256<<ScaleFactor, h<<ScaleFactor);
 
