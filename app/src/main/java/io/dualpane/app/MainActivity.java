@@ -2514,6 +2514,7 @@ public class MainActivity extends Activity {
         pm.getMenu().add(0, 7, 6, "ROM 体检（NDS）");
         pm.getMenu().add(0, 8, 7, "清理重复副本");
         pm.getMenu().add(0, 9, 8, "3DS 批量体检");
+        pm.getMenu().add(0, 10, 9, "3DS 单款深挖");
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: refreshLibrary(true); return true;
@@ -2525,6 +2526,7 @@ public class MainActivity extends Activity {
                 case 7: showRomDiagPicker(); return true;
                 case 8: showDedupeDialog(); return true;
                 case 9: run3dsBatchCheck(); return true;
+                case 10: run3dsDeepCheck(); return true;
                 default: return false;
             }
         });
@@ -2547,6 +2549,147 @@ public class MainActivity extends Activity {
     private volatile long batchRomT0 = 0;
     private volatile String batchRomName = "";
     private static final long BATCH_ROM_TIMEOUT_MS = 45000;
+    /** 【0.1.177】单款深挖：只要「这一帧跑出来了」就重置计时，所以这里的超时是真正的「卡住」判据 */
+    private static final long DEEP_STALL_MS = 30000;
+    /** 报告落盘的文件名，批量与深挖各一份，互不覆盖 */
+    private String batchOutName = "3ds-health.txt";
+    private String batchTitle = "3DS 批量体检";
+
+    /**
+     * 【0.1.177】3DS 单款深挖：给一款 ROM 跑长帧（默认 1800 帧 ≈ 30 秒游戏时间），
+     * 每 150 帧落一行快照（帧号 / 耗时 / 亮度 / IPC 累计 / tick）。
+     *
+     * 为什么需要它：批量体检每款只有 300 帧 = 5 秒，动森那种「开机黑屏十几秒」的
+     * 和「真的黑屏」在 5 秒里看不出来。深挖能把「什么时候开始有画面」和
+     * 「IPC 从哪一步开始堆」这两件事按时间轴摊开。
+     */
+    private void run3dsDeepCheck() {
+        final java.util.List<RomEntry> list = new java.util.ArrayList<>();
+        for (RomEntry e : library.all()) {
+            if (e.missing || e.path == null) continue;
+            if (!SystemDef.MODE_3DS.equals(e.system)) continue;
+            if (looksLike3dsExtra(e.name)) continue;
+            list.add(e);
+        }
+        if (list.isEmpty()) {
+            Toast.makeText(this, "游戏库里还没有可运行的 3DS ROM", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final CharSequence[] names = new CharSequence[list.size()];
+        for (int i = 0; i < list.size(); i++) names[i] = list.get(i).name;
+        new AlertDialog.Builder(this)
+                .setTitle("3DS 单款深挖")
+                .setItems(names, (d, which) -> {
+                    final RomEntry e = list.get(which);
+                    new AlertDialog.Builder(this)
+                            .setTitle("跑多久")
+                            .setItems(new CharSequence[]{"1800 帧（约 30 秒）", "3600 帧（约 1 分钟）",
+                                            "6000 帧（约 1 分 40 秒）"},
+                                    (d2, w2) -> start3dsDeep(e, w2 == 0 ? 1800 : (w2 == 1 ? 3600 : 6000)))
+                            .setNegativeButton("取消", null)
+                            .show();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void start3dsDeep(final RomEntry e, final int frames) {
+        final android.app.ProgressDialog pd = new android.app.ProgressDialog(this);
+        pd.setTitle("3DS 深挖");
+        pd.setCancelable(false);
+        pd.setMax(frames);
+        pd.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
+        pd.show();
+        final StringBuilder sb = new StringBuilder();
+        sb.append("DualPane 3DS 单款深挖 ")
+          .append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                  .format(new java.util.Date()))
+          .append("\n设备 ").append(android.os.Build.MODEL)
+          .append(" / API ").append(android.os.Build.VERSION.SDK_INT)
+          .append(" / ").append(e.name)
+          .append(" / 上限 ").append(frames).append(" 帧\n\n");
+        batchOutName = "3ds-deep.txt";
+        batchTitle = "3DS 深挖结果";
+        batchRunning = true;
+        batchFinished = false;
+        batchInRom = true;
+        batchRomT0 = System.currentTimeMillis();
+        batchRomName = e.name;
+
+        Thread wd = new Thread(() -> {
+            while (batchRunning) {
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException ex) {
+                    return;
+                }
+                if (!batchRunning) return;
+                if (System.currentTimeMillis() - batchRomT0 > DEEP_STALL_MS) {
+                    sb.append("\n!! 卡住：超过 ").append(DEEP_STALL_MS / 1000)
+                      .append(" 秒没跑出新的一帧。\n");
+                    try {
+                        sb.append("  卡死现场：").append(Emulator3DS.stallProbe()).append("\n");
+                    } catch (Throwable ignored) {
+                    }
+                    finishBatch(pd, sb, true);
+                    return;
+                }
+            }
+        }, "3ds-deep-wd");
+        wd.setDaemon(true);
+        wd.start();
+
+        new Thread(() -> {
+            Emulator3DS emu = null;
+            long t0 = System.currentTimeMillis();
+            try {
+                emu = new Emulator3DS();
+                if (!emu.loadRom(e.path)) {
+                    sb.append("载入=失败 ").append(nullToEmpty(emu.lastError())).append("\n");
+                    finishBatch(pd, sb, false);
+                    return;
+                }
+                String pid = Emulator3DS.programId();
+                sb.append("program_id=").append(nullToEmpty(pid)).append("\n");
+                int done = 0, miss = 0;
+                for (int i = 0; i < frames && batchRunning; i++) {
+                    if (emu.stepFrame() < 0) {
+                        if (!emu.isReady()) break;
+                        if (++miss > 90) break;
+                        try {
+                            Thread.sleep(16);
+                        } catch (InterruptedException ignored) {
+                        }
+                        continue;
+                    }
+                    miss = 0;
+                    done++;
+                    // 每跑出一帧就续命，看门狗只在「真卡住」时才动手
+                    batchRomT0 = System.currentTimeMillis();
+                    if (i % 150 == 149) {
+                        final int d1 = done;
+                        sb.append("[").append(String.format(java.util.Locale.US, "%5.1fs",
+                                (System.currentTimeMillis() - t0) / 1000f)).append("] 帧=")
+                          .append(d1).append(" ").append(Emulator3DS.frameStats()).append("\n");
+                        runOnUiThread(() -> pd.setProgress(d1));
+                    }
+                }
+                sb.append("\n合计 ").append(done).append("/").append(frames).append(" 帧，耗时 ")
+                  .append(System.currentTimeMillis() - t0).append("ms\n");
+                if (!emu.isReady()) sb.append("致命=").append(nullToEmpty(emu.lastError())).append("\n");
+            } catch (Throwable t) {
+                sb.append("\n异常=").append(t).append("\n");
+            } finally {
+                if (emu != null) {
+                    try {
+                        emu.release();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            finishBatch(pd, sb, false);
+        }, "3ds-deep").start();
+    }
 
     private void run3dsBatchCheck() {
         java.util.List<RomEntry> all = library.all();
@@ -2626,6 +2769,8 @@ public class MainActivity extends Activity {
             sb.append("已跳过 ").append(skippedExtras).append(" 个补丁/DLC（不可运行）\n");
         }
         sb.append("\n");
+        batchOutName = "3ds-health.txt";
+        batchTitle = "3DS 批量体检";
         batchRunning = true;
         batchFinished = false;
         batchInRom = false;
@@ -2703,7 +2848,7 @@ public class MainActivity extends Activity {
         batchInRom = false;
         String where = "";
         try {
-            java.io.File f = new java.io.File(getFilesDir(), "3ds-health.txt");
+            java.io.File f = new java.io.File(getFilesDir(), batchOutName);
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
                 out.write(report.getBytes("UTF-8"));
             }
@@ -2849,7 +2994,7 @@ public class MainActivity extends Activity {
         android.widget.ScrollView sv = new android.widget.ScrollView(this);
         sv.addView(tv);
         new AlertDialog.Builder(this)
-                .setTitle("3DS 批量体检结果")
+                .setTitle(batchTitle)
                 .setView(sv)
                 .setPositiveButton("复制报告", (d, w) -> {
                     android.content.ClipboardManager cm =
