@@ -511,6 +511,19 @@ public final class EmulatorCore implements CoreSource {
 
     private native boolean nativeIsRunning();
 
+    /**
+     * 【0.1.160】立刻让内核抓一份 CPU 现场（PC / IRQ / ARM7 停机状态）写进阶段日志。
+     * 单帧超过 800ms 时调用：此时帧号不一定撞上常规采样点，强制落一份，卡死现场才不会漏。
+     */
+    static void probeNow() {
+        try {
+            nativeProbeNow();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static native void nativeProbeNow();
+
     private native String nativeLastError();
 
     private native boolean nativeInit(String romPath);

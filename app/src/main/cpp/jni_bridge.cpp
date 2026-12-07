@@ -820,11 +820,11 @@ Java_io_dualpane_app_EmulatorCore_nativeInit(JNIEnv* env, jobject, jstring jRomP
  *   ② PC 在 0x00000000~0x0000FFFF（BIOS/异常向量）打转 —— SWI 或数据中止
  *   ③ 不 halt 但亮点为 0 —— 画面层被关掉，是渲染问题不是死机
  */
-static void ndsCpuProbe(const jint* top, u32 frame)
+static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
 {
     if (!gNds) return;
     static u32 nextAt = 300;
-    if (frame < nextAt) return;
+    if (!force && frame < nextAt) return;
     int lit = -1;
     if (top) {
         lit = 0;
@@ -916,7 +916,10 @@ static void ndsCpuProbe(const jint* top, u32 frame)
                       (unsigned)((gNds->IF[1] & gNds->IE[1]) ? 1 : 0));
         nstage(b4);
     }
-    nextAt = (nextAt < 4000) ? nextAt * 2 : 0xFFFFFFFFu;
+    // 【0.1.160】采样节奏改成「前 6000 帧每 600 帧一次，之后每 3000 帧一次」。
+    // 以前是 300/600/1200/2400 翻倍然后停，测不同 ROM 时卡在第 3000 帧就什么都抓不到。
+    if (!force)
+        nextAt = (frame < 6000) ? (nextAt + 600) : (nextAt + 3000);
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -1612,6 +1615,21 @@ Java_io_dualpane_app_EmulatorCore_nativeStop(JNIEnv*, jobject)
     gGl = false;
 #endif
     nstage("内核已释放");
+}
+
+/**
+ * 【0.1.160】立刻抓一份 CPU 现场（pc / IRQ / ARM7 停机状态）。
+ * Java 侧在「单帧超过 800ms」时调用：那时帧号可能还没撞上常规采样点，
+ * 由这里强制落一份，卡死现场才不会漏。
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeProbeNow(JNIEnv*, jobject)
+{
+    std::unique_lock<std::mutex> lock;
+    if (!lockNdsTimed(lock, 500)) return;   // 抢不到（帧线程卡在 RunFrame）就跳过，别拖累调用方
+    if (!gNds) return;
+    nstage("探针：单帧超时，强制抓现场");
+    ndsCpuProbe(nullptr, gFrame, true);
 }
 
 /** 内部渲染倍率（1~4）：必须在 nativeInit 之前调用，重载 ROM 才生效。 */

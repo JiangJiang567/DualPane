@@ -362,6 +362,12 @@ public final class MjpegServer {
                     lastSlowLog = now;
                     CrashLog.watch("emu-slow", "单次 stepFrame 耗时 " + cost + "ms（正常应 ≤ 17ms）"
                             + "\n" + PerfProbe.dump() + Thermo.summary(), emuThread);
+                    // 【0.1.160】顺手让内核抓一份 CPU 现场：帧号不一定撞上常规采样点，
+                    // 不强制抓的话最容易漏掉的正是「卡住的那一帧」。
+                    try {
+                        io.dualpane.app.EmulatorCore.probeNow();
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
             next += periodNanos;
