@@ -854,6 +854,8 @@ extern u32 gDpIrPassThru;
 extern u32 gDpIrIdAsk;
 extern u32 gDpIrSwallowed;
 extern u32 gDpIrLastCmd;
+// 【0.1.165】直通兜底计数（CartRetailIR.cpp）
+extern u32 gDpIrForwarded;
 // 【0.1.164】SPI 收发成对记录 + 被吞事务前 4 字节
 struct DpSpiTxn
 {
@@ -1006,7 +1008,7 @@ static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
         }
         char b5[820];
         std::snprintf(b5, sizeof(b5),
-                      "cpu-probe5 帧=%u SPI选择=%u 字节=%u IR直通=%u IR查ID=%u IR被吞=%u 吞的首字节=%02X "
+                      "cpu-probe5 帧=%u SPI选择=%u 字节=%u IR直通=%u IR查ID=%u IR被吞=%u 直通兜底=%u 吞的首字节=%02X "
                       "命令 00=%u 02=%u 03=%u 04=%u 05=%u 06=%u 0A=%u 0B=%u 9F=%u D8=%u DB=%u 环(%s)",
                       (unsigned)frame,
                       (unsigned)melonDS::NDSCart::gDpSpiSel,
@@ -1014,6 +1016,7 @@ static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
                       (unsigned)melonDS::NDSCart::gDpIrPassThru,
                       (unsigned)melonDS::NDSCart::gDpIrIdAsk,
                       (unsigned)melonDS::NDSCart::gDpIrSwallowed,
+                      (unsigned)melonDS::NDSCart::gDpIrForwarded,
                       (unsigned)melonDS::NDSCart::gDpIrLastCmd,
                       (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0x00],
                       (unsigned)melonDS::NDSCart::gDpSpiCmdCnt[0x02],

@@ -40,6 +40,8 @@ u32 gDpFlashErases = 0;
 u32 gDpFlashWe = 0;
 u32 gDpFlashRejected = 0;
 u32 gDpFlashIdReads = 0;
+// 【0.1.165】未知 FLASH 命令分命令计数（只用于限流，见 SRAMWrite_FLASH 的 default 分支）
+u32 gDpFlashUnknown[256];
 
 // 【DualPane 0.1.163】SPI 原始流量环 + 分命令计数。
 // 宝可梦白2 是红外卡带（CartRetailIR），SPI 第一字节会被 IR 层当命令吃掉，只有 0x00 才把
@@ -544,8 +546,13 @@ u8 CartRetail::SRAMWrite_FLASH(u8 val)
         return 0;
 
     default:
-        if (SRAMPos == 1)
-            Log(LogLevel::Warn, "unknown FLASH save command %02X\n", SRAMCmd);
+        // 【0.1.165】限流：以前每遇到一个未知命令就 Log 一行，白2 一轮刷了几千行
+        // 「unknown FLASH save command 00」，把整份日志里有用的事件全挤掉了。
+        // 现在只记前 8 次 + 每 1024 次记一条，计数照常累加。
+        gDpFlashUnknown[SRAMCmd]++;
+        if (gDpFlashUnknown[SRAMCmd] <= 8 || (gDpFlashUnknown[SRAMCmd] & 1023) == 0)
+            Log(LogLevel::Warn, "unknown FLASH save command %02X (第 %u 次)\n",
+                SRAMCmd, (unsigned)gDpFlashUnknown[SRAMCmd]);
         return 0xFF;
     }
 }

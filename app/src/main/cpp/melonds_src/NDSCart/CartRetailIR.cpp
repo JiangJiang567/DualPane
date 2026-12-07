@@ -49,6 +49,15 @@ u8 gDpIrSwallow[8][4];
 u8 gDpIrSwallowBad[8];   // 该事务的第一字节是否被吞（1=被吞，只有被吞的才值得打印）
 u32 gDpIrTxn = 0;        // 事务序号，环下标 = txn & 7
 
+// 【DualPane 0.1.165】直通兜底计数。
+// 0.1.164 的探针抓到了铁证：白2 的「被吞事务前 4 字节」是 `03 07 F0 00` / `03 07 EA 00`
+// / `05 00 00 00` —— 地址 0x07F000、0x07EA00 都落在 512KB 存档内，就是标准的 FLASH 读命令
+// 加读状态寄存器，却被 IR 层当成红外命令整个吞掉，芯片一个字节都没收到，游戏只能报
+// 「备份功能故障」。所以这里改成：只有 0x08（查红外 ID）仍按红外处理，其余第一字节一律
+// 当 FLASH 命令直通给芯片。红外的真正数据本来就没实现（原来 ret 固定 0），
+// 直通不会让红外更差，但能把存档救回来。
+u32 gDpIrForwarded = 0;
+
 CartRetailIR::CartRetailIR(const u8* rom, u32 len, u32 chipid, u32 irversion, bool badDSiDump, ROMListEntry romparams, std::unique_ptr<u8[]>&& sram, u32 sramlen, void* userdata) :
     CartRetailIR(CopyToUnique(rom, len), len, chipid, irversion, badDSiDump, romparams, std::move(sram), sramlen, userdata)
 {
@@ -105,10 +114,17 @@ u8 CartRetailIR::SPITransmitReceive(u8 val)
         IRPos++;
         slot[0] = val;
         // 【DualPane 0.1.163】按第一字节分类，看白2 走的是哪条路。
-        if (val == 0x00) gDpIrPassThru++;
-        else if (val == 0x08) gDpIrIdAsk++;
-        else { gDpIrSwallowed++; gDpIrLastCmd = val; gDpIrSwallowBad[gDpIrTxn & 7] = 1; }
-        return 0;
+        if (val == 0x00) { gDpIrPassThru++; return 0; }
+        if (val == 0x08) { gDpIrIdAsk++; return 0; }
+        // 【DualPane 0.1.165】其余第一字节不再吞掉，直接当 FLASH 命令交给芯片。
+        // 判据来自 0.1.164 的探针：被吞的都是 `03 + 24 位地址`（地址落在存档范围内）和 `05`。
+        // 若哪天真的是红外数据，芯片那边只会回 0xFF/0（未知命令），跟原来返回 0 一样没用，
+        // 不会比现在更糟。
+        gDpIrSwallowed++;          // 保留原计数口径（有多少事务的第一字节不是 0x00/0x08）
+        gDpIrForwarded++;
+        gDpIrLastCmd = val;
+        gDpIrSwallowBad[gDpIrTxn & 7] = 1;
+        return CartRetail::SPITransmitReceive(val);
     }
 
     if (IRPos <= 3) slot[IRPos] = val;   // 【0.1.164】地址/数据前几个字节
@@ -124,6 +140,10 @@ u8 CartRetailIR::SPITransmitReceive(u8 val)
 
     case 0x08: // ID
         ret = 0xAA;
+        break;
+
+    default:   // 【0.1.165】直通兜底：存档芯片收得到 03/05/06/0A/9F 的后续字节
+        ret = CartRetail::SPITransmitReceive(val);
         break;
     }
 

@@ -4878,9 +4878,49 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             CrashLog.note("auto-save", t);
         }
-        if (ok && f.isFile() && f.length() > 0) return true;
+        if (ok && f.isFile() && f.length() > 0) {
+            stampAutoState(f);
+            BootTrace.stage(this, "auto-save: 写入 " + f.getName() + " " + f.length() + "B");
+            return true;
+        }
         if (f.isFile() && f.length() == 0) f.delete();
         return false;
+    }
+
+    /**
+     * 【0.1.165】自动档的「身份证」。
+     *
+     * 0.1.164 把文件名改成 `auto2.<romKey>.state` 之后，日志里仍能看到某个游戏读到
+     * 另一个游戏的档（比如 FF3 读到 512KB 存档的 19744142 字节档）。可见只靠 romKey
+     * 拼文件名不够稳——一旦 romKey 因为任何原因变成空串，几款游戏就会落到同一个文件上。
+     *
+     * 所以在存档旁边写一份 `<档>.who`，内容是 ROM 显示名（attach 时拿到的文件名）。
+     * 载入前必须比对：名字对不上或没有身份证，就当作「没有可继续的进度」。
+     * 自动档本来就是可丢弃的临时快照（真正的存档在 .sav 里），宁可这次不续，也不能串档。
+     */
+    private void stampAutoState(File f) {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f.getPath() + ".who")) {
+            out.write((romLabel == null ? "" : romLabel).getBytes("UTF-8"));
+        } catch (Throwable t) {
+            CrashLog.note("auto-save-who", t);
+        }
+    }
+
+    /** 身份证是否对得上当前 ROM；对不上返回 false（调用方按「没有进度」处理）。 */
+    private boolean autoStateBelongsToRom(File f) {
+        File who = new File(f.getPath() + ".who");
+        if (!who.isFile() || who.length() <= 0) return false;
+        try {
+            byte[] buf = new byte[(int) Math.min(who.length(), 512)];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(who)) {
+                int n = in.read(buf);
+                String tag = new String(buf, 0, Math.max(n, 0), "UTF-8").trim();
+                return !tag.isEmpty() && tag.equals(romLabel == null ? "" : romLabel);
+            }
+        } catch (Throwable t) {
+            CrashLog.note("auto-save-who-read", t);
+            return false;
+        }
     }
 
     /** 切换 ROM / 重载前用：先存自动档，再彻底释放旧内核（顺序不能反，释放后就没法序列化了）。 */
@@ -4922,6 +4962,15 @@ public class MainActivity extends Activity {
         }
         final File f = autoStateFile(core);
         if (!autoResumeEnabled() || f == null || !f.isFile() || f.length() <= 0) { next.run(); return; }
+        // 【0.1.165】身份证不符就不问「继续」——这是防串档的最后一道闸。
+        if (!autoStateBelongsToRom(f)) {
+            if (f.isFile()) {
+                BootTrace.stage(this, "auto-resume: 存档身份证不符，忽略 " + f.getName());
+            }
+            next.run();
+            return;
+        }
+        BootTrace.stage(this, "auto-resume: 候选 " + f.getName() + " " + f.length() + "B");
         handler.post(() -> {
             if (isFinishing() || isDestroyed() || emulator != core) { next.run(); return; }
             new AlertDialog.Builder(this)
@@ -5017,8 +5066,11 @@ public class MainActivity extends Activity {
             }
             if (ok && !(f.isFile() && f.length() > 0)) ok = false;
             if (!ok && f.isFile() && f.length() == 0) f.delete();
+            if (ok) stampAutoState(f);   // 【0.1.165】写身份证
             final boolean saved = ok;
-            BootTrace.stage(this, "auto-save(关闭): " + (saved ? "已保存，下次自动继续" : "失败，转确认框"));
+            BootTrace.stage(this, "auto-save(关闭): " + (saved
+                    ? ("已保存到 " + f.getName() + " " + f.length() + "B")
+                    : "失败，转确认框"));
             handler.post(() -> {
                 if (saved) {
                     Toast.makeText(this, "进度已保存，下次进入可选择从此处继续", Toast.LENGTH_SHORT).show();
