@@ -2592,17 +2592,24 @@ public class MainActivity extends Activity {
         EmulatorCore.setJit(ndsPrefs().getBoolean("jit", true));
     }
 
-    /** 库页 ⋮ → ROM 体检：先选一颗 NDS ROM。 */
+    /** 库页 ⋮ → ROM 体检：从「游戏库」的完整清单里选一颗 NDS ROM。 */
     private void showRomDiagPicker() {
-        java.util.List<RomStore.Entry> all = RomStore.listRoms(this, RomStore.tree(this));
+        // 【0.1.157】以前这里用 RomStore.listRoms() 只列「选定目录的顶层」，
+        // 而游戏库是递归遍历 roms/ 的；用户按机种分文件夹归档后，库里有 3 款、
+        // 体检却报「这个目录里没有 NDS ROM」。现在统一走库的清单。
+        java.util.List<RomEntry> all = library.all();
         final java.util.List<RomStore.Entry> nds = new java.util.ArrayList<>();
-        for (RomStore.Entry e : all) {
-            if (e.name == null) continue;
-            if (RomStore.is3dsName(e.name) || isNesName(e.name)) continue;
-            nds.add(e);
+        for (RomEntry e : all) {
+            if (e.missing || e.name == null) continue;
+            if (!SystemDef.MODE_NDS.equals(e.system)) continue;
+            java.io.File file = e.path == null ? null : new java.io.File(e.path);
+            Uri uri = e.uri == null ? null : Uri.parse(e.uri);
+            if (file == null && uri == null) continue;
+            nds.add(new RomStore.Entry(uri, file, e.name, e.size));
         }
         if (nds.isEmpty()) {
-            Toast.makeText(this, "这个目录里没有 NDS ROM", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "游戏库里还没有 NDS ROM（3DS / NES 也可在库页长按查看信息）",
+                    Toast.LENGTH_SHORT).show();
             return;
         }
         String[] names = new String[nds.size()];
@@ -4642,20 +4649,22 @@ public class MainActivity extends Activity {
         romLoaded = true;
         romLabel = name == null || name.isEmpty() ? "rom" : name;
         server.setKernelInfo(kernelLabel, romLabel);
-        // 【0.1.156】不再自动读档：给用户「继续上次进度 / 从新游戏开始」两个选择
-        askResumeOrColdStart(core);
-        // 第一次载入成功自动进游戏画面；之后再载入不叠 Activity，只提示一句，
-        // 免得「连续重载」测试时在栈上堆一串一样的界面。
-        if (!viewOpened) {
-            viewOpened = true;
-            handler.post(() -> {
-                try {
-                    startActivity(new Intent(MainActivity.this, EmulatorActivity.class));
-                } catch (Throwable e) {
-                    CrashLog.note("open-view", e);
-                }
-            });
-        }
+        // 【0.1.157】先问完「继续 / 新游戏」，再打开游戏画面。
+        // 旧写法把弹窗和 startActivity 一起 post：游戏画面一起来就把弹窗盖在下面，
+        // 用户按 ✕ 回主界面才看见它 —— 这就是「弹窗时机不合时宜」的成因。
+        final Runnable enterGame = () -> {
+            if (!viewOpened) {
+                viewOpened = true;
+                handler.post(() -> {
+                    try {
+                        startActivity(new Intent(MainActivity.this, EmulatorActivity.class));
+                    } catch (Throwable e) {
+                        CrashLog.note("open-view", e);
+                    }
+                });
+            }
+        };
+        askResumeOrColdStart(core, enterGame);
     }
 
     /** 进程内只自动进一次游戏画面，之后由按钮控制。 */
@@ -4876,27 +4885,29 @@ public class MainActivity extends Activity {
      * 之前自动读档有个坑：如果上一次退出时画面已经卡住，那份档本身就是「卡死瞬间」，
      * 读回来等于把卡死原样复现，用户看到的就是「重启也没用」。
      */
-    private void askResumeOrColdStart(final CoreSource core) {
-        if (core == null) return;
+    private void askResumeOrColdStart(final CoreSource core, final Runnable next) {
+        if (core == null) { next.run(); return; }
         final File f = autoStateFile(core);
-        if (!autoResumeEnabled() || f == null || !f.isFile() || f.length() <= 0) return;
+        if (!autoResumeEnabled() || f == null || !f.isFile() || f.length() <= 0) { next.run(); return; }
         handler.post(() -> {
-            if (isFinishing() || emulator != core) return;
+            if (isFinishing() || isDestroyed() || emulator != core) { next.run(); return; }
             new AlertDialog.Builder(this)
                     .setTitle("继续游戏")
                     .setMessage("检测到上次退出游戏时保存的进度。\n\n"
                             + "「继续上次进度」：直接从上次退出处接着玩。\n"
                             + "「从新游戏开始」：忽略这份进度，从游戏开头进入（存档文件保留，不会被删除）。")
-                    .setPositiveButton("继续上次进度", (d, w) -> doAutoResume(core, f))
-                    .setNegativeButton("从新游戏开始", (d, w) ->
-                            BootTrace.stage(MainActivity.this, "auto-resume: 用户选择从新游戏开始"))
+                    .setPositiveButton("继续上次进度", (d, w) -> doAutoResume(core, f, next))
+                    .setNegativeButton("从新游戏开始", (d, w) -> {
+                        BootTrace.stage(MainActivity.this, "auto-resume: 用户选择从新游戏开始");
+                        next.run();
+                    })
                     .setCancelable(false)
                     .show();
         });
     }
 
-    /** 用户选了「继续上次进度」才真的读档；失败就冷启动（只落日志）。 */
-    private void doAutoResume(final CoreSource core, final File f) {
+    /** 用户选了「继续上次进度」才真的读档；读完（成功或失败）再进游戏画面。 */
+    private void doAutoResume(final CoreSource core, final File f, final Runnable next) {
         Toast.makeText(this, "正在读取上次进度…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             boolean ok = false;
@@ -4913,10 +4924,13 @@ public class MainActivity extends Activity {
             final boolean alive = run;
             BootTrace.stage(MainActivity.this, "auto-resume: " + (resumed ? "已从上次退出处继续" : "读档失败，按冷启动")
                     + (resumed ? (alive ? "（内核在跑）" : "（警告：内核未启动，此档无效）") : ""));
-            handler.post(() -> Toast.makeText(MainActivity.this,
-                    resumed && alive ? "已从上次退出处继续游戏"
-                            : "上次进度读取失败，已从游戏开头开始",
-                    Toast.LENGTH_SHORT).show());
+            handler.post(() -> {
+                Toast.makeText(MainActivity.this,
+                        resumed && alive ? "已从上次退出处继续游戏"
+                                : "上次进度读取失败，已从游戏开头开始",
+                        Toast.LENGTH_SHORT).show();
+                next.run();
+            });
         }, "dp-auto-resume").start();
     }
 

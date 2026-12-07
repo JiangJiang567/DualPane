@@ -874,6 +874,27 @@ static void ndsCpuProbe(const jint* top, u32 frame)
                       (unsigned)gPc9Ring[(gPc9RingAt + 6) & 7], (unsigned)gPc9Ring[(gPc9RingAt + 7) & 7]);
         nstage(b2);
     }
+    // 【0.1.157】第三行：卡在「等标志」的循环里时，光有 PC 判断不出在等什么。
+    // 把 r0~r3/r12、[r1] 附近的内存、以及中断三件套（IME / IE / IF）+ VCOUNT 一起落下来：
+    //   IF 有位置 1 但 irq9=0 → 中断没被受理（IME/IE 或 CPSR 的 I 位）
+    //   IF 全 0 且 [r1] 一直不变 → 等的是内存里的游戏自己的标志，得看是谁该写它
+    {
+        char b3[460];
+        const u32 r1 = (u32)gNds->ARM9.R[1];
+        std::snprintf(b3, sizeof(b3),
+                      "cpu-probe3 帧=%u r0=%08X r1=%08X r2=%08X r3=%08X r12=%08X "
+                      "[r1]=%08X,%08X,%08X IME=%04X IE=%04X IF=%04X VCOUNT=%u",
+                      (unsigned)frame, (unsigned)gNds->ARM9.R[0], (unsigned)r1,
+                      (unsigned)gNds->ARM9.R[2], (unsigned)gNds->ARM9.R[3],
+                      (unsigned)gNds->ARM9.R[12],
+                      (unsigned)gNds->ARM9Read32(r1), (unsigned)gNds->ARM9Read32(r1 + 4),
+                      (unsigned)gNds->ARM9Read32(r1 + 8),
+                      (unsigned)(gNds->ARM9Read32(0x04000208) & 0xFFFF),
+                      (unsigned)(gNds->ARM9Read32(0x04000210) & 0xFFFF),
+                      (unsigned)(gNds->ARM9Read32(0x04000214) & 0xFFFF),
+                      (unsigned)(gNds->ARM9Read32(0x04000006) & 0x1FF));
+        nstage(b3);
+    }
     nextAt = (nextAt < 4000) ? nextAt * 2 : 0xFFFFFFFFu;
 }
 
