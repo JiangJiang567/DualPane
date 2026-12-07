@@ -925,6 +925,54 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
         }
     }
 
+    // 【0.1.186 诊断】雾的第二个未知量：进雾表的「深度」到底是什么量级。
+    // 直接打 FinalZ / FinalW 区间 + 按雾公式算出的密度档分布 + 雾表首尾。
+    // 判读：
+    //   档位最大只到 0~1 ⇒ 深度根本没进雾表区间（雾表头饱和，密度=表0）；
+    //   档位大量落在 32 ⇒ 表尾饱和，密度=表32（若表32=127 就是纯雾色，正是那片浅蓝）。
+    {
+        static int dbgCount2 = 0;
+        if (++dbgCount2 >= 120)
+        {
+            dbgCount2 = 0;
+            u32 fzmin = 0xFFFFFFFF, fzmax = 0, fwmin = 0xFFFFFFFF, fwmax = 0;
+            int d0 = 0, dmid = 0, dtop = 0, nverts = 0;
+            for (int i = 0; i < NumFinalPolys; i++)
+            {
+                const Polygon* p = PolygonList[i].PolyData;
+                for (int v = 0; v < p->NumVertices; v++)
+                {
+                    u32 fz = p->FinalZ[v];
+                    u32 fw = p->FinalW[v];
+                    if (fz < fzmin) fzmin = fz;
+                    if (fz > fzmax) fzmax = fz;
+                    if (fw < fwmin) fwmin = fw;
+                    if (fw > fwmax) fwmax = fw;
+
+                    u32 id = 0;
+                    if (fz >= GPU3D.RenderFogOffset)
+                    {
+                        u32 d = (fz - GPU3D.RenderFogOffset) >> 2;
+                        d <<= GPU3D.RenderFogShift;
+                        id = d >> 17;
+                        if (id > 32) id = 32;
+                    }
+                    if (id == 0) d0++;
+                    else if (id >= 32) dtop++;
+                    else dmid++;
+                    nverts++;
+                }
+            }
+            char b[300];
+            std::snprintf(b, sizeof(b),
+                "NDS3D 值域: FZ=%u..%u FW=%u..%u 档分0/中/32=%d/%d/%d 顶点=%d 雾表[0]=%d [1]=%d [31]=%d [32]=%d",
+                fzmin, fzmax, fwmin, fwmax, d0, dmid, dtop, nverts,
+                GPU3D.RenderFogDensityTable[0], GPU3D.RenderFogDensityTable[1],
+                GPU3D.RenderFogDensityTable[31], GPU3D.RenderFogDensityTable[32]);
+            dp_stage_line(b);
+        }
+    }
+
     //if (h != 192) glScissor(0, y<<ScaleFactor, 256<<ScaleFactor, h<<ScaleFactor);
 
     GLboolean fogenable = ((GPU3D.RenderDispCnt & (1<<7)) && !gDualPaneNoFog) ? GL_TRUE : GL_FALSE;
