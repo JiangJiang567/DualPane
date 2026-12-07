@@ -4652,37 +4652,39 @@ public class MainActivity extends Activity {
         // 【0.1.157】先问完「继续 / 新游戏」，再打开游戏画面。
         // 旧写法把弹窗和 startActivity 一起 post：游戏画面一起来就把弹窗盖在下面，
         // 用户按 ✕ 回主界面才看见它 —— 这就是「弹窗时机不合时宜」的成因。
-        final Runnable enterGame = () -> {
-            if (!viewOpened) {
-                viewOpened = true;
-                handler.post(() -> {
-                    try {
-                        startActivity(new Intent(MainActivity.this, EmulatorActivity.class));
-                    } catch (Throwable e) {
-                        CrashLog.note("open-view", e);
-                    }
-                });
-            }
-        };
+        // 【0.1.158】选完必须直接进游戏画面：以前只在进程内第一次载入时自动进，
+        // 之后再载入要点一次主菜单「开始游戏」，多一步且容易以为没载入成功。
+        final Runnable enterGame = () -> openEmulator();
         askResumeOrColdStart(core, enterGame);
     }
 
     /** 进程内只自动进一次游戏画面，之后由按钮控制。 */
     private static boolean viewOpened = false;
 
+    /**
+     * 打开游戏画面。可以从任何线程调用（内部切主线程）。
+     * 【0.1.158】固定带 REORDER_TO_FRONT + SINGLE_TOP：重复载入时把已有的游戏画面带到前面，
+     * 不再往栈里叠一串一样的 Activity。
+     */
     private void openEmulator() {
-        if (!romLoaded || emulator == null) {
-            Toast.makeText(this, "还没载入 ROM（或内核已释放），先点「选 ROM 文件」或「重载 ROM」",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        viewOpened = true;
-        try {
-            startActivity(new Intent(this, EmulatorActivity.class));
-        } catch (Throwable e) {
-            CrashLog.note("open-view", e);
-            Toast.makeText(this, "打开游戏画面失败：" + e, Toast.LENGTH_LONG).show();
-        }
+        handler.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (!romLoaded || emulator == null) {
+                Toast.makeText(MainActivity.this,
+                        "还没载入 ROM（或内核已释放），先点「选 ROM 文件」或「重载 ROM」",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            viewOpened = true;
+            try {
+                Intent it = new Intent(MainActivity.this, EmulatorActivity.class);
+                it.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(it);
+            } catch (Throwable e) {
+                CrashLog.note("open-view", e);
+                Toast.makeText(MainActivity.this, "打开游戏画面失败：" + e, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     /**
