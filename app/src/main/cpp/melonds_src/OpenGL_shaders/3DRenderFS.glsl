@@ -28,9 +28,7 @@ in vec4 fColor;
 in vec2 fTexcoord;
 flat in ivec3 fPolygonAttr;
 
-#ifdef WBuffer
 in float fZ;
-#endif
 
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oAttr;
@@ -128,8 +126,7 @@ void main()
 
         oColor = col;
     }
-
-#ifdef WBuffer
-    gl_FragDepth = fZ;
-#endif
+    // 【DualPane】不再在这里写 gl_FragDepth：深度编码已经在 VS 里按每条多边形自己的
+    // W/Z 标志选好了（fpos.z），这样同一批 draw 里混着 W 缓冲和 Z 缓冲多边形也不会错，
+    // 而且能保住 early-Z。fZ 仍然由 VS 输出，留着方便以后需要精确 W 深度时再用。
 }

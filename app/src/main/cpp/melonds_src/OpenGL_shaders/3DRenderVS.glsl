@@ -22,9 +22,7 @@ out vec4 fColor;
 out vec2 fTexcoord;
 flat out ivec3 fPolygonAttr;
 
-#ifdef WBuffer
 out float fZ;
-#endif
 
 void main()
 {
@@ -33,12 +31,19 @@ void main()
 
     vec4 fpos;
     fpos.xy = (((vec2(vPosition.xy) ) * 2.0) / uScreenSize) - 1.0;
-#ifdef WBuffer
-    fZ = float(vPosition.z << zshift) / 16777216.0;
-    fpos.z = 0.0;
-#else
-    fpos.z = (float(vPosition.z << zshift) / 8388608.0) - 1.0;
-#endif
+
+    // 【DualPane】深度编码按「这一条多边形自己」的 W/Z 缓冲标志选，
+    // 而不是按整块场景第一条多边形选（上游是后者，混用两种缓冲的场景会算错）。
+    // bit9 = WBuffer（GPU3D_OpenGL.cpp 里 vtxattr |= (1<<9)）。
+    // 上游原来靠两份着色器变体（#ifdef WBuffer）来切，但一块场景里可能同时有
+    // W 缓冲的天空和 Z 缓冲的地面，选错的那种多边形深度会被顶到最远，
+    // 表现就是「雾按最远距离铺满那片多边形」——塞尔达两作上屏的浅蓝色块。
+    float fzw = float(vPosition.z << zshift) / 16777216.0;   // W 缓冲：0..1 直接当深度
+    float fzz = (float(vPosition.z << zshift) / 8388608.0) - 1.0;
+    bool isW = (attr & (1<<9)) != 0;
+    fZ = fzw;
+    fpos.z = isW ? (fzw * 2.0 - 1.0) : fzz;
+
     fpos.w = float(vPosition.w) / 65536.0;
     fpos.xyz *= fpos.w;
 
