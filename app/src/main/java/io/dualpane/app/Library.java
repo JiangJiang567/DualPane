@@ -14,9 +14,11 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * 游戏库（任务 T0-1 / T0-2）。
@@ -290,8 +292,62 @@ final class Library {
                 return String.CASE_INSENSITIVE_ORDER.compare(a.name == null ? "" : a.name,
                         b.name == null ? "" : b.name);
             });
-            out.put(d, list);
+            out.put(d, dedupeByRomId(list));
         }
+        return out;
+    }
+
+    /**
+     * 【0.1.168】库列表里同一份内容只出一行。
+     *
+     * 以前同一份 ROM 有几份物理副本（外部 `DualPane/roms/…` + 导入时的 `files/roms/…` + 旧残留）
+     * 就在库里排几行，只靠行尾「重复 ×N」提示 —— 用户眼里就是「列表越用越长、18 款变成一堆重复」。
+     * 现在只显示首选那份（内部安装 > 没丢 > 最近玩过），其余副本还在 map 里，
+     * 由「清理重复副本」逐组列出来删。
+     */
+    private List<RomEntry> dedupeByRomId(List<RomEntry> list) {
+        Set<String> seen = new HashSet<>();
+        List<RomEntry> out = new ArrayList<>();
+        List<RomEntry> ordered = new ArrayList<>(list);
+        ordered.sort((a, b) -> {
+            boolean ia = isInstalled(a), ib = isInstalled(b);
+            if (ia != ib) return ia ? -1 : 1;
+            if (a.missing != b.missing) return a.missing ? 1 : -1;
+            if (a.lastPlayed != b.lastPlayed) return Long.compare(b.lastPlayed, a.lastPlayed);
+            return 0;
+        });
+        for (RomEntry e : ordered) {
+            String id = e.romId == null ? "" : e.romId;
+            if (!id.isEmpty() && !seen.add(id)) continue;
+            out.add(e);
+        }
+        return out;
+    }
+
+    /** 内部安装目录（files/roms）。3DS 走「装进内部、外部源文件可删」的路子。 */
+    File installedDir() {
+        File d = app.getExternalFilesDir("roms");
+        return d != null ? d : new File(app.getFilesDir(), "roms");
+    }
+
+    boolean isInstalledPath(String path) {
+        if (path == null) return false;
+        return path.startsWith(installedDir().getAbsolutePath() + "/");
+    }
+
+    boolean isInstalled(RomEntry e) {
+        return e != null && isInstalledPath(e.path);
+    }
+
+    /** 同内容（romId 相同）且不止一份的分组；清理重复副本用。 */
+    List<List<RomEntry>> duplicateGroups() {
+        LinkedHashMap<String, List<RomEntry>> g = new LinkedHashMap<>();
+        for (RomEntry e : map.values()) {
+            if (e.romId == null || e.romId.isEmpty()) continue;
+            g.computeIfAbsent(e.romId, k -> new ArrayList<>()).add(e);
+        }
+        List<List<RomEntry>> out = new ArrayList<>();
+        for (List<RomEntry> l : g.values()) if (l.size() > 1) out.add(l);
         return out;
     }
 

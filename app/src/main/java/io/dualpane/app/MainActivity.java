@@ -2512,6 +2512,7 @@ public class MainActivity extends Activity {
         pm.getMenu().add(0, 5, 4, "回收站");
         pm.getMenu().add(0, 6, 5, "库信息");
         pm.getMenu().add(0, 7, 6, "ROM 体检（NDS）");
+        pm.getMenu().add(0, 8, 7, "清理重复副本");
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: refreshLibrary(true); return true;
@@ -2521,10 +2522,169 @@ public class MainActivity extends Activity {
                 case 5: showTrashDialog(); return true;
                 case 6: showLibraryInfo(); return true;
                 case 7: showRomDiagPicker(); return true;
+                case 8: showDedupeDialog(); return true;
                 default: return false;
             }
         });
         pm.show();
+    }
+
+    // ===== 0.1.168：3DS 「装入内部」+ 库内重复副本清理 =====
+
+    /**
+     * 3DS ROM 首次载入时装一份到内部存储（files/roms），之后从内部跑。
+     *
+     * 模仿实机「把 .cia 装进内部存储器」：装好之后外部那份可以删，空间只占一份。
+     * 文件名原样保留 —— 即时存档 / 自动档的 romKey 是按文件名算的，改名会让老存档失联。
+     */
+    private File install3dsIfNeeded(File src) {
+        if (src == null) return null;
+        File dir = library != null ? library.installedDir() : getExternalFilesDir("roms");
+        if (dir == null) return src;
+        if (src.getAbsolutePath().startsWith(dir.getAbsolutePath() + "/")) return src;
+        if (!dir.exists() && !dir.mkdirs()) return src;
+        File dst = new File(dir, src.getName());
+        if (dst.exists() && dst.length() == src.length()) {
+            BootTrace.stage(this, "load:3ds 已有内部安装 " + dst.getName() + " " + dst.length());
+            return dst;
+        }
+        final long need = src.length();
+        long usable = dir.getUsableSpace();
+        if (usable > 0 && usable < need + (128L << 20)) {
+            final String msg = "内部空间不够：需要 " + formatSize(need) + "，可用 " + formatSize(usable);
+            runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+            return null;
+        }
+        runOnUiThread(() -> Toast.makeText(this,
+                "首次载入：安装到内部存储（" + formatSize(need) + "）…", Toast.LENGTH_SHORT).show());
+        File tmp = new File(dir, src.getName() + ".part");
+        try (java.io.FileInputStream in = new java.io.FileInputStream(src);
+             java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+            byte[] buf = new byte[4 << 20];
+            int n;
+            long written = 0;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                written += n;
+            }
+            out.getFD().sync();
+            if (written != need) throw new java.io.IOException("只写入 " + written + " / " + need);
+        } catch (Throwable t) {
+            // 半截文件绝不留：下次会被当成「同大小的完整副本」直接用
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            final String msg = "安装到内部存储失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+            return null;
+        }
+        if (!tmp.renameTo(dst)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            runOnUiThread(() -> Toast.makeText(this, "安装失败：重命名被拒", Toast.LENGTH_LONG).show());
+            return null;
+        }
+        BootTrace.stage(this, "load:3ds 已安装到内部 " + dst.getAbsolutePath() + " " + dst.length());
+        runOnUiThread(() -> Toast.makeText(this,
+                "已安装到内部存储，外部源文件可以删除（可释放 " + formatSize(need) + "）",
+                Toast.LENGTH_LONG).show());
+        return dst;
+    }
+
+    /** 每组重复保留哪一份：内部安装优先，其次没丢的，其次最近玩过。 */
+    private RomEntry pickKeeper(java.util.List<RomEntry> group) {
+        RomEntry best = group.get(0);
+        for (RomEntry e : group) {
+            boolean bi = library != null && library.isInstalled(e);
+            boolean ei = library != null && library.isInstalled(best);
+            if (bi != ei) {
+                if (bi) best = e;
+                continue;
+            }
+            if (best.missing != e.missing) {
+                if (best.missing) best = e;
+                continue;
+            }
+            if (e.lastPlayed > best.lastPlayed) best = e;
+        }
+        return best;
+    }
+
+    /**
+     * 清理重复副本（需用户点「确定」）。
+     *
+     * 只删多出来的那份，每组一定留一份；不自动跑、不静默删（沿用「不做自动整理」的约定）。
+     * SAF 授权目录里的条目（只有 uri 没有 path）不在这里删，单独报数让用户自己处理。
+     */
+    private void showDedupeDialog() {
+        if (library == null) {
+            Toast.makeText(this, "库还没扫完", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final java.util.List<java.util.List<RomEntry>> groups = library.duplicateGroups();
+        if (groups.isEmpty()) {
+            Toast.makeText(this, "没有重复副本", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        long free = 0;
+        int extraAll = 0;
+        for (java.util.List<RomEntry> g : groups) {
+            RomEntry keep = pickKeeper(g);
+            long gfree = 0;
+            int extra = 0;
+            for (RomEntry e : g) {
+                if (e == keep) continue;
+                extra++;
+                if (e.path != null) gfree += e.size;
+            }
+            extraAll += extra;
+            free += gfree;
+            String nm = g.get(0).name == null ? "(未知)" : g.get(0).name;
+            sb.append("· ").append(nm).append(" ×").append(g.size())
+                    .append(" → 多 ").append(extra).append(" 份，可释放 ")
+                    .append(formatSize(gfree)).append("\n");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("清理重复副本")
+                .setMessage("同一份文件只保留一份（优先保留内部安装的那份），多余的直接删除。\n\n"
+                        + sb + "\n合计多 " + extraAll + " 份，可释放 " + formatSize(free))
+                .setPositiveButton("确定", (d, w) -> doDedupe(groups))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void doDedupe(java.util.List<java.util.List<RomEntry>> groups) {
+        int deleted = 0;
+        int failed = 0;
+        int skippedUri = 0;
+        long freed = 0;
+        for (java.util.List<RomEntry> g : groups) {
+            RomEntry keep = pickKeeper(g);
+            for (RomEntry e : g) {
+                if (e == keep) continue;
+                if (e.path == null) {
+                    skippedUri++;                 // SAF 目录的条目，需要授权才能删，先不动
+                    continue;
+                }
+                File f = new File(e.path);
+                if (!f.isFile()) continue;
+                long len = f.length();
+                if (f.delete()) {
+                    deleted++;
+                    freed += len;
+                    BootTrace.stage(this, "dedupe: 删除 " + e.path);
+                } else {
+                    failed++;
+                    BootTrace.stage(this, "dedupe: 删除失败 " + e.path);
+                }
+            }
+        }
+        String msg = "已删除 " + deleted + " 份，释放 " + formatSize(freed)
+                + (failed > 0 ? "；" + failed + " 份删不掉（可能被别的应用占用）" : "")
+                + (skippedUri > 0 ? "；" + skippedUri + " 份在授权目录里，需你自己删" : "");
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+        refreshLibrary(true);
+        refreshRomText();
     }
 
     // ===== 0.1.143：NDS ROM 体检 / 存档类型覆盖 / 强制载入 =====
@@ -4603,10 +4763,18 @@ public class MainActivity extends Activity {
                 return nes.isReady();
             }
             if (RomStore.is3dsName(file.getName())) {
+                // 【0.1.168】首次载入先装一份到内部存储，再从内部跑：
+                // 外面那份（下载/解压出来的 .cia/.3ds）装完就能删，空间只占一份，
+                // 也不会再出现「同一款在库里挂三行重复」。
+                File installed3 = install3dsIfNeeded(file);
+                if (installed3 == null) {
+                    refreshRomText();
+                    return false;
+                }
                 final Emulator3DS core3 = new Emulator3DS();
-                final boolean ok3 = core3.loadRom(file.getAbsolutePath());
+                final boolean ok3 = core3.loadRom(installed3.getAbsolutePath());
                 BootTrace.stage(this, "load:3ds native-init 返回 " + ok3);
-                if (ok3) attach(core3, file.getName());
+                if (ok3) attach(core3, installed3.getName());
                 else {
                     Toast.makeText(this, "3DS 载入失败：" + core3.lastError(), Toast.LENGTH_LONG).show();
                     core3.release();
