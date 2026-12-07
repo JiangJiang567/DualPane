@@ -2630,10 +2630,23 @@ public class MainActivity extends Activity {
             String first = "";
             String last = "";
             int done = 0;
+            int miss = 0;
+            // 【0.1.173】以前 stepFrame 返回 -1 就 break，结果每款都是「帧=0/300」——
+            // 因为刚载入的头几帧抓帧还没完成（cap=0 pending=1），frameCopy 拿不到图就返回 -1，
+            // 这是正常现象不是故障。现在只有「内核真死了」或「连续 90 帧都没图」才停。
             for (int i = 0; i < frames; i++) {
-                if (emu.stepFrame() < 0) break;
+                if (emu.stepFrame() < 0) {
+                    if (!emu.isReady()) break;
+                    if (++miss > 90) break;
+                    try {
+                        Thread.sleep(16);
+                    } catch (InterruptedException ignored) {
+                    }
+                    continue;
+                }
+                miss = 0;
                 done++;
-                if (i == 9) first = Emulator3DS.frameStats();
+                if (first.isEmpty()) first = Emulator3DS.frameStats();
                 if (i % 30 == 29) last = Emulator3DS.frameStats();
             }
             if (last.isEmpty()) last = Emulator3DS.frameStats();

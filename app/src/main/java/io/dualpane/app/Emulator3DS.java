@@ -578,7 +578,16 @@ public final class Emulator3DS implements CoreSource {
             fatal = true;
             ready = false;
             errorText = nativeLastError();
-            CrashLog.note("3ds-fatal", new RuntimeException(errorText));
+            // 【0.1.173】致命时也要把 IPC 环打出来。
+            // 动森这次正是「未实现服务回了 NotImplemented → 游戏走错误分支 → blx 空指针」，
+            // 崩溃现场只有 PC=0，看不出是哪一个服务害的；环里最后几条返回值才是答案。
+            String ring = "";
+            try {
+                ring = nativeStallDump();
+            } catch (Throwable ignored) {
+            }
+            CrashLog.note("3ds-fatal", new RuntimeException(
+                    errorText + (ring.isEmpty() ? "" : "\n\n---- 致命现场探针 ----\n" + ring)));
             return -1;
         }
         long t1 = System.nanoTime();
