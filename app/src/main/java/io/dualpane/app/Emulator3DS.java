@@ -691,7 +691,17 @@ public final class Emulator3DS implements CoreSource {
 
     @Override
     public synchronized void release() {
-        if (ready) nativeStop();
+        // 【0.1.167】以前是 if (ready) nativeStop()。内核进致命错误后 ready 已被置 false，
+        // 于是 nativeStop 根本不调 —— 旧 System、旧进程、EGL context 全留在 native 侧，
+        // 下一次载入就接着旧进程跑（真机：第一款能玩，之后全黑屏，最后连原来那款也打不开）。
+        // fatal 也必须放掉。
+        if (ready || fatal) {
+            try {
+                nativeStop();
+            } catch (Throwable ignored) {
+            }
+        }
+        fatal = false;
         ready = false;
         topBitmap = null;
         bottomBitmap = null;

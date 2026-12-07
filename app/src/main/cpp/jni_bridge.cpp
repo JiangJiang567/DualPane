@@ -808,6 +808,14 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeInit(JNIEnv* env, jobject, jstring jRomPath)
 {
     if (jRomPath == nullptr) return JNI_FALSE;
+    // 【0.1.167】每次启动内核前把上一轮的阶段日志挪成 .prev：以前是跨运行无限追加，
+    // 崩溃包里混着好几个版本、好几次运行的内容（0.1.165 前就把 0.1.163 的旧环形缓冲
+    // 误读成 FF3 的新现场）。导出包只保留本轮，判读不会被历史污染。
+    {
+        const std::string cur = diagPath("native-stage.txt");
+        const std::string prev = diagPath("native-stage.prev.txt");
+        ::rename(cur.c_str(), prev.c_str());   // 失败无所谓（第一次就没有文件）
+    }
     const char* p = env->GetStringUTFChars(jRomPath, nullptr);
     std::string path(p ? p : "");
     env->ReleaseStringUTFChars(jRomPath, p);
