@@ -1067,6 +1067,7 @@ void GPU::SetPowerCnt(u32 val) noexcept
     GPU3D.SetEnabled(val & (1<<3), val & (1<<2));
 
     ScreenSwap = !!(val & (1<<15));
+    PowerCnt1Value = val; // 【0.1.187】仅供探针读取
 }
 
 

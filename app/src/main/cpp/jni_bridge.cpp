@@ -180,6 +180,19 @@ extern "C" void dp_stage_line(const char* line)
     if (line) nstage(line);
 }
 
+/** 【0.1.187】给 Java 侧留一条写阶段日志的路（布局自检用）。
+ *  以前 Java 想记现场只能 CrashLog.note，那会每写一次就落一份完整崩溃包，太重。 */
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeStageNote(JNIEnv* env, jclass, jstring jmsg)
+{
+    if (!jmsg) return;
+    const char* s = env->GetStringUTFChars(jmsg, nullptr);
+    if (s) {
+        nstage(s);
+        env->ReleaseStringUTFChars(jmsg, s);
+    }
+}
+
 static void setError(const char* msg)
 {
     gError = msg ? msg : "";
@@ -1334,6 +1347,48 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
         }
         if (!readGlScreen(tex, 0, w, h, tTopGL.data(), tTopGL.size())) return -1;
         if (!readGlScreen(tex, 1, w, h, tBottomGL.data(), tBottomGL.size())) return -1;
+
+        // 【0.1.187 诊断】把「框一样大、画面却一上一下」量化成行数。
+        // 只要黑边是「焊在帧里」的，两屏就会出现不对称的顶黑/底黑；
+        // 若黑边来自屏幕矩形，位图本身不会有黑行。
+        {
+            static int dbgBand = 0;
+            if (++dbgBand >= 60) {
+                dbgBand = 0;
+                int top_black[2], bot_black[2];
+                for (int s = 0; s < 2; s++) {
+                    const jint* px = (s == 0) ? tTopGL.data() : tBottomGL.data();
+                    int tb = 0, bb = 0;
+                    for (int y = 0; y < h; y++) {
+                        const jint* row = px + (size_t)y * w;
+                        int lit = 0;
+                        for (int x = 0; x < w; x++) {
+                            jint c = row[x];
+                            if (((c >> 16) & 0xFF) > 6 || ((c >> 8) & 0xFF) > 6 || (c & 0xFF) > 6) { lit = 1; break; }
+                        }
+                        if (lit) break;
+                        tb++;
+                    }
+                    for (int y = h - 1; y >= 0; y--) {
+                        const jint* row = px + (size_t)y * w;
+                        int lit = 0;
+                        for (int x = 0; x < w; x++) {
+                            jint c = row[x];
+                            if (((c >> 16) & 0xFF) > 6 || ((c >> 8) & 0xFF) > 6 || (c & 0xFF) > 6) { lit = 1; break; }
+                        }
+                        if (lit) break;
+                        bb++;
+                    }
+                    top_black[s] = tb;
+                    bot_black[s] = bb;
+                }
+                char b[200];
+                std::snprintf(b, sizeof(b),
+                    "NDS3D 画面: %dx%d 上屏顶黑=%d 底黑=%d 下屏顶黑=%d 底黑=%d 帧=%u",
+                    w, h, top_black[0], bot_black[0], top_black[1], bot_black[1], (unsigned)gFrame);
+                dp_stage_line(b);
+            }
+        }
 
         env->SetIntArrayRegion(jTop, 0, need, tTopGL.data());
         env->SetIntArrayRegion(jBottom, 0, need, tBottomGL.data());

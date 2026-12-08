@@ -777,6 +777,32 @@ public class EmulatorActivity extends Activity {
         lastGeomSig = geomSignature();
         positionQuickMenu();
         positionFpsOverlay();
+
+        // 【0.1.187 诊断】每次重排落一行「框 + 位图」的自检：
+        // 框(高)两屏差>2px ⇒ 矩形被单独改过（拖过 / 副屏网页调过）；
+        // 框相等、但画面一上一下 ⇒ 黑边焊在帧里，跟布局无关（查渲染那条线）。
+        try {
+            Bitmap bt = topView.bitmap();
+            Bitmap bb = bottomView.bitmap();
+            int[] px0 = new int[]{Math.round(logicOx + AdjustBus.rx[0] * sx),
+                    Math.round(logicOy + AdjustBus.ry[0] * sy),
+                    Math.round(AdjustBus.rw[0] * sx), Math.round(AdjustBus.rh[0] * sy)};
+            int[] px1 = new int[]{Math.round(logicOx + AdjustBus.rx[1] * sx),
+                    Math.round(logicOy + AdjustBus.ry[1] * sy),
+                    Math.round(AdjustBus.rw[1] * sx), Math.round(AdjustBus.rh[1] * sy)};
+            EmulatorCore.stageNote("布局: 模式=" + DisplayProfile.name(mode)
+                    + " 视口=" + W + "x" + H
+                    + " 缩放‰=" + (int) (sx * 1000f)
+                    + " 上逻辑=" + AdjustBus.rx[0] + "," + AdjustBus.ry[0] + ","
+                    + AdjustBus.rw[0] + "," + AdjustBus.rh[0]
+                    + " 上像素=" + px0[0] + "," + px0[1] + "," + px0[2] + "," + px0[3]
+                    + " 上位图=" + (bt == null ? "-" : bt.getWidth() + "x" + bt.getHeight())
+                    + " | 下逻辑=" + AdjustBus.rx[1] + "," + AdjustBus.ry[1] + ","
+                    + AdjustBus.rw[1] + "," + AdjustBus.rh[1]
+                    + " 下像素=" + px1[0] + "," + px1[1] + "," + px1[2] + "," + px1[3]
+                    + " 下位图=" + (bb == null ? "-" : bb.getWidth() + "x" + bb.getHeight()));
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

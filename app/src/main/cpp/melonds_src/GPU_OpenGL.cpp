@@ -77,6 +77,9 @@ static void GlesReadPixels1555(int x, int y, int w, int h, void* dst)
 #include <android/log.h>
 #define DPGLFAIL(tag) (Platform::Log(Platform::Error, "DP-GLFAIL %s:%d %s", __FILE__, __LINE__, tag), false)
 
+// 【0.1.187】阶段日志入口（定义在 jni_bridge.cpp），探针只写文本，不参与渲染逻辑
+extern "C" void dp_stage_line(const char* line);
+
 
 GLRenderer::GLRenderer(melonDS::NDS& nds, bool compute)
     : Renderer(nds.GPU)
@@ -664,7 +667,34 @@ void GLRenderer::VBlank()
     Rend2D_A->VBlank();
     Rend2D_B->VBlank();
 
-    RenderScreen(LastLine, 192);
+    // 【0.1.187 诊断】「框一样大、画面一上一下」：怀疑上屏（引擎A，带3D层）与下屏（引擎B）
+    // 的输出相差若干扫描行，或者逐行屏交换（POWCNT1 bit15）在这一帧被切成了两段。
+    // 每 60 帧落一行，判读口径：
+    //   A模式/B模式 = DispCnt 的 bit16-17（0=关屏白、1=BG/OBJ、2/3=VRAM显示/FIFO）；
+    //   屏交换=1 且 3D使能A=0 ⇒ 3D 被挂到了下屏，上屏只能是 2D；
+    //   捕获=1 时 CaptureCnt 的源/目标决定是不是「3D 拷一份到另一屏」的玩法。
+    {
+        static int dbgV = 0;
+        if (++dbgV >= 60)
+        {
+            dbgV = 0;
+            char b[240];
+            std::snprintf(b, sizeof(b),
+                "NDS3D 交换: POWCNT1=%04X 屏交换=%d A模式=%d B模式=%d 3D使能A=%d 3D使能B=%d CaptureCnt=%08X 捕获=%d 引擎A=%d 引擎B=%d",
+                GPU.PowerCnt1Value, GPU.ScreenSwap ? 1 : 0,
+                (int)((DispCntA >> 16) & 0x3), (int)((DispCntB >> 16) & 0x1),
+                (DispCntA & (1<<3)) ? 1 : 0, (DispCntB & (1<<3)) ? 1 : 0,
+                GPU.CaptureCnt, GPU.CaptureEnable ? 1 : 0,
+                GPU.GPU2D_A.Enabled ? 1 : 0, GPU.GPU2D_B.Enabled ? 1 : 0);
+            dp_stage_line(b);
+        }
+    }
+
+    // 【0.1.187】原来只从 LastLine 补到 192：如果本帧中途有过分段重画，
+    // 前面那些行就保留着上一帧（或黑的）内容。分段重画用的 glScissor 的 y 是从下往上数的，
+    // 和扫描行方向相反，一旦这个游戏逐行改显示配置，就会画到镜像行上，留下上下相反的条带。
+    // 这里改成整屏重画，等于把「分段重画漏掉/画错的行」一次性覆盖掉。
+    RenderScreen(0, 192);
 
     if (GPU.CaptureEnable)
         DoCapture(LastCapLine, 192);

@@ -617,6 +617,8 @@ public:
 
     bool ScreensEnabled = false;
     bool ScreenSwap = false;
+    /** 【0.1.187 诊断】POWCNT1 的原始值，只给探针读，不参与任何逻辑 */
+    u32 PowerCnt1Value = 0;
 
     u16 VCount = 0;
     u16 TotalScanlines = 0;

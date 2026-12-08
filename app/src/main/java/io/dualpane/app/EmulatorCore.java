@@ -634,6 +634,20 @@ public final class EmulatorCore implements CoreSource {
 
     private static native void nativeProbeNow();
 
+    /**
+     * 【0.1.187】往 native-stage.txt 追加一行（布局自检等 Java 侧现场）。
+     * 老 so 上没有这个符号，包一层 try/catch，别让日志功能把游戏拖崩。
+     */
+    static void stageNote(String line) {
+        if (line == null || line.isEmpty()) return;
+        try {
+            nativeStageNote(line);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static native void nativeStageNote(String line);
+
     private native String nativeLastError();
 
     private native boolean nativeInit(String romPath);
