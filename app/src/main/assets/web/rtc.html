@@ -5,31 +5,55 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
 <title>DualPane 副屏</title>
 <style>
+  :root { --safeB: 0px; }
+  *, *::before, *::after { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; background: #000; height: 100%; overflow: hidden; }
+  /* 整页容器：手动旋转就整层转，画面 / 四颗按钮 / 抽屉 / 手柄一起走 */
+  #screen { position: fixed; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden;
+    transform-origin: 0 0; background: #000; }
   /* 一整块画布：上下/左右双屏、铺满裁剪、像素档全部在这里画。换协议不换页面。 */
-  #cv { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
   /* 收帧用的隐藏 img（MJPEG 就是一张 multipart 流图），不进画面 */
-  #srcbox { position: fixed; left: 0; top: 0; width: 1px; height: 1px; overflow: hidden; opacity: .01; pointer-events: none; }
+  #srcbox { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: hidden; opacity: .01; pointer-events: none; }
   #srcbox img { width: 1px; height: 1px; }
 
-  /* 底部快捷条：只放最常用的五个 + 抽屉入口 */
-  #quick { position: fixed; left: 50%; transform: translateX(-50%); bottom: 8px; z-index: 14;
+  /* 底部四颗：屏 / 按键 / 转 / 菜单。--safeB 让开浏览器底部工具栏 */
+  #quick { position: absolute; left: 50%; transform: translateX(-50%);
+    bottom: calc(8px + var(--safeB)); z-index: 14;
     display: flex; gap: 6px; padding: 6px; border-radius: 12px;
-    background: rgba(10,12,14,.55); transition: opacity .25s; }
-  #quick.hide { opacity: 0; pointer-events: none; }
+    background: rgba(10,12,14,.55); transition: opacity .25s; max-width: calc(100% - 16px); }
+  #quick.hide, #quick.dim { opacity: 0; pointer-events: none; }
   #quick button { flex: 0 0 auto; white-space: nowrap; min-width: 56px; padding: 9px 11px;
     border-radius: 9px; border: 1px solid #3a4652;
     background: rgba(22,26,30,.9); color: #9BE8B4; font: 13px/1 system-ui, sans-serif; }
   #quick button.on { border-color: #7CFF9B; color: #7CFF9B; background: rgba(124,255,155,.12); }
   #menuBtn { min-width: 44px !important; font-size: 18px !important; }
+  /* 竖版（竖屏未旋转、或旋转成竖构图）：贴底铺开，放不下就换行，绝不横向溢出 */
+  body.vert #quick { left: 8px; right: 8px; transform: none; justify-content: center; flex-wrap: wrap; }
+  body.vert #quick button { min-width: 46px; font-size: 12px; padding: 8px 9px; }
+
+  /* 遮罩：点空白收抽屉 */
+  #mask { position: absolute; inset: 0; z-index: 18; display: none; background: rgba(0,0,0,.45); }
+  #mask.on { display: block; }
 
   /* 抽屉：协议 / 画面 / 画质 / 手感 / 推流 / 工具 / 存档 / 客户端 / 状态 */
-  #drawer { position: fixed; right: 0; top: 0; bottom: 0; width: 274px; max-width: 84vw; z-index: 20;
-    display: none; overflow-y: auto; padding: 10px 12px 22px;
+  #drawer { position: absolute; right: 0; top: 0; bottom: 0; width: 274px; max-width: 84vw; z-index: 20;
+    display: none; overflow-y: auto; padding: 0 0 calc(22px + var(--safeB));
     background: rgba(8,10,12,.94); border-left: 1px solid #2c3742; color: #9BE8B4;
     font: 12px/1.45 system-ui, sans-serif; -webkit-overflow-scrolling: touch; }
   #drawer.open { display: block; }
-  #drawer .sec { padding: 8px 0; border-bottom: 1px solid rgba(90,110,125,.28); }
+  /* 顶部常驻栏：滚到哪一屏都能收起，不再依赖被挡住的 ☰ */
+  #drawerBar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center;
+    justify-content: space-between; gap: 10px; margin: 0; padding: 9px 12px;
+    background: rgba(8,10,12,.98); border-bottom: 1px solid #26313A; }
+  #drawerBar span { color: #7CFF9B; font-weight: 600; font-size: 13px; }
+  #drawerClose { padding: 6px 12px; border-radius: 8px; border: 1px solid #3a4652;
+    background: rgba(24,29,34,.92); color: #CFE; font: 12px system-ui, sans-serif; }
+  /* 竖版抽屉：自下往上滑，不占右半边 */
+  body.vert #drawer { left: 0; right: 0; top: auto; bottom: 0; width: auto; max-width: none;
+    max-height: 72%; border-left: 0; border-top: 1px solid #2c3742;
+    border-radius: 14px 14px 0 0; }
+  #drawer .sec { padding: 8px 12px; border-bottom: 1px solid rgba(90,110,125,.28); }
   #drawer .sec:last-child { border-bottom: 0; }
   #drawer .t { color: #7CFF9B; font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
   #drawer .t .v { color: #FFD24C; font-weight: 400; }
@@ -41,13 +65,13 @@
   #drawer input[type=range] { width: 100%; }
   #drawer .tip { color: #71828f; font-size: 11px; line-height: 1.5; margin-top: 4px; }
 
-  #hud { position: fixed; left: 10px; bottom: 10px; z-index: 9; color: #7CFF9B;
-    font: 12px/1.5 monospace; opacity: .72; pointer-events: none; }
-  #dot { position: fixed; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+  #hud { position: absolute; left: 10px; top: 8px; z-index: 9; color: #7CFF9B;
+    font: 12px/1.5 monospace; opacity: .62; pointer-events: none; }
+  #dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
     border: 2px solid #FFD24C; pointer-events: none; display: none; z-index: 10; }
 
   /* 手柄层：按 vmin 排，横竖屏都不会叠在一起 */
-  #pad { position: fixed; inset: 0; display: none; pointer-events: none; z-index: 8; --k: 9.2vmin; }
+  #pad { position: absolute; inset: 0; display: none; pointer-events: none; z-index: 8; --k: 9.2vmin; }
   #pad.on { display: block; }
   #pad .col { position: absolute; bottom: 2.4vmin; display: grid; gap: 1.2vmin; pointer-events: auto; }
   #pad button { width: var(--k); height: var(--k); border-radius: 50%; border: 1px solid #556;
@@ -71,19 +95,21 @@
 </style>
 </head>
 <body>
+<div id="screen">
 <canvas id="cv"></canvas>
 <div id="srcbox"><img id="i0" alt=""><img id="i1" alt=""></div>
 
 <div id="quick">
-  <button class="q" data-mode="top">单上屏</button>
-  <button class="q" data-mode="bottom">单下屏</button>
-  <button class="q" data-mode="both">上下双屏</button>
-  <button class="q" data-mode="land">左右双屏</button>
+  <button class="q" id="modeBtn">上屏</button>
   <button class="q" id="padBtn">按键</button>
+  <button class="q" id="rotBtn">转</button>
   <button id="menuBtn">☰</button>
 </div>
 
+<div id="mask"></div>
+
 <div id="drawer">
+  <div id="drawerBar"><span>菜单</span><button id="drawerClose">收起 ×</button></div>
   <div class="sec">
     <div class="t">传输协议 <span class="v" id="protoNow">自动</span></div>
     <div class="row">
@@ -215,6 +241,7 @@
 
 <div id="dot"></div>
 <div id="hud">DualPane · 连接中…</div>
+</div><!-- /#screen -->
 
 <script>
 (function () {
@@ -238,15 +265,16 @@
   const pad = document.getElementById('pad');
   const menuBtn = document.getElementById('menuBtn');
   const padBtn = document.getElementById('padBtn');
+  const screenEl = document.getElementById('screen');
+  const mask = document.getElementById('mask');
+  const drawerClose = document.getElementById('drawerClose');
+  const modeBtn = document.getElementById('modeBtn');
+  const rotBtn = document.getElementById('rotBtn');
   const params = new URLSearchParams(location.search);
 
   // ---------- 屏幕源 ----------
   let TOP_SID = 'nds.top', BOT_SID = 'nds.bottom', TOUCH_SID = 'nds.bottom';
   let is3ds = false, SCREEN_COUNT = 0;
-  const quickBtn = {};
-  ['top', 'bottom', 'both', 'land'].forEach(function (m) {
-    quickBtn[m] = document.querySelector('#quick [data-mode="' + m + '"]');
-  });
 
   async function loadScreens() {
     try {
@@ -260,22 +288,15 @@
       const touch = list.find(function (s) { return s.touch; });
       TOUCH_SID = touch ? touch.sid : '';
       is3ds = /^3ds\./.test(TOP_SID);
-      quickBtn.top.textContent = '单' + (list[0].name || '上屏');
-      quickBtn.bottom.textContent = '单' + ((list[1] ? list[1].name : list[0].name) || '下屏');
       document.querySelectorAll('[data-only="3ds"]').forEach(function (el) {
         el.style.display = is3ds ? '' : 'none';
       });
-      // 只有一屏的机种：双屏按钮直接禁用，免得点了没反应
-      const dualOk = SCREEN_COUNT > 1;
-      quickBtn.both.disabled = !dualOk;
-      quickBtn.land.disabled = !dualOk;
-      quickBtn.both.style.opacity = dualOk ? '' : '.4';
-      quickBtn.land.style.opacity = dualOk ? '' : '.4';
+      paintQuick();
     } catch (_) {}
   }
 
   // ---------- 状态 ----------
-  const K = { mode: 'dp.mode', proto: 'dp.proto', fit: 'dp.fit', pix: 'dp.pix', pad: 'dp.pad' };
+  const K = { mode: 'dp.mode', proto: 'dp.proto', fit: 'dp.fit', pix: 'dp.pix', pad: 'dp.pad', rot: 'dp.rot' };
   let mode = params.get('mode') || params.get('sid') || localStorage.getItem(K.mode) || 'top';
   if (mode === 'both' || mode === 'land' || mode === 'top' || mode === 'bottom') { /* ok */ }
   else mode = 'top';
@@ -296,11 +317,49 @@
 
   function setHud(t) { hud.textContent = t; }
 
+  // ---------- 整页手动旋转（车机屏幕横竖切换 / 界面不正面朝人时用）----------
+  let rot = (function () {
+    const v = parseInt(localStorage.getItem('dp.rot') || '0', 10);
+    return isFinite(v) && !(v % 90) ? ((v % 360) + 360) % 360 : 0;
+  })();
+
+  function applySafe() {
+    let b = 0;
+    if (window.visualViewport) {
+      b = window.innerHeight - visualViewport.height - visualViewport.offsetTop;
+    } else if (window.screen && screen.availHeight) {
+      b = screen.availHeight - window.innerHeight;
+    }
+    b = Math.max(0, Math.round(b));
+    // 旋 90/270 时浏览器工具栏落在逻辑的左右边，底部不用让位
+    if (rot === 90 || rot === 270) b = 0;
+    else if (b === 0 && /Android/i.test(navigator.userAgent) && !window.visualViewport) b = 40;
+    document.documentElement.style.setProperty('--safeB', b + 'px');
+  }
+
+  function applyRot() {
+    const W = Math.max(1, window.innerWidth), H = Math.max(1, window.innerHeight);
+    const turned = (rot % 180) === 90;
+    const lw = turned ? H : W, lh = turned ? W : H;
+    screenEl.style.width = lw + 'px';
+    screenEl.style.height = lh + 'px';
+    screenEl.style.transform =
+      rot === 90 ? 'translate(' + W + 'px,0) rotate(90deg)'
+        : rot === 180 ? 'translate(' + W + 'px,' + H + 'px) rotate(180deg)'
+          : rot === 270 ? 'translate(0,' + H + 'px) rotate(-90deg)' : 'none';
+    // 两套布局按「转完之后的宽高」判，转成横的就得用横版
+    const vert = lh > lw * 1.02;
+    document.body.classList.toggle('vert', vert);
+    document.body.classList.toggle('horz', !vert);
+    applySafe();
+    resize();
+  }
+
   // ---------- 画布尺寸 ----------
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.floor((cv.clientWidth || window.innerWidth) * dpr));
-    const h = Math.max(1, Math.floor((cv.clientHeight || window.innerHeight) * dpr));
+    const w = Math.max(1, Math.floor((cv.clientWidth || screenEl.clientWidth || window.innerWidth) * dpr));
+    const h = Math.max(1, Math.floor((cv.clientHeight || screenEl.clientHeight || window.innerHeight) * dpr));
     if (cv.width !== w || cv.height !== h) {
       cv.width = w;
       cv.height = h;
@@ -309,8 +368,13 @@
       reportViewport(150);
     }
   }
-  window.addEventListener('resize', function () { resize(); setTimeout(function () { resize(); }, 260); });
-  window.addEventListener('orientationchange', function () { setTimeout(resize, 260); });
+  function onViewport() { applyRot(); }
+  window.addEventListener('resize', function () { onViewport(); setTimeout(onViewport, 260); });
+  window.addEventListener('orientationchange', function () { setTimeout(onViewport, 260); });
+  if (window.visualViewport) {
+    visualViewport.addEventListener('resize', applySafe);
+    visualViewport.addEventListener('scroll', applySafe);
+  }
 
   // ---------- 布局：几个槽，各占多大 ----------
   function currentSids() {
@@ -417,10 +481,19 @@
     }
   }
 
+  // 屏幕坐标 → 页面未旋转时的坐标（手动转 90° 后点哪儿都得对得上）
+  function toLocal(clientX, clientY) {
+    const W = Math.max(1, window.innerWidth), H = Math.max(1, window.innerHeight);
+    if (rot === 90) return { x: clientY, y: W - clientX };
+    if (rot === 180) return { x: W - clientX, y: H - clientY };
+    if (rot === 270) return { x: H - clientY, y: clientX };
+    return { x: clientX, y: clientY };
+  }
+
   function hitSlot(clientX, clientY) {
-    const rect = cv.getBoundingClientRect();
-    const x = (clientX - rect.left) * cv.width / Math.max(rect.width, 1);
-    const y = (clientY - rect.top) * cv.height / Math.max(rect.height, 1);
+    const p = toLocal(clientX, clientY);
+    const x = p.x * cv.width / Math.max(cv.clientWidth, 1);
+    const y = p.y * cv.height / Math.max(cv.clientHeight, 1);
     for (let i = 0; i < slots.length; i++) {
       const s = slots[i], r = s.rect, v = s.view;
       if (!v) continue;
@@ -434,9 +507,10 @@
 
   let touching = false, lastTouchAt = 0, lastNX = 0, lastNY = 0;
   function showDot(ev) {
+    const p = toLocal(ev.clientX, ev.clientY);
     dot.style.display = 'block';
-    dot.style.left = ev.clientX + 'px';
-    dot.style.top = ev.clientY + 'px';
+    dot.style.left = p.x + 'px';
+    dot.style.top = p.y + 'px';
   }
 
   cv.addEventListener('pointerdown', function (ev) {
@@ -631,10 +705,24 @@
     return 'top';
   }
 
-  function paintQuick() {    quickBtn.top.classList.toggle('on', mode === 'top');
-    quickBtn.bottom.classList.toggle('on', mode === 'bottom');
-    quickBtn.both.classList.toggle('on', mode === 'both');
-    quickBtn.land.classList.toggle('on', mode === 'land');
+  function paintQuick() {
+    modeBtn.textContent = mode === 'bottom' ? '下屏'
+      : mode === 'both' ? '上下' : mode === 'land' ? '左右' : '上屏';
+    padBtn.classList.toggle('on', pad.classList.contains('on'));
+  }
+
+  // 单颗「屏」循环：上 → 下 → 左右 → 上下 → 上；单屏机种自动跳过双屏档
+  function nextMode() {
+    const order = ['top', 'bottom', 'land', 'both'];
+    let i = order.indexOf(mode);
+    if (i < 0) i = 0;
+    for (let k = 1; k <= order.length; k++) {
+      const m = order[(i + k) % order.length];
+      if (m === 'bottom' && !TOUCH_SID) continue;
+      if ((m === 'both' || m === 'land') && SCREEN_COUNT < 2) continue;
+      return m;
+    }
+    return 'top';
   }
 
   function setMode(next, byUser) {
@@ -654,21 +742,42 @@
       postRemote('sid=' + sidParam + '&src=remote');
     }
   }
-  for (const m in quickBtn) {
-    if (!quickBtn[m]) continue;
-    quickBtn[m].addEventListener('click', function (e) {
-      e.stopPropagation();
-      setMode(m, true);
-    });
-  }
+  modeBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    const n = nextMode();
+    if (n === mode) { setHud('主机只有一块屏'); wakeUi(); return; }
+    setMode(n, true);
+  });
+
+  rotBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    rot = (rot + 90) % 360;
+    localStorage.setItem(K.rot, String(rot));
+    applyRot();
+    setHud('已旋转 ' + rot + '°');
+    wakeUi();
+  });
 
   // ---------- 抽屉 ----------
-  menuBtn.addEventListener('click', function (e) {
-    e.stopPropagation();
-    const on = !drawer.classList.contains('open');
+  function openDrawer(v) {
+    const on = !!v;
     drawer.classList.toggle('open', on);
+    mask.classList.toggle('on', on);
+    quick.classList.toggle('dim', on);
     menuBtn.textContent = on ? '×' : '☰';
     if (on) { loadTune(); loadPerf(); loadState(); loadApkInfo(); }
+  }
+  menuBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    openDrawer(!drawer.classList.contains('open'));
+  });
+  drawerClose.addEventListener('click', function (e) {
+    e.stopPropagation();
+    openDrawer(false);
+  });
+  mask.addEventListener('pointerdown', function (e) {
+    e.stopPropagation();
+    openDrawer(false);
   });
   drawer.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
 
@@ -1112,10 +1221,12 @@
   let stickX = 0, stickY = 0, stickTimer = 0;
 
   function stickMove(ev) {
-    const rect = stick.getBoundingClientRect();
-    const r = rect.width / 2;
-    let dx = (ev.clientX - rect.left - r) / r;
-    let dy = (ev.clientY - rect.top - r) / r;
+    // 手动旋转过之后坐标要反算，否则推的方向会偏 90°
+    const p = toLocal(ev.clientX, ev.clientY);
+    const r = Math.max(1, stick.clientWidth) / 2;
+    const cx = stick.offsetLeft + r, cy = stick.offsetTop + r;
+    let dx = (p.x - cx) / r;
+    let dy = (p.y - cy) / r;
     const len = Math.hypot(dx, dy);
     if (len > 1) { dx /= len; dy /= len; }
     knob.style.transform = 'translate(' + (dx * r * 0.55) + 'px, ' + (dy * r * 0.55) + 'px)';
@@ -1196,12 +1307,14 @@
     clearTimeout(uiTimer);
     uiTimer = setTimeout(function () {
       if (drawer.classList.contains('open')) return;
-      if (cv.clientWidth > cv.clientHeight * 1.2) quick.classList.add('hide');
+      // 竖版只有四颗按钮，常驻不淡出；横版满屏时 4 秒后让位给画面
+      if (document.body.classList.contains('horz')) quick.classList.add('hide');
     }, 4000);
   }
 
   // ---------- 启动 ----------
   async function boot() {
+    applyRot();          // 先按记下的角度把整页摆好，再拉画面
     await loadScreens();
     paintQuick();
     paintProto();
