@@ -38,13 +38,23 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
-        <!-- 副机模式：全屏 WebView 打开主机页面，与主机共用同一套输入/渲染 -->
+        <!-- 副机模式：全屏 WebView 打开主机页面，与主机共用同一套输入/渲染。
+             0.1.193 起多了一个 dualpane://connect?host= 入口：副屏页里「装好后直连」
+             点一下就能拉起本页并直接连上主机，不用在车机上手敲 IP。 -->
         <activity
             android:name=".ClientActivity"
-            android:exported="false"
+            android:exported="true"
+            android:launchMode="singleTask"
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dualpane" android:host="connect" />
+            </intent-filter>
+        </activity>
 
         <!-- M1 画质实验室：SGSR1 GPU 微基准 + LiteRT NPU 探测，与主渲染并列，不加载内核 -->
         <activity

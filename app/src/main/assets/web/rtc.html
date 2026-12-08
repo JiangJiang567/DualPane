@@ -3,79 +3,180 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
-<title>DualPane 副屏（WebRTC）</title>
+<title>DualPane 副屏</title>
 <style>
   html, body { margin: 0; padding: 0; background: #000; height: 100%; overflow: hidden; }
-  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
-  #bar { position: fixed; right: 8px; top: 8px; z-index: 10; display: none; flex-wrap: wrap; gap: 6px; max-width: 240px; justify-content: flex-end; }
-  #bar.open { display: flex; }
-  #menuBtn { position: fixed; right: 8px; top: 8px; z-index: 12; width: 40px; height: 40px;
-    border-radius: 50%; border: 1px solid #445; background: rgba(18,20,24,.86);
-    color: #7CFF9B; font: 18px monospace; }
-  #bar button { padding: 6px 10px; border-radius: 8px; border: 1px solid #444;
-    background: rgba(20,20,20,.8); color: #7CFF9B; font: 13px monospace; }
-  #bar button.on { border-color: #7CFF9B; }
-  #hud { position: fixed; left: 10px; bottom: 8px; color: #7CFF9B; font: 12px/1.5 monospace; opacity: .75; pointer-events: none; }
+  /* 一整块画布：上下/左右双屏、铺满裁剪、像素档全部在这里画。换协议不换页面。 */
+  #cv { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  /* 收帧用的隐藏 img（MJPEG 就是一张 multipart 流图），不进画面 */
+  #srcbox { position: fixed; left: 0; top: 0; width: 1px; height: 1px; overflow: hidden; opacity: .01; pointer-events: none; }
+  #srcbox img { width: 1px; height: 1px; }
+
+  /* 底部快捷条：只放最常用的五个 + 抽屉入口 */
+  #quick { position: fixed; left: 50%; transform: translateX(-50%); bottom: 8px; z-index: 14;
+    display: flex; gap: 6px; padding: 6px; border-radius: 12px;
+    background: rgba(10,12,14,.55); transition: opacity .25s; }
+  #quick.hide { opacity: 0; pointer-events: none; }
+  #quick button { flex: 0 0 auto; white-space: nowrap; min-width: 56px; padding: 9px 11px;
+    border-radius: 9px; border: 1px solid #3a4652;
+    background: rgba(22,26,30,.9); color: #9BE8B4; font: 13px/1 system-ui, sans-serif; }
+  #quick button.on { border-color: #7CFF9B; color: #7CFF9B; background: rgba(124,255,155,.12); }
+  #menuBtn { min-width: 44px !important; font-size: 18px !important; }
+
+  /* 抽屉：协议 / 画面 / 画质 / 手感 / 推流 / 工具 / 存档 / 客户端 / 状态 */
+  #drawer { position: fixed; right: 0; top: 0; bottom: 0; width: 274px; max-width: 84vw; z-index: 20;
+    display: none; overflow-y: auto; padding: 10px 12px 22px;
+    background: rgba(8,10,12,.94); border-left: 1px solid #2c3742; color: #9BE8B4;
+    font: 12px/1.45 system-ui, sans-serif; -webkit-overflow-scrolling: touch; }
+  #drawer.open { display: block; }
+  #drawer .sec { padding: 8px 0; border-bottom: 1px solid rgba(90,110,125,.28); }
+  #drawer .sec:last-child { border-bottom: 0; }
+  #drawer .t { color: #7CFF9B; font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
+  #drawer .t .v { color: #FFD24C; font-weight: 400; }
+  #drawer .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+  #drawer button, #drawer label.btn { padding: 7px 10px; border-radius: 8px; border: 1px solid #3a4652;
+    background: rgba(24,29,34,.92); color: #CFE; font: 12px system-ui, sans-serif; }
+  #drawer button.on { border-color: #7CFF9B; color: #7CFF9B; background: rgba(124,255,155,.10); }
+  #drawer label { display: block; margin: 8px 0 2px; color: #8fa3b2; }
+  #drawer input[type=range] { width: 100%; }
+  #drawer .tip { color: #71828f; font-size: 11px; line-height: 1.5; margin-top: 4px; }
+
+  #hud { position: fixed; left: 10px; bottom: 10px; z-index: 9; color: #7CFF9B;
+    font: 12px/1.5 monospace; opacity: .72; pointer-events: none; }
   #dot { position: fixed; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
-    border: 2px solid #FFD24C; pointer-events: none; display: none; }
-  /* 手柄层：全部按 vmin 排（0.1.134+lib6 修「按钮重叠」）。
-     以前是写死 px（十字键 left:14px、摇杆 left:168px），手机横屏 360dp 高时
-     摇杆+cross 会叠在一起，大屏又小得点不准。现在统一用 --k = 9.2vmin 基准。 */
-  #pad { position: fixed; inset: 0; display: none; pointer-events: none; z-index: 8;
-    --k: 9.2vmin; }
+    border: 2px solid #FFD24C; pointer-events: none; display: none; z-index: 10; }
+
+  /* 手柄层：按 vmin 排，横竖屏都不会叠在一起 */
+  #pad { position: fixed; inset: 0; display: none; pointer-events: none; z-index: 8; --k: 9.2vmin; }
+  #pad.on { display: block; }
   #pad .col { position: absolute; bottom: 2.4vmin; display: grid; gap: 1.2vmin; pointer-events: auto; }
   #pad button { width: var(--k); height: var(--k); border-radius: 50%; border: 1px solid #556;
-    background: rgba(28,28,32,.78); color: #CFE; font: calc(var(--k) * 0.26) monospace;
-    touch-action: none; }
-  #pad button.pressed { background: rgba(124,255,155,.35); border-color: #7CFF9B; }
+    background: rgba(28,28,32,.72); color: #CFE; font: calc(var(--k) * 0.26) monospace; touch-action: none; }
+  #pad button.pressed { background: rgba(124,255,155,.35); border-color: #7CFF9B; color: #041; }
   #pad .pill { width: calc(var(--k) * 1.5); height: calc(var(--k) * 0.7);
     border-radius: calc(var(--k) * 0.35); font-size: calc(var(--k) * 0.22); }
-  #pad #dpad { left: 1.6vmin; grid-template-columns: repeat(3, var(--k));
-    grid-template-rows: repeat(3, var(--k)); }
-  #pad #dpad button { width: var(--k); height: var(--k); }
-  #pad #abxy { right: 1.6vmin; grid-template-columns: repeat(3, var(--k));
-    grid-template-rows: repeat(3, var(--k)); }
+  #pad #dpad { left: 1.6vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
+  #pad #abxy { right: 1.6vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
   #pad #shoulders { position: absolute; top: 1.6vmin; left: 0; right: 0; padding: 0 1.6vmin;
     display: flex; justify-content: space-between; pointer-events: auto; }
   #pad #shoulders div { display: flex; gap: 1.4vmin; }
   #pad #mid { position: absolute; left: 50%; transform: translateX(-50%); bottom: 2vmin;
     display: flex; gap: 1.6vmin; pointer-events: auto; }
-  /* 摇杆：贴在十字键正上方（同一列），不跟十字键/ABXY 抢位置 */
   #stick { position: absolute; left: 3.4vmin; bottom: 33.5vmin; width: 18vmin; height: 18vmin;
     border-radius: 50%; border: 1px solid #445; background: rgba(20,20,26,.7);
     pointer-events: auto; touch-action: none; }
   #knob { position: absolute; left: 50%; top: 50%; width: 8vmin; height: 8vmin;
     margin: -4vmin 0 0 -4vmin; border-radius: 50%; border: 1px solid #7CFF9B;
     background: rgba(124,255,155,.28); }
-  #tune { position: fixed; right: 8px; top: 52px; z-index: 11; display: none;
-    padding: 10px 12px; border-radius: 10px; border: 1px solid #445;
-    background: rgba(12,14,16,.92); color: #7CFF9B; font: 12px monospace; width: 210px; }
-  #tune label { display: block; margin: 6px 0 2px; }
-  #tune input[type=range] { width: 100%; }
-  #tune .val { color: #FFD24C; }
 </style>
 </head>
 <body>
 <canvas id="cv"></canvas>
-<button id="menuBtn">☰</button>
-<div id="bar">
-  <button id="btnTop">上屏</button>
-  <button id="btnBottom">下屏</button>
-  <button id="padBtn">按钮</button>
-  <button id="tuneBtn">手感</button>
-  <button id="latBtn">测延迟</button>
-  <button id="padMode">手柄模式</button>
-  <button id="fs">全屏</button>
-  <button id="mjpeg">MJPEG</button>
+<div id="srcbox"><img id="i0" alt=""><img id="i1" alt=""></div>
+
+<div id="quick">
+  <button class="q" data-mode="top">单上屏</button>
+  <button class="q" data-mode="bottom">单下屏</button>
+  <button class="q" data-mode="both">上下双屏</button>
+  <button class="q" data-mode="land">左右双屏</button>
+  <button class="q" id="padBtn">按键</button>
+  <button id="menuBtn">☰</button>
 </div>
-<div id="tune">
-  <label>死区 <span class="val" id="dzVal">0.10</span></label>
-  <input type="range" id="dz" min="0" max="0.4" step="0.01" value="0.10">
-  <label>平滑 <span class="val" id="smVal">0.35</span></label>
-  <input type="range" id="sm" min="0" max="0.95" step="0.05" value="0.35">
-  <label>音频延迟 <span class="val" id="adVal">0</span> ms</label>
-  <input type="range" id="ad" min="0" max="250" step="10" value="0">
+
+<div id="drawer">
+  <div class="sec">
+    <div class="t">传输协议 <span class="v" id="protoNow">自动</span></div>
+    <div class="row">
+      <button data-proto="auto">自动</button>
+      <button data-proto="rtc">WebRTC</button>
+      <button data-proto="mjpeg">MJPEG</button>
+    </div>
+    <div class="tip">自动：单屏走 WebRTC，双屏走 MJPEG（每路 WebRTC 各占一个编码器，双屏会吃掉两台副屏的额度）</div>
+  </div>
+
+  <div class="sec">
+    <div class="t">画面 <span class="v" id="fitNow">完整</span></div>
+    <div class="row">
+      <button data-fit="contain">完整（留边）</button>
+      <button data-fit="cover">铺满（裁边）</button>
+    </div>
+    <div class="tip">铺满 = 按屏幕比例放大到没有黑边，超出部分裁掉</div>
+  </div>
+
+  <div class="sec">
+    <div class="t">画质档 <span class="v" id="pixNow">平滑</span></div>
+    <div class="row">
+      <button data-pix="smooth">平滑</button>
+      <button data-pix="pixel">像素（整数倍）</button>
+    </div>
+  </div>
+
+  <div class="sec">
+    <div class="t">手感</div>
+    <label>死区 <span class="v" id="dzVal">0.10</span></label>
+    <input type="range" id="dz" min="0" max="0.4" step="0.01" value="0.10">
+    <label>平滑 <span class="v" id="smVal">0.35</span></label>
+    <input type="range" id="sm" min="0" max="0.95" step="0.05" value="0.35">
+    <label>音频延迟 <span class="v" id="adVal">0</span> ms</label>
+    <input type="range" id="ad" min="0" max="250" step="10" value="0">
+  </div>
+
+  <div class="sec">
+    <div class="t">推流</div>
+    <label>帧率 <span class="v" id="fpsVal">30</span></label>
+    <input type="range" id="fps" min="10" max="60" step="5" value="30">
+    <label>画质 <span class="v" id="qVal">70</span></label>
+    <input type="range" id="q" min="30" max="95" step="5" value="70">
+  </div>
+
+  <div class="sec">
+    <div class="t">工具</div>
+    <div class="row">
+      <button id="latBtn">测延迟</button>
+      <button id="fsBtn">全屏</button>
+      <button id="landBtn">锁横屏</button>
+    </div>
+    <div class="row">
+      <button id="padModeBtn">独立手柄页</button>
+      <button id="reBtn">重新连接</button>
+    </div>
+  </div>
+
+  <div class="sec">
+    <div class="t">主机布局</div>
+    <div class="row">
+      <button id="adjMirror">镜像</button>
+      <button id="adjMain">主屏上下</button>
+      <button id="adjKeys">按键显隐</button>
+    </div>
+    <div class="tip">改的是主机那边的摆法，副屏这里只负责看</div>
+  </div>
+
+  <div class="sec">
+    <div class="t">存档</div>
+    <div class="row">
+      <button id="expSave">导出</button>
+      <label class="btn">导入<input type="file" id="impSave" accept=".zip" hidden></label>
+    </div>
+    <div class="v" id="saveMsg" style="color:#FFD24C"></div>
+  </div>
+
+  <div class="sec">
+    <div class="t">副屏客户端</div>
+    <div class="tip" id="apkInfo">读取中…</div>
+    <div class="row">
+      <button id="apkDl">下载 APK</button>
+      <button id="apkLink">装好后直连</button>
+    </div>
+    <div class="tip">车机允许“安装未知来源”才能装；装好打开就是全屏横屏，不受浏览器窗口限制</div>
+  </div>
+
+  <div class="sec">
+    <div class="t">状态</div>
+    <div id="stat" class="tip">状态加载中…</div>
+  </div>
 </div>
+
 <div id="pad">
   <div id="shoulders">
     <div>
@@ -105,26 +206,41 @@
     <button class="pill" data-bit="3">Start</button>
   </div>
 </div>
+
 <div id="dot"></div>
-<div id="hud">协商中…</div>
-<script src="/asset/render.js"></script>
+<div id="hud">DualPane · 连接中…</div>
+
 <script>
-  // 每台副屏一个稳定 id，主机据此做按键并集，避免互相覆盖
-  const CID = (() => {
+(function () {
+  'use strict';
+
+  // ---------- 身份 ----------
+  const CID = (function () {
     let v = localStorage.getItem('dp.cid');
     if (!v) { v = Math.random().toString(36).slice(2, 10); localStorage.setItem('dp.cid', v); }
     return v;
   })();
+  let devId = localStorage.getItem('dp_dev_id');
+  if (!devId) { devId = 'd' + Math.random().toString(36).slice(2, 8); localStorage.setItem('dp_dev_id', devId); }
+
   const cv = document.getElementById('cv');
-  const ctx = cv.getContext('2d');
+  const ctx = cv.getContext('2d', { alpha: false });
   const hud = document.getElementById('hud');
   const dot = document.getElementById('dot');
-  const btnTop = document.getElementById('btnTop');
-  const btnBottom = document.getElementById('btnBottom');
+  const quick = document.getElementById('quick');
+  const drawer = document.getElementById('drawer');
+  const pad = document.getElementById('pad');
+  const menuBtn = document.getElementById('menuBtn');
+  const padBtn = document.getElementById('padBtn');
+  const params = new URLSearchParams(location.search);
 
-  // 屏幕源由主机报（/api/screens），不再写死 nds.top / nds.bottom
+  // ---------- 屏幕源 ----------
   let TOP_SID = 'nds.top', BOT_SID = 'nds.bottom', TOUCH_SID = 'nds.bottom';
-  let is3ds = false;
+  let is3ds = false, SCREEN_COUNT = 0;
+  const quickBtn = {};
+  ['top', 'bottom', 'both', 'land'].forEach(function (m) {
+    quickBtn[m] = document.querySelector('#quick [data-mode="' + m + '"]');
+  });
 
   async function loadScreens() {
     try {
@@ -132,305 +248,641 @@
       const data = await res.json();
       const list = (data && data.screens) || [];
       if (!list.length) return;
+      SCREEN_COUNT = list.length;
       TOP_SID = list[0].sid;
       BOT_SID = (list[1] || list[0]).sid;
-      const touch = list.find(s => s.touch);
+      const touch = list.find(function (s) { return s.touch; });
       TOUCH_SID = touch ? touch.sid : '';
       is3ds = /^3ds\./.test(TOP_SID);
-      btnTop.textContent = list[0].name || '上屏';
-      btnBottom.textContent = (list[1] ? list[1].name : list[0].name) || '下屏';
-      document.querySelectorAll('[data-only="3ds"]').forEach(el => {
+      quickBtn.top.textContent = '单' + (list[0].name || '上屏');
+      quickBtn.bottom.textContent = '单' + ((list[1] ? list[1].name : list[0].name) || '下屏');
+      document.querySelectorAll('[data-only="3ds"]').forEach(function (el) {
         el.style.display = is3ds ? '' : 'none';
       });
+      // 只有一屏的机种：双屏按钮直接禁用，免得点了没反应
+      const dualOk = SCREEN_COUNT > 1;
+      quickBtn.both.disabled = !dualOk;
+      quickBtn.land.disabled = !dualOk;
+      quickBtn.both.style.opacity = dualOk ? '' : '.4';
+      quickBtn.land.style.opacity = dualOk ? '' : '.4';
     } catch (_) {}
   }
 
-  const params = new URLSearchParams(location.search);
-  let sid = params.get('sid') || '';
-  let pc = null;
-  let dc = null;
-  let frames = 0;
-  let totalFrames = 0;
-  let lastFpsAt = Date.now();
-  let startedAt = 0;
-  let lastRect = null;      // 视频在 canvas 上的绘制矩形（延迟标尺采样点）
-  let audioDelayMs = 0;     // 音频额外延迟，用来对齐「声音比画面早到」的差值
-  // 本页面的连接身份：设备 id 持久化（刷新不变），主机按它分配角色、也能按它踢掉
-  let devId = localStorage.getItem('dp_dev_id');
-  if (!devId) {
-    devId = 'd' + Math.random().toString(36).slice(2, 8);
-    localStorage.setItem('dp_dev_id', devId);
-  }
-  let pageId = devId;
+  // ---------- 状态 ----------
+  const K = { mode: 'dp.mode', proto: 'dp.proto', fit: 'dp.fit', pix: 'dp.pix', pad: 'dp.pad' };
+  let mode = params.get('mode') || params.get('sid') || localStorage.getItem(K.mode) || 'top';
+  if (mode === 'both' || mode === 'land' || mode === 'top' || mode === 'bottom') { /* ok */ }
+  else mode = 'top';
+  let proto = localStorage.getItem(K.proto) || 'auto';
+  let fit = localStorage.getItem(K.fit) || 'contain';
+  let pix = localStorage.getItem(K.pix) || 'smooth';
 
+  let activeProto = '';        // 'rtc' | 'mjpeg' | ''
+  let slots = [];              // [{sid, type, src, rect, view}]
+  let pcs = [];
+  let dc = null;
+  let frames = 0, lastFps = Date.now();
+  let rtcStartedAt = 0, rtcFrames = 0;
+  let recTry = 0, recTimer = 0, fbTimer = 0, vpTimer = 0;
+  let vpHint = { w: 0, h: 0 };
+  let adjState = null;
+  let audioDelayMs = 0;
+
+  function setHud(t) { hud.textContent = t; }
+
+  // ---------- 画布尺寸 ----------
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    cv.width = Math.floor(cv.clientWidth * dpr);
-    cv.height = Math.floor(cv.clientHeight * dpr);
+    const w = Math.max(1, Math.floor((cv.clientWidth || window.innerWidth) * dpr));
+    const h = Math.max(1, Math.floor((cv.clientHeight || window.innerHeight) * dpr));
+    if (cv.width !== w || cv.height !== h) {
+      cv.width = w;
+      cv.height = h;
+      // 只重算槽位大小，不动已经挂上的流：转屏时画面不能断
+      computeRects();
+      reportViewport(150);
+    }
   }
-  window.addEventListener('resize', resize);
-  resize();
+  window.addEventListener('resize', function () { resize(); setTimeout(function () { resize(); }, 260); });
+  window.addEventListener('orientationchange', function () { setTimeout(resize, 260); });
 
-  function labelOf(s) {
-    if (s === TOP_SID) return '上屏';
-    if (s === BOT_SID) return '下屏';
-    return '屏幕';
+  // ---------- 布局：几个槽，各占多大 ----------
+  function currentSids() {
+    if ((mode === 'both' || mode === 'land') && SCREEN_COUNT > 1) return [TOP_SID, BOT_SID];
+    if (mode === 'bottom' && TOUCH_SID) return [BOT_SID];
+    return [TOP_SID];
   }
 
-  // 0.1.136：WebRTC 起不来（老浏览器/内网站点限制/主机拒答）就自动回退 MJPEG，
-  // 不要让副屏停在「协商中…」黑屏。
-  function fallback(reason) {
-    hud.textContent = reason + '，1.2 秒后切 MJPEG…';
-    setTimeout(() => { location.href = '/mjpeg-page?sid=' + encodeURIComponent(sid); }, 1200);
+  function layoutSlots() {
+    const W = cv.width, H = cv.height;
+    const sids = currentSids();
+    const old = slots;
+    slots = sids.map(function (sid, i) {
+      const prev = old[i] || {};
+      return { sid: sid, type: '', src: null, rect: { x: 0, y: 0, w: W, h: H }, view: prev.view || null };
+    });
+    computeRects();
   }
 
-  async function start() {
-    try {
-      await startInner();
-    } catch (e) {
-      fallback('WebRTC 不可用（' + ((e && e.message) || e) + '）');
+  function computeRects() {
+    if (!slots.length) return;
+    const W = cv.width, H = cv.height;
+    const gap = Math.max(2, Math.round(3 * (W / Math.max(cv.clientWidth || W, 1))));
+    if (slots.length === 1) {
+      slots[0].rect = { x: 0, y: 0, w: W, h: H };
+    } else if (mode === 'both') {
+      const hh = Math.floor((H - gap) / 2);
+      slots[0].rect = { x: 0, y: 0, w: W, h: hh };
+      slots[1].rect = { x: 0, y: hh + gap, w: W, h: hh };
+    } else {
+      const ww = Math.floor((W - gap) / 2);
+      slots[0].rect = { x: 0, y: 0, w: ww, h: H };
+      slots[1].rect = { x: ww + gap, y: 0, w: ww, h: H };
     }
   }
 
-  async function startInner() {
-    btnTop.classList.toggle('on', sid === TOP_SID);
-    btnBottom.classList.toggle('on', sid === BOT_SID);
-    if (pc) { try { pc.close(); } catch (_) {} pc = null; dc = null; }
-    hud.textContent = '协商中…';
-
-    pc = new RTCPeerConnection({ iceServers: [] });
-    pc.addTransceiver('video', { direction: 'recvonly' });
-    dc = pc.createDataChannel('input');
-    dc.onopen = () => { hud.textContent = '已连接 · 输入通道就绪'; };
-
-    pc.ontrack = (ev) => {
-      const track = ev.track;
-      const reader = new MediaStreamTrackVideoRenderer(track);
-      reader.start();
-    };
-
-    pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
-        hud.textContent = '连接断开，2 秒后重试…';
-        setTimeout(start, 2000);
-      }
-    };
-
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-
-    const res = await fetch('/api/rtc/offer?sid=' + encodeURIComponent(sid)
-      + '&cid=' + encodeURIComponent(pageId), {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: offer.sdp
-    });
-    if (!res.ok) { hud.textContent = '主机拒绝协商（status ' + res.status + '）'; return; }
-    const answerSdp = await res.text();
-    await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
-    startedAt = Date.now();
+  // ---------- 画 ----------
+  function paint() {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (!s.src) continue;
+      let sw = 0, sh = 0;
+      if (s.type === 'video') { sw = s.src.videoWidth; sh = s.src.videoHeight; }
+      else { sw = s.src.naturalWidth; sh = s.src.naturalHeight; }
+      if (!sw || !sh) continue;
+      const r = s.rect;
+      let k = (fit === 'cover') ? Math.max(r.w / sw, r.h / sh) : Math.min(r.w / sw, r.h / sh);
+      if (pix === 'pixel' && k >= 1) k = Math.floor(k);
+      if (!(k > 0)) continue;
+      const w = sw * k, h = sh * k;
+      const dx = r.x + (r.w - w) / 2, dy = r.y + (r.h - h) / 2;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(r.x, r.y, r.w, r.h);
+      ctx.clip();
+      ctx.imageSmoothingEnabled = (pix !== 'pixel');
+      try { ctx.drawImage(s.src, dx, dy, w, h); } catch (_) {}
+      ctx.restore();
+      s.view = { x: dx, y: dy, w: w, h: h };
+    }
+    requestAnimationFrame(paint);
   }
 
-  // 用 requestVideoFrameCallback 精确统计帧率，同时把帧画到 canvas
-  function MediaStreamTrackVideoRenderer(track) {
+  // ---------- 上报视口（主机只发够用的分辨率）----------
+  function reportViewport(delay) {
+    clearTimeout(vpTimer);
+    vpTimer = setTimeout(function () {
+      const dpr = window.devicePixelRatio || 1;
+      const cw = cv.clientWidth || window.innerWidth, chh = cv.clientHeight || window.innerHeight;
+      let bw = 0, bh = 0;
+      for (let i = 0; i < slots.length; i++) {
+        const s = slots[i];
+        const w = s.rect.w / cv.width * cw, h = s.rect.h / cv.height * chh;
+        if (w * h > bw * bh) { bw = w; bh = h; }
+      }
+      if (bw < 8 || bh < 8) return;
+      const tw = Math.round(bw * dpr), th = Math.round(bh * dpr);
+      if (tw === vpHint.w && th === vpHint.h) return;
+      vpHint = { w: tw, h: th };
+      fetch('/api/viewport?w=' + tw + '&h=' + th + '&dpr=' + dpr + '&t=' + Date.now()).catch(function () {});
+    }, delay || 0);
+  }
+
+  // ---------- 输入 ----------
+  function post(url, body) {
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body
+    }).catch(function () {});
+  }
+
+  function sendInput(o) {
+    if (dc && dc.readyState === 'open') {
+      try { dc.send(JSON.stringify(o)); return; } catch (_) {}
+    }
+    if (o.t === 'key') post('/api/key', 'mask=' + o.m + '&cid=' + CID);
+    else if (o.t === 'stick') post('/api/stick', 'cx=' + o.x + '&cy=' + o.y + '&cid=' + CID);
+    else if (o.t === 'touch' && TOUCH_SID) {
+      post('/api/touch', 'sid=' + encodeURIComponent(TOUCH_SID)
+        + '&x=' + o.x + '&y=' + o.y + '&action=' + o.a + '&t=' + Date.now());
+    }
+  }
+
+  function hitSlot(clientX, clientY) {
+    const rect = cv.getBoundingClientRect();
+    const x = (clientX - rect.left) * cv.width / Math.max(rect.width, 1);
+    const y = (clientY - rect.top) * cv.height / Math.max(rect.height, 1);
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i], r = s.rect, v = s.view;
+      if (!v) continue;
+      if (x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h) continue;
+      const nx = (x - v.x) / v.w, ny = (y - v.y) / v.h;
+      if (nx < 0 || nx > 1 || ny < 0 || ny > 1) continue;
+      return { s: s, nx: nx, ny: ny };
+    }
+    return null;
+  }
+
+  let touching = false, lastTouchAt = 0, lastNX = 0, lastNY = 0;
+  function showDot(ev) {
+    dot.style.display = 'block';
+    dot.style.left = ev.clientX + 'px';
+    dot.style.top = ev.clientY + 'px';
+  }
+
+  cv.addEventListener('pointerdown', function (ev) {
+    ev.preventDefault();
+    wakeUi();
+    const h = hitSlot(ev.clientX, ev.clientY);
+    if (!h || h.s.sid !== TOUCH_SID) return;
+    try { cv.setPointerCapture(ev.pointerId); } catch (_) {}
+    touching = true;
+    showDot(ev);
+    lastNX = h.nx;
+    lastNY = h.ny;
+    sendInput({ t: 'touch', x: +h.nx.toFixed(4), y: +h.ny.toFixed(4), a: 'down' });
+  });
+  cv.addEventListener('pointermove', function (ev) {
+    if (!touching || !ev.buttons) return;
+    const now = Date.now();
+    if (now - lastTouchAt < 50) return;
+    lastTouchAt = now;
+    const h = hitSlot(ev.clientX, ev.clientY);
+    if (!h) return;
+    showDot(ev);
+    lastNX = h.nx;
+    lastNY = h.ny;
+    sendInput({ t: 'touch', x: +h.nx.toFixed(4), y: +h.ny.toFixed(4), a: 'move' });
+  });
+  function touchUp() {
+    if (!touching) return;
+    touching = false;
+    dot.style.display = 'none';
+    sendInput({ t: 'touch', x: +lastNX.toFixed(4), y: +lastNY.toFixed(4), a: 'up' });
+  }
+  cv.addEventListener('pointerup', touchUp);
+  cv.addEventListener('pointercancel', touchUp);
+
+  // ---------- 连接 ----------
+  function streamUrl(sid) {
+    let u = '/stream?sid=' + encodeURIComponent(sid)
+      + '&cid=' + encodeURIComponent(CID) + '&t=' + Date.now();
+    if (vpHint.w > 0) u += '&w=' + vpHint.w + '&h=' + vpHint.h;
+    return u;
+  }
+
+  function mkVideo() {
     const v = document.createElement('video');
     v.muted = true;
     v.playsInline = true;
     v.autoplay = true;
-    v.srcObject = new MediaStream([track]);
-    return {
-      start() {
-        v.play().catch(() => {});
-        const draw = () => {
-          if (v.videoWidth) {
-            // T10-2：像素档 = 整数倍最近邻 + 居中黑边；其余走原来的双线性
-            const mode = (window.DPRender ? window.DPRender.getMode() : 'smooth');
-            let scale = Math.min(cv.width / v.videoWidth, cv.height / v.videoHeight);
-            if (mode === 'pixel') {
-              scale = scale >= 1 ? Math.floor(scale) : scale;
-            }
-            const w = v.videoWidth * scale, h = v.videoHeight * scale;
-            const dx = (cv.width - w) / 2, dy = (cv.height - h) / 2;
-            ctx.imageSmoothingEnabled = mode !== 'pixel';
-            ctx.fillStyle = '#000';
-            ctx.fillRect(0, 0, cv.width, cv.height);
-            ctx.drawImage(v, dx, dy, w, h);
-            lastRect = { x: dx, y: dy, w: w, h: h };   // 延迟标尺采样用
-            frames++;
-            totalFrames++;
-          }
-          if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(draw);
-          else requestAnimationFrame(draw);
-        };
-        draw();
+    // 不能设 display:none：部分内核在不可见的 video 上不回调 requestVideoFrameCallback，
+    // 放进 1px 的收帧盒子里（父级 opacity .01）就够用了。
+    document.getElementById('srcbox').appendChild(v);
+    return v;
+  }
+
+  function stopStreams() {
+    for (let i = 0; i < pcs.length; i++) { try { pcs[i].close(); } catch (_) {} }
+    pcs = [];
+    dc = null;
+    activeProto = '';
+    // 两个 img 和所有 video 都要清：单屏/双屏切换时槽位数量会变，漏掉的那个会一直占着推流配额
+    for (let i = 0; i < 2; i++) {
+      const el = document.getElementById('i' + i);
+      if (el) { try { el.onerror = null; el.onload = null; el.removeAttribute('src'); } catch (_) {} }
+    }
+    const box = document.getElementById('srcbox');
+    if (box) {
+      const vs = box.querySelectorAll('video');
+      for (let i = 0; i < vs.length; i++) {
+        try { vs[i].pause(); vs[i].srcObject = null; } catch (_) {}
+        if (vs[i].parentNode) vs[i].parentNode.removeChild(vs[i]);
       }
-    };
+    }
+    for (let i = 0; i < slots.length; i++) { slots[i].type = ''; slots[i].src = null; }
   }
 
-  setInterval(() => {
-    const now = Date.now();
-    const fps = Math.round(frames * 1000 / (now - lastFpsAt));
-    frames = 0;
-    lastFpsAt = now;
-    if (pc && pc.connectionState === 'connected') {
-      hud.textContent = `WebRTC · ${labelOf(sid)} · ${fps} fps`;
-    }
-    // 12 秒还没收到任何一帧就当协商失败，自动退 MJPEG
-    if (startedAt && totalFrames === 0 && now - startedAt > 12000) {
-      startedAt = 0;
-      fallback('12 秒未收到画面');
-    }
-  }, 1000);
-
-  btnTop.addEventListener('click', e => { e.stopPropagation(); sid = TOP_SID; start(); });
-  btnBottom.addEventListener('click', e => { e.stopPropagation(); sid = BOT_SID; start(); });
-
-  document.getElementById('fs').addEventListener('click', async (e) => {
-    e.stopPropagation();
-    try {
-      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
-      else await document.exitFullscreen();
-    } catch (_) {}
-    setTimeout(resize, 200);
-  });
-
-  document.getElementById('mjpeg').addEventListener('click', e => {
-    e.stopPropagation();
-    location.href = '/mjpeg-page?sid=' + encodeURIComponent(sid);
-  });
-
-  function sendInput(obj) {
-    if (!dc || dc.readyState !== 'open') return;
-    dc.send(JSON.stringify(obj));
-  }
-
-  let last = 0;
-  function post(action, ev) {
-    if (!TOUCH_SID || sid !== TOUCH_SID) return;
-    const rect = cv.getBoundingClientRect();
-    const x = (ev.clientX - rect.left) / rect.width;
-    const y = (ev.clientY - rect.top) / rect.height;
-    if (x < 0 || x > 1 || y < 0 || y > 1) return;
-    if (action !== 'up') {
-      dot.style.display = 'block';
-      dot.style.left = ev.clientX + 'px';
-      dot.style.top = ev.clientY + 'px';
+  function countVideoFrames(v) {
+    if (v.requestVideoFrameCallback) {
+      const step = function () { frames++; rtcFrames++; v.requestVideoFrameCallback(step); };
+      v.requestVideoFrameCallback(step);
     } else {
-      dot.style.display = 'none';
+      setInterval(function () { if (v.videoWidth) { frames++; rtcFrames++; } }, 33);
     }
-    sendInput({ t: 'touch', x: +x.toFixed(4), y: +y.toFixed(4), a: action });
   }
-  cv.addEventListener('pointerdown', ev => { ev.preventDefault(); cv.setPointerCapture(ev.pointerId); post('down', ev); });
-  cv.addEventListener('pointermove', ev => {
-    if (!ev.buttons) return;
-    const now = Date.now();
-    if (now - last < 50) return;
-    last = now;
-    post('move', ev);
-  });
-  cv.addEventListener('pointerup', ev => post('up', ev));
-  cv.addEventListener('pointercancel', ev => post('up', ev));
 
-  const pad = document.getElementById('pad');
-  const padBtn = document.getElementById('padBtn');
-  let keyMask = 0;
-  padBtn.addEventListener('click', e => {
+  async function startRtc() {
+    const multi = slots.length > 1;
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      const cid = multi ? (CID + '#' + i) : CID;
+      let pc = null;
+      try {
+        pc = new RTCPeerConnection({ iceServers: [] });
+        pc.addTransceiver('video', { direction: 'recvonly' });
+        const v = mkVideo();
+        s.type = 'video';
+        s.src = v;
+        pc.ontrack = function (ev) {
+          v.srcObject = new MediaStream([ev.track]);
+          v.play().catch(function () {});
+          countVideoFrames(v);
+        };
+        if (i === 0) {
+          dc = pc.createDataChannel('input');
+          dc.onopen = function () { setHud('输入通道就绪'); };
+        }
+        pc.oniceconnectionstatechange = function () {
+          if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+            scheduleFallback('连接断开');
+          }
+        };
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        const res = await fetch('/api/rtc/offer?sid=' + encodeURIComponent(s.sid)
+          + '&cid=' + encodeURIComponent(cid), {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain' },
+          body: offer.sdp
+        });
+        if (!res.ok) throw new Error('主机拒绝协商 ' + res.status);
+        const answer = await res.text();
+        await pc.setRemoteDescription({ type: 'answer', sdp: answer });
+        pcs.push(pc);
+      } catch (e) {
+        try { if (pc) pc.close(); } catch (_) {}
+        return false;
+      }
+    }
+    activeProto = 'rtc';
+    return true;
+  }
+
+  function startMjpeg() {
+    activeProto = 'mjpeg';
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      const el = document.getElementById('i' + i);
+      if (!el) continue;
+      s.type = 'img';
+      s.src = el;
+      el.onerror = function () { scheduleReconnect(); };
+      el.onload = function () {
+        // 配额满时主机回的是 200 + 480×270 的提示图，按尺寸认出来
+        if (el.naturalWidth === 480 && el.naturalHeight === 270) { scheduleReconnect(); return; }
+        if (el.naturalWidth > 0) recTry = 0;
+      };
+      el.src = streamUrl(s.sid);
+    }
+  }
+
+  function scheduleReconnect() {
+    if (recTimer || activeProto !== 'mjpeg') return;
+    const wait = Math.min(30000, 3000 * Math.pow(2, Math.min(recTry, 4)));
+    recTry++;
+    setHud('串流中断，' + Math.round(wait / 1000) + ' 秒后重连（第 ' + recTry + ' 次）');
+    recTimer = setTimeout(function () {
+      recTimer = 0;
+      if (activeProto !== 'mjpeg') return;
+      for (let i = 0; i < slots.length; i++) {
+        if (slots[i].src) slots[i].src.src = streamUrl(slots[i].sid);
+      }
+    }, wait);
+  }
+
+  function scheduleFallback(reason) {
+    if (fbTimer || activeProto === 'mjpeg') return;
+    fbTimer = setTimeout(function () {
+      fbTimer = 0;
+      stopStreams();
+      startMjpeg();
+      setHud('已降级 MJPEG（' + reason + '）');
+    }, 1000);
+  }
+
+  async function connect() {
+    const want = proto === 'auto' ? (slots.length > 1 ? 'mjpeg' : 'rtc') : proto;
+    if (want === 'rtc') {
+      setHud('协商中…');
+      const ok = await startRtc();
+      if (!ok) { scheduleFallback('WebRTC 起不来'); return; }
+      rtcStartedAt = Date.now();
+      rtcFrames = 0;
+    } else {
+      startMjpeg();
+    }
+    paintQuick();
+  }
+
+  // ---------- 模式 ----------
+  function normMode(v) {
+    if (v === 'both' || v === 'land') return SCREEN_COUNT > 1 ? v : 'top';
+    if (v === 'bottom' || v === BOT_SID) return TOUCH_SID ? 'bottom' : 'top';
+    return 'top';
+  }
+
+  function paintQuick() {    quickBtn.top.classList.toggle('on', mode === 'top');
+    quickBtn.bottom.classList.toggle('on', mode === 'bottom');
+    quickBtn.both.classList.toggle('on', mode === 'both');
+    quickBtn.land.classList.toggle('on', mode === 'land');
+  }
+
+  function setMode(next, byUser) {
+    if (next !== 'top' && next !== 'bottom' && next !== 'both' && next !== 'land') next = 'top';
+    if (next === 'bottom' && !TOUCH_SID) next = 'top';
+    if ((next === 'both' || next === 'land') && SCREEN_COUNT < 2) next = 'top';
+    mode = next;
+    localStorage.setItem(K.mode, mode);
+    paintQuick();
+    stopStreams();
+    layoutSlots();
+    connect();
+    reportViewport(200);
+    if (byUser) {
+      const sidParam = mode === 'bottom' ? 'bottom'
+        : (mode === 'both' || mode === 'land') ? 'both' : 'top';
+      postRemote('sid=' + sidParam + '&src=remote');
+    }
+  }
+  for (const m in quickBtn) {
+    if (!quickBtn[m]) continue;
+    quickBtn[m].addEventListener('click', function (e) {
+      e.stopPropagation();
+      setMode(m, true);
+    });
+  }
+
+  // ---------- 抽屉 ----------
+  menuBtn.addEventListener('click', function (e) {
     e.stopPropagation();
-    const show = pad.style.display !== 'block';
-    pad.style.display = show ? 'block' : 'none';
-    padBtn.classList.toggle('on', show);
+    const on = !drawer.classList.contains('open');
+    drawer.classList.toggle('open', on);
+    menuBtn.textContent = on ? '×' : '☰';
+    if (on) { loadTune(); loadPerf(); loadState(); loadApkInfo(); }
   });
-  pad.querySelectorAll('button[data-bit]').forEach(btn => {
-    const bit = 1 << parseInt(btn.dataset.bit, 10);
-    const down = ev => { ev.preventDefault(); ev.stopPropagation(); btn.classList.add('pressed'); keyMask |= bit; sendInput({ t: 'key', m: keyMask }); };
-    const up = ev => { ev.preventDefault(); ev.stopPropagation(); btn.classList.remove('pressed'); keyMask &= ~bit; sendInput({ t: 'key', m: keyMask }); };
-    btn.addEventListener('pointerdown', down);
-    btn.addEventListener('pointerup', up);
-    btn.addEventListener('pointercancel', up);
-    btn.addEventListener('pointerleave', up);
-  });
+  drawer.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
 
-  // ---- 摇杆：走 DataChannel 的 {t:'stick'}，40ms 一帧 ----
-  // 死区与平滑在主机端算（/api/settings 可调），这里只发原始偏移
-  const stick = document.getElementById('stick');
-  const knob = document.getElementById('knob');
-  let stickX = 0, stickY = 0, stickTimer = 0;
-
-  function stickMove(ev) {
-    const rect = stick.getBoundingClientRect();
-    const r = rect.width / 2;
-    let dx = (ev.clientX - rect.left - r) / r;
-    let dy = (ev.clientY - rect.top - r) / r;
-    const len = Math.hypot(dx, dy);
-    if (len > 1) { dx /= len; dy /= len; }
-    knob.style.transform = `translate(${dx * r * 0.55}px, ${dy * r * 0.55}px)`;
-    stickX = dx;
-    stickY = -dy;   // 3DS 摇杆 y 轴向上为正
-    sendInput({ t: 'stick', x: +stickX.toFixed(3), y: +stickY.toFixed(3) });
+  function paintProto() {
+    document.getElementById('protoNow').textContent =
+      proto === 'auto' ? '自动' : (proto === 'rtc' ? 'WebRTC' : 'MJPEG');
+    document.querySelectorAll('#drawer [data-proto]').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.proto === proto);
+    });
   }
-
-  function stickEnd() {
-    stickX = 0; stickY = 0;
-    knob.style.transform = 'translate(0,0)';
-    sendInput({ t: 'stick', x: 0, y: 0 });
-    if (stickTimer) { clearInterval(stickTimer); stickTimer = 0; }
-  }
-
-  stick.addEventListener('pointerdown', ev => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    stick.setPointerCapture(ev.pointerId);
-    stickMove(ev);
-    if (!stickTimer) {
-      stickTimer = setInterval(() => {
-        sendInput({ t: 'stick', x: +stickX.toFixed(3), y: +stickY.toFixed(3) });
-      }, 40);
-    }
+  document.querySelectorAll('#drawer [data-proto]').forEach(function (b) {
+    b.addEventListener('click', function (e) {
+      e.stopPropagation();
+      proto = b.dataset.proto;
+      localStorage.setItem(K.proto, proto);
+      paintProto();
+      layoutSlots();
+      stopStreams();
+      connect();
+    });
   });
-  stick.addEventListener('pointermove', ev => { if (ev.buttons) stickMove(ev); });
-  stick.addEventListener('pointerup', ev => { ev.stopPropagation(); stickEnd(); });
-  stick.addEventListener('pointercancel', ev => { stickEnd(); });
 
-  // ---- 手感面板：与 MJPEG 页共用同一份主机参数 ----
-  const tune = document.getElementById('tune');
+  function paintFit() {
+    document.getElementById('fitNow').textContent = fit === 'cover' ? '铺满' : '完整';
+    document.querySelectorAll('#drawer [data-fit]').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.fit === fit);
+    });
+  }
+  document.querySelectorAll('#drawer [data-fit]').forEach(function (b) {
+    b.addEventListener('click', function (e) {
+      e.stopPropagation();
+      fit = b.dataset.fit;
+      localStorage.setItem(K.fit, fit);
+      paintFit();
+    });
+  });
+
+  function paintPix() {
+    document.getElementById('pixNow').textContent = pix === 'pixel' ? '像素' : '平滑';
+    document.querySelectorAll('#drawer [data-pix]').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.pix === pix);
+    });
+  }
+  document.querySelectorAll('#drawer [data-pix]').forEach(function (b) {
+    b.addEventListener('click', function (e) {
+      e.stopPropagation();
+      pix = b.dataset.pix;
+      localStorage.setItem(K.pix, pix);
+      paintPix();
+    });
+  });
+
+  // ---------- 手感 / 推流 ----------
   const dz = document.getElementById('dz');
   const sm = document.getElementById('sm');
   const dzVal = document.getElementById('dzVal');
   const smVal = document.getElementById('smVal');
-  let tuneTimer = 0;
+  const fpsEl = document.getElementById('fps');
+  const qEl = document.getElementById('q');
+  const fpsVal = document.getElementById('fpsVal');
+  const qVal = document.getElementById('qVal');
+  let tuneTimer = 0, perfTimer = 0;
 
   function pushTune() {
     dzVal.textContent = (+dz.value).toFixed(2);
     smVal.textContent = (+sm.value).toFixed(2);
     clearTimeout(tuneTimer);
-    tuneTimer = setTimeout(() => {
-      fetch('/api/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: `dz=${dz.value}&sm=${sm.value}`
-      }).catch(() => {});
+    tuneTimer = setTimeout(function () {
+      post('/api/settings', 'dz=' + dz.value + '&sm=' + sm.value);
+    }, 250);
+  }
+  function pushPerf() {
+    fpsVal.textContent = fpsEl.value;
+    qVal.textContent = qEl.value;
+    clearTimeout(perfTimer);
+    perfTimer = setTimeout(function () {
+      post('/api/perf', 'fps=' + fpsEl.value + '&q=' + qEl.value);
     }, 250);
   }
   dz.addEventListener('input', pushTune);
   sm.addEventListener('input', pushTune);
-
-  document.getElementById('tuneBtn').addEventListener('click', e => {
-    e.stopPropagation();
-    tune.style.display = tune.style.display === 'block' ? 'none' : 'block';
-  });
+  fpsEl.addEventListener('input', pushPerf);
+  qEl.addEventListener('input', pushPerf);
 
   async function loadTune() {
     try {
-      const res = await fetch('/api/settings');
-      const s = await res.json();
+      const s = await (await fetch('/api/settings')).json();
       if (typeof s.dz === 'number') { dz.value = s.dz; dzVal.textContent = (+dz.value).toFixed(2); }
       if (typeof s.sm === 'number') { sm.value = s.sm; smVal.textContent = (+sm.value).toFixed(2); }
     } catch (_) {}
   }
+  async function loadPerf() {
+    try {
+      const p = await (await fetch('/api/perf')).json();
+      if (typeof p.fps === 'number') { fpsEl.value = p.fps; fpsVal.textContent = p.fps; }
+      if (typeof p.q === 'number') { qEl.value = p.q; qVal.textContent = p.q; }
+    } catch (_) {}
+  }
 
-  // ---- 音频（0.1.137）：/ws-audio 裸 PCM，排队播放 ----
-  // 协议：第一条是文本 JSON {rate,ch}，之后全是 16bit 小端交错立体声块（1024 帧≈21ms）。
-  // 策略和视频一样「丢旧不排队」：队列超过 6 块就丢最旧的，避免声音越放越晚。
+  // ---------- 状态 ----------
+  async function loadState() {
+    const stat = document.getElementById('stat');
+    try {
+      const s = await (await fetch('/api/state')).json();
+      const kernel = s.kernel || '测试图案';
+      const rom = s.rom || '未载入';
+      const audio = s.audio ? (s.audio + ' Hz') : '静音';
+      stat.innerHTML = '内核：' + kernel + '<br>ROM：' + rom
+        + '<br>帧：' + s.frames + '　副屏：' + s.clients
+        + '<br>推流：' + s.fps + 'fps · q' + s.q
+        + '<br>音频：' + audio
+        + '<br>协议：' + (activeProto === 'rtc' ? 'WebRTC' : activeProto === 'mjpeg' ? 'MJPEG' : '未连');
+    } catch (_) {
+      stat.textContent = '状态不可用';
+    }
+  }
+  setInterval(function () { if (drawer.classList.contains('open')) loadState(); }, 1000);
+
+  // ---------- 工具 ----------
+  document.getElementById('fsBtn').addEventListener('click', function (e) {
+    e.stopPropagation();
+    goFullscreen().then(function (ok) { if (ok) setTimeout(resize, 250); });
+  });
+
+  async function goFullscreen() {
+    if (document.fullscreenElement) return true;
+    try {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      return true;
+    } catch (_) { return false; }
+  }
+
+  async function lockLandscape() {
+    await goFullscreen();
+    try {
+      if (screen.orientation && screen.orientation.lock) {
+        await screen.orientation.lock('landscape');
+        setHud('已请求横屏锁定');
+      } else {
+        setHud('这个浏览器不支持横屏锁定');
+      }
+    } catch (_) {
+      setHud('横屏锁定被浏览器拒绝');
+    }
+    setTimeout(resize, 300);
+  }
+  document.getElementById('landBtn').addEventListener('click', function (e) {
+    e.stopPropagation();
+    lockLandscape();
+  });
+
+  document.getElementById('reBtn').addEventListener('click', function (e) {
+    e.stopPropagation();
+    layoutSlots();
+    stopStreams();
+    recTry = 0;
+    if (recTimer) { clearTimeout(recTimer); recTimer = 0; }
+    if (fbTimer) { clearTimeout(fbTimer); fbTimer = 0; }
+    connect();
+  });
+
+  document.getElementById('padModeBtn').addEventListener('click', function (e) {
+    e.stopPropagation();
+    location.href = '/pad-page?player=' + (localStorage.getItem('dp_slot') || '1')
+      + '&stick=' + (is3ds ? '1' : '0');
+  });
+
+  // ---------- 延迟标尺 ----------
+  function sampleFlash() {
+    let v = null;
+    for (let i = 0; i < slots.length; i++) { if (slots[i].view) { v = slots[i].view; break; } }
+    if (!v) return false;
+    const x = Math.round(v.x + v.w * 0.05), y = Math.round(v.y + v.h * 0.05);
+    try {
+      const d = ctx.getImageData(x, y, 1, 1).data;
+      return d[0] > 200 && d[1] > 200 && d[2] > 200;
+    } catch (_) { return false; }
+  }
+
+  function measureOnce() {
+    return new Promise(function (resolve) {
+      const t0 = performance.now();
+      post('/api/flash', '');
+      const deadline = t0 + 2500;
+      const tick = function () {
+        if (sampleFlash()) { resolve(performance.now() - t0); return; }
+        if (performance.now() > deadline) { resolve(-1); return; }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  }
+
+  async function runLatency() {
+    setHud('延迟测试中…');
+    const vals = [];
+    for (let i = 0; i < 5; i++) {
+      const v = await measureOnce();
+      if (v > 0) vals.push(v);
+      await new Promise(function (r) { setTimeout(r, 180); });
+    }
+    if (!vals.length) { setHud('测不到标记（画面可能暂停）'); return; }
+    vals.sort(function (a, b) { return a - b; });
+    const mid = vals[Math.floor(vals.length / 2)];
+    const suggest = Math.max(0, Math.min(250, Math.round(mid - 40)));
+    setHud('延迟 ' + mid.toFixed(0) + 'ms（最好 ' + vals[0].toFixed(0) + 'ms）· 建议音频延迟 ' + suggest + 'ms');
+    const ad = document.getElementById('ad');
+    const adVal = document.getElementById('adVal');
+    ad.value = String(suggest);
+    adVal.textContent = String(suggest);
+    audioDelayMs = suggest;
+    localStorage.setItem('dp.audioDelay', String(suggest));
+    audioHoldUntil = 0;
+  }
+  document.getElementById('latBtn').addEventListener('click', function (e) {
+    e.stopPropagation();
+    runLatency();
+  });
+
+  // ---------- 音频 ----------
   let audioWs = null, actx = null, audioRate = 48000, audioGain = null;
   let audioHoldUntil = 0;
   const audioQ = [];
@@ -440,7 +892,7 @@
     try {
       audioWs = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws-audio');
       audioWs.binaryType = 'arraybuffer';
-      audioWs.onmessage = (ev) => {
+      audioWs.onmessage = function (ev) {
         if (typeof ev.data === 'string') {
           try {
             const h = JSON.parse(ev.data);
@@ -451,35 +903,25 @@
         audioQ.push({ data: new Int16Array(ev.data), off: 0 });
         while (audioQ.length > 6) audioQ.shift();
       };
-      audioWs.onclose = () => { audioWs = null; setTimeout(connectAudio, 1500); };
-      audioWs.onerror = () => { try { audioWs.close(); } catch (_) {} };
-    } catch (_) {
-      audioWs = null;
-    }
+      audioWs.onclose = function () { audioWs = null; setTimeout(connectAudio, 1500); };
+      audioWs.onerror = function () { try { audioWs.close(); } catch (_) {} };
+    } catch (_) { audioWs = null; }
   }
 
-  // ScriptProcessor 只有在「有声音进、且接出去」时才会回调，所以挂一个增益为 0 的振荡器驱动它。
   function ensureAudio() {
     if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
-    try {
-      actx = new AC({ sampleRate: audioRate });
-    } catch (_) {
-      try { actx = new AC(); } catch (__) { return; }
-    }
+    try { actx = new AC({ sampleRate: audioRate }); }
+    catch (_) { try { actx = new AC(); } catch (__) { return; } }
     const sp = actx.createScriptProcessor(2048, 1, 2);
     audioGain = actx.createGain();
     audioGain.gain.value = 1;
-    sp.onaudioprocess = (ev) => {
+    sp.onaudioprocess = function (ev) {
       const l = ev.outputBuffer.getChannelData(0);
       const r = ev.outputBuffer.getChannelData(1);
-      // 音画同步：先把声音压住 audioDelayMs，让音频和视频落在同一时刻
       if (!audioHoldUntil && audioQ.length) audioHoldUntil = actx.currentTime + audioDelayMs / 1000;
-      if (audioHoldUntil && actx.currentTime < audioHoldUntil) {
-        l.fill(0); r.fill(0);
-        return;
-      }
+      if (audioHoldUntil && actx.currentTime < audioHoldUntil) { l.fill(0); r.fill(0); return; }
       let i = 0;
       while (i < l.length && audioQ.length) {
         const c = audioQ[0];
@@ -506,114 +948,265 @@
     if (actx.state === 'suspended') actx.resume();
     connectAudio();
   }
+  window.addEventListener('pointerdown', ensureAudio);
 
-  // 浏览器要求先有用户手势才允许出声；点任意位置都会尝试启用一次
-  window.addEventListener('pointerdown', ensureAudio, { once: false });
-
-  // ---- 单一入口：副屏所有按钮收进 ☰，需要时才展开 ----
-  const menuBtn = document.getElementById('menuBtn');
-  const barEl = document.getElementById('bar');
-  menuBtn.addEventListener('click', e => {
-    e.stopPropagation();
-    barEl.classList.toggle('open');
-    menuBtn.textContent = barEl.classList.contains('open') ? '×' : '☰';
-  });
-
-  // ---- 延迟标尺：主机在画面上闪一块白，客户端测「点下去到看见」的整段耗时 ----
-  function sampleFlash() {
-    if (!lastRect) return false;
-    const x = Math.round(lastRect.x + lastRect.w * 0.05);
-    const y = Math.round(lastRect.y + lastRect.h * 0.05);
-    try {
-      const d = ctx.getImageData(x, y, 1, 1).data;
-      return d[0] > 200 && d[1] > 200 && d[2] > 200;
-    } catch (_) { return false; }
-  }
-
-  function measureOnce() {
-    return new Promise(resolve => {
-      const t0 = performance.now();
-      fetch('/api/flash', { method: 'POST' }).catch(() => {});
-      const deadline = t0 + 2500;
-      const tick = () => {
-        if (sampleFlash()) { resolve(performance.now() - t0); return; }
-        if (performance.now() > deadline) { resolve(-1); return; }
-        requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    });
-  }
-
-  async function runLatency() {
-    hud.textContent = '延迟测试中…';
-    const vals = [];
-    for (let i = 0; i < 5; i++) {
-      const v = await measureOnce();
-      if (v > 0) vals.push(v);
-      await new Promise(r => setTimeout(r, 180));
-    }
-    if (!vals.length) { hud.textContent = '测不到标记（画面可能暂停）'; return; }
-    vals.sort((a, b) => a - b);
-    const mid = vals[Math.floor(vals.length / 2)];
-    const suggest = Math.max(0, Math.min(250, Math.round(mid - 40)));
-    hud.textContent = `延迟 ${mid.toFixed(0)}ms（最好 ${vals[0].toFixed(0)}ms）· 建议音频延迟 ${suggest}ms`;
-    ad.value = String(suggest);
-    adVal.textContent = String(suggest);
-    audioDelayMs = suggest;
-    audioHoldUntil = 0;
-  }
-
-  document.getElementById('latBtn').addEventListener('click', e => { e.stopPropagation(); runLatency(); });
-  document.getElementById('padMode').addEventListener('click', e => {
-    e.stopPropagation();
-    location.href = '/pad-page?player=' + (localStorage.getItem('dp_slot') || '1')
-      + '&stick=' + (is3ds ? '1' : '0');
-  });
-
-  // ---- 音频延迟滑杆（音画同步）----
-  const ad = document.getElementById('ad');
-  const adVal = document.getElementById('adVal');
-  // 记住上次调好的补偿值：下次连上来直接用，不用每次手点
+  const adEl = document.getElementById('ad');
+  const adValEl = document.getElementById('adVal');
   audioDelayMs = parseInt(localStorage.getItem('dp.audioDelay') || '0', 10) || 0;
-  if (audioDelayMs > 0) { ad.value = String(audioDelayMs); adVal.textContent = String(audioDelayMs); }
-  ad.addEventListener('input', () => {
-    audioDelayMs = +ad.value;
-    adVal.textContent = ad.value;
+  adEl.value = String(audioDelayMs);
+  adValEl.textContent = String(audioDelayMs);
+  adEl.addEventListener('input', function () {
+    audioDelayMs = +adEl.value;
+    adValEl.textContent = adEl.value;
     localStorage.setItem('dp.audioDelay', String(audioDelayMs));
     audioHoldUntil = 0;
   });
 
-  // ---- 报到：主机能看到这台设备，并给它分配角色 ----
+  // ---------- 存档 ----------
+  const saveMsg = document.getElementById('saveMsg');
+  document.getElementById('expSave').addEventListener('click', function (e) {
+    e.stopPropagation();
+    saveMsg.textContent = '打包中…';
+    location.href = '/api/save/export';
+    setTimeout(function () { saveMsg.textContent = '已开始下载'; }, 500);
+  });
+  document.getElementById('impSave').addEventListener('change', async function (e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    saveMsg.textContent = '导入中…';
+    try {
+      const res = await fetch('/api/save/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: file
+      });
+      const r = await res.json();
+      saveMsg.textContent = r.ok ? ('已导入 ' + r.files + ' 个文件，重新载入 ROM 后生效') : ('导入失败：' + (r.err || '未知'));
+    } catch (_) { saveMsg.textContent = '导入失败：网络或主机拒绝'; }
+    e.target.value = '';
+  });
+
+  // ---------- 主机布局 ----------
+  function postRemote(body) {
+    fetch('/api/remote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body
+    }).then(function (r) { return r.json(); }).then(function (j) { adjState = j; paintAdj(); }).catch(function () {});
+  }
+  function paintAdj() {
+    if (!adjState) return;
+    const m = document.getElementById('adjMirror');
+    const k = document.getElementById('adjKeys');
+    const b = document.getElementById('adjMain');
+    m.classList.toggle('on', !!adjState.mirror);
+    k.classList.toggle('on', !!adjState.keys);
+    b.classList.toggle('on', !!adjState.main_bottom);
+  }
+  document.getElementById('adjMirror').addEventListener('click', function (e) {
+    e.stopPropagation();
+    const v = adjState && adjState.mirror ? 0 : 1;
+    postRemote('mirror=' + v + '&src=remote');
+  });
+  document.getElementById('adjMain').addEventListener('click', function (e) {
+    e.stopPropagation();
+    const v = adjState && adjState.main_bottom ? 0 : 1;
+    postRemote('main_bottom=' + v + '&src=remote');
+  });
+  document.getElementById('adjKeys').addEventListener('click', function (e) {
+    e.stopPropagation();
+    const v = adjState && adjState.keys ? 0 : 1;
+    postRemote('keys=' + v + '&src=remote');
+  });
+
+  // ---------- 副屏客户端（APK 分发）----------
+  async function loadApkInfo() {
+    const el = document.getElementById('apkInfo');
+    try {
+      const a = await (await fetch('/api/apk')).json();
+      el.textContent = '主机上的安装包：' + a.name + ' · ' + a.ver + '（' + Math.round(a.size / 1048576) + ' MB）';
+    } catch (_) {
+      el.textContent = '读不到安装包信息（主机可能还是旧版）';
+    }
+  }
+  document.getElementById('apkDl').addEventListener('click', function (e) {
+    e.stopPropagation();
+    setHud('开始下载副屏客户端…');
+    location.href = '/apk';
+  });
+  document.getElementById('apkLink').addEventListener('click', function (e) {
+    e.stopPropagation();
+    location.href = 'dualpane://connect?host=' + encodeURIComponent(location.host);
+  });
+
+  // ---------- 手柄 ----------
+  function paintPad() {
+    const on = pad.classList.contains('on');
+    padBtn.classList.toggle('on', on);
+    localStorage.setItem(K.pad, on ? '1' : '0');
+  }
+  padBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    pad.classList.toggle('on');
+    paintPad();
+  });
+  if (localStorage.getItem(K.pad) === '1') { pad.classList.add('on'); }
+  paintPad();
+
+  let keyMask = 0;
+  pad.querySelectorAll('button[data-bit]').forEach(function (btn) {
+    const bit = 1 << parseInt(btn.dataset.bit, 10);
+    const down = function (ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      btn.classList.add('pressed');
+      keyMask |= bit;
+      sendInput({ t: 'key', m: keyMask });
+    };
+    const up = function (ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      btn.classList.remove('pressed');
+      keyMask &= ~bit;
+      sendInput({ t: 'key', m: keyMask });
+    };
+    btn.addEventListener('pointerdown', down);
+    btn.addEventListener('pointerup', up);
+    btn.addEventListener('pointercancel', up);
+    btn.addEventListener('pointerleave', up);
+  });
+
+  const stick = document.getElementById('stick');
+  const knob = document.getElementById('knob');
+  let stickX = 0, stickY = 0, stickTimer = 0;
+
+  function stickMove(ev) {
+    const rect = stick.getBoundingClientRect();
+    const r = rect.width / 2;
+    let dx = (ev.clientX - rect.left - r) / r;
+    let dy = (ev.clientY - rect.top - r) / r;
+    const len = Math.hypot(dx, dy);
+    if (len > 1) { dx /= len; dy /= len; }
+    knob.style.transform = 'translate(' + (dx * r * 0.55) + 'px, ' + (dy * r * 0.55) + 'px)';
+    stickX = dx;
+    stickY = -dy;
+    sendInput({ t: 'stick', x: +stickX.toFixed(3), y: +stickY.toFixed(3) });
+  }
+  function stickEnd() {
+    stickX = 0; stickY = 0;
+    knob.style.transform = 'translate(0,0)';
+    sendInput({ t: 'stick', x: 0, y: 0 });
+    if (stickTimer) { clearInterval(stickTimer); stickTimer = 0; }
+  }
+  stick.addEventListener('pointerdown', function (ev) {
+    ev.preventDefault(); ev.stopPropagation();
+    try { stick.setPointerCapture(ev.pointerId); } catch (_) {}
+    stickMove(ev);
+    if (!stickTimer) {
+      stickTimer = setInterval(function () {
+        sendInput({ t: 'stick', x: +stickX.toFixed(3), y: +stickY.toFixed(3) });
+      }, 40);
+    }
+  });
+  stick.addEventListener('pointermove', function (ev) { if (ev.buttons) stickMove(ev); });
+  stick.addEventListener('pointerup', function (ev) { ev.stopPropagation(); stickEnd(); });
+  stick.addEventListener('pointercancel', stickEnd);
+
+  // ---------- 报到 ----------
   function hello() {
     fetch('/api/device/hello', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: 'id=' + encodeURIComponent(devId) + '&kind=display&name=' +
-        encodeURIComponent((navigator.userAgent.match(/(Android|iPhone|iPad|Windows|Mac)/) || ['设备'])[0])
-    }).then(r => r.json()).then(j => {
+        encodeURIComponent(((navigator.userAgent.match(/(Android|iPhone|iPad|Windows|Mac)/) || ['副屏'])[0]) + '·副屏')
+    }).then(function (r) { return r.json(); }).then(function (j) {
       if (j && j.blocked) {
-        hud.textContent = '已被主机断开，90 秒后自动重连…';
-        try { if (pc) pc.close(); } catch (_) {}
+        setHud('已被主机断开，90 秒后自动重连…');
+        for (let i = 0; i < pcs.length; i++) { try { pcs[i].close(); } catch (_) {} }
       }
-    }).catch(() => {});
+    }).catch(function () {});
   }
   hello();
   setInterval(hello, 8000);
 
-  (async () => {
-    await loadScreens();
-    await loadTune();
-    if (!sid) sid = BOT_SID;
-    await start();
-    ensureAudio();
-  })();
+  // ---------- 每帧/每秒循环 ----------
+  setInterval(function () {
+    const now = Date.now();
+    const fps = Math.round(frames * 1000 / Math.max(now - lastFps, 1));
+    frames = 0;
+    lastFps = now;
+    if (activeProto === 'rtc') {
+      const label = (mode === 'both' || mode === 'land') ? '双屏' : (mode === 'bottom' ? '下屏' : '上屏');
+      setHud('WebRTC · ' + label + ' · ' + fps + ' fps');
+    } else if (activeProto === 'mjpeg') {
+      const label = (mode === 'both' || mode === 'land') ? '双屏' : (mode === 'bottom' ? '下屏' : '上屏');
+      setHud('MJPEG · ' + label);
+    }
+    // WebRTC 12 秒一帧都没有 → 当协商失败，自动降级
+    if (activeProto === 'rtc' && rtcStartedAt && rtcFrames === 0 && now - rtcStartedAt > 12000) {
+      rtcStartedAt = 0;
+      scheduleFallback('12 秒未收到画面');
+    }
+  }, 1000);
 
-  /* ---------- 进入即全屏（0.1.134+lib6） ----------
-     副屏本来就是「一块屏」，默认应该满屏，不该先让用户去点「全屏」。
-     浏览器规定全屏必须由用户手势触发，所以三级降级：
-       1) 加载完先试一次（部分 WebView / 已授权的浏览器允许）；
-       2) 不行就挂一次性手势监听，玩家第一次触摸屏幕时进全屏；
-       3) 还不行就保持整屏画面（菜单本来就是隐藏的），只是没有隐藏地址栏。 */
+  setInterval(function () {
+    if (activeProto !== 'mjpeg') return;
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (!s.src) continue;
+      if (s.src.complete && s.src.naturalWidth === 0) { scheduleReconnect(); return; }
+    }
+  }, 3000);
+
+  // ---------- 界面自动淡出（横屏满屏时别挡画面）----------
+  let uiTimer = 0;
+  function wakeUi() {
+    quick.classList.remove('hide');
+    clearTimeout(uiTimer);
+    uiTimer = setTimeout(function () {
+      if (drawer.classList.contains('open')) return;
+      if (cv.clientWidth > cv.clientHeight * 1.2) quick.classList.add('hide');
+    }, 4000);
+  }
+
+  // ---------- 启动 ----------
+  async function boot() {
+    await loadScreens();
+    paintQuick();
+    paintProto();
+    paintFit();
+    paintPix();
+    resize();
+    paint();
+    loadTune();
+    loadPerf();
+    // 报本机可用像素，读回主机记录的布局
+    try {
+      const res = await fetch('/api/remote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'dev_w=' + (window.innerWidth || 1280) + '&dev_h=' + (window.innerHeight || 720) + '&report=1&src=remote'
+      });
+      adjState = await res.json();
+    } catch (_) {}
+    paintAdj();
+    let startMode = mode;
+    if (params.get('mode') || params.get('sid')) {
+      startMode = params.get('mode') || params.get('sid');
+    } else if (adjState && adjState.sid) {
+      startMode = adjState.sid;
+    }
+    // 老链接可能带的是真实 sid（nds.top / 3ds.bottom…），这里一起认
+    mode = normMode(startMode);
+    localStorage.setItem(K.mode, mode);
+    paintQuick();
+    layoutSlots();
+    stopStreams();
+    await connect();
+    ensureAudio();
+    reportViewport(0);
+    wakeUi();
+  }
+
+  /* ---------- 进入即全屏 ---------- */
   (function autoFullscreen() {
     const root = document.documentElement;
     async function go() {
@@ -621,16 +1214,22 @@
       try { await root.requestFullscreen({ navigationUI: 'hide' }); return true; }
       catch (_) { return false; }
     }
-    go().then(ok => {
+    go().then(function (ok) {
       if (ok) { setTimeout(resize, 200); return; }
-      const once = () => {
+      const once = function () {
         document.removeEventListener('pointerdown', once, true);
-        go().then(v => { if (v) setTimeout(resize, 200); });
+        go().then(function (v) { if (v) setTimeout(resize, 200); });
       };
       document.addEventListener('pointerdown', once, true);
     });
-    document.addEventListener('fullscreenchange', () => setTimeout(resize, 200));
+    document.addEventListener('fullscreenchange', function () { setTimeout(resize, 200); });
   })();
+
+  // 任意点击都唤回快捷条（避免自动淡出之后点不到）
+  document.addEventListener('pointerdown', wakeUi, true);
+
+  boot();
+})();
 </script>
 </body>
 </html>

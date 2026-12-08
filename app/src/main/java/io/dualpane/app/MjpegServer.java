@@ -27,8 +27,9 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * M0 的最小服务端：
- *  - GET /            副屏页面（assets/web/index.html）
+ *  - GET /            副屏页面（assets/web/rtc.html，0.1.193 起只有这一套界面）
  *  - GET /stream      multipart/x-mixed-replace 的 MJPEG 流
+ *  - GET /apk         把主机自己这份 APK 发给副屏安装（0.1.193）
  *  - POST /api/touch  触摸回传（归一化坐标 + 屏 id）
  *  - GET  /api/state  会话状态（调试用）
  * M1 会换成 WebRTC（video-屏id 轨道 + data 通道），这里只是用来先把链路跑通。
@@ -43,6 +44,23 @@ public final class MjpegServer {
     public static final int PORT_MIN = 1024;
     public static final int PORT_MAX = 65535;
     /** 推流参数可在网页里改（/api/perf），默认 30fps / q70 */
+
+    /**
+     * 0.1.193：副屏客户端安装包（就是主机自己这份 APK）。
+     *
+     * 车机装不了浏览器之外的东西时，最省事的办法是让主机把安装包直接发出去：
+     * 副屏页里点一下「下载 APK」，浏览器下载完就能装。路径和版本由 MainActivity
+     * 起服务时喂进来（getPackageCodePath + PackageInfo）。
+     */
+    private static volatile String apkPath;
+    private static volatile String apkVer = "";
+    private static volatile long apkCode;
+
+    public static void setApkInfo(String path, String ver, long code) {
+        apkPath = path;
+        apkVer = ver == null ? "" : ver;
+        apkCode = code;
+    }
 
     private final AssetManager assets;
     private final TestPattern pattern = new TestPattern();
@@ -698,9 +716,30 @@ public final class MjpegServer {
                     respond(out, "text/plain; charset=utf-8", sdp.getBytes(StandardCharsets.UTF_8));
                 }
             } else if (path.startsWith("/mjpeg-page")) {
-                // MJPEG 兜底页（WebRTC 起不来时才进）：保留原来那套页面，
-                // 但它不再挂在 `/` 上，避免「两个入口两套界面」。
-                respond(out, "text/html; charset=utf-8", readAsset("web/index.html"));
+                // 【0.1.193】旧 MJPEG 页已经合并进统一页：这里只做跳转，保留老书签/老二维码能用。
+                String q = "";
+                int qm = path.indexOf('?');
+                if (qm >= 0) q = path.substring(qm);
+                out.write(("HTTP/1.1 302 Found\r\nLocation: /rtc-page" + q
+                        + "\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            } else if (path.startsWith("/api/apk")) {
+                // 副屏客户端安装包的信息：页面拿来显示版本，也用来提示「主机换了新包」
+                String name = apkPath == null ? "" : new java.io.File(apkPath).getName();
+                long size = 0;
+                if (apkPath != null) {
+                    java.io.File f = new java.io.File(apkPath);
+                    if (f.isFile()) size = f.length();
+                }
+                respond(out, "application/json", ("{\"ok\":" + (apkPath != null)
+                        + ",\"name\":\"" + jsonEscape(name) + "\""
+                        + ",\"ver\":\"" + jsonEscape(apkVer) + "\""
+                        + ",\"code\":" + apkCode
+                        + ",\"size\":" + size
+                        + "}").getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/apk")) {
+                serveApk(out, rangeHeader);
             } else if (path.startsWith("/ws-page")) {
                 // 统一到集合菜单页（原来这里是只含「上屏/按钮/全屏」三个按钮的 ws.html）
                 respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
@@ -1576,6 +1615,73 @@ public final class MjpegServer {
                 + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
         out.write(body);
         out.flush();
+    }
+
+    /**
+     * 0.1.193：`/apk` —— 把主机自己这份安装包直接发给副屏。
+     *
+     * 60MB 不读内存，边读边写；带 Content-Disposition（浏览器会存成 DualPane-版本.apk），
+     * 支持 `Range: bytes=a-b`（下载器重试、断点续传都会带这个头）。
+     */
+    private void serveApk(OutputStream out, String rangeHeader) throws IOException {
+        String p = apkPath;
+        if (p == null || p.isEmpty()) {
+            notFound(out, "apk not ready");
+            return;
+        }
+        java.io.File f = new java.io.File(p);
+        if (!f.isFile()) {
+            notFound(out, "apk missing");
+            return;
+        }
+        String fileName = "DualPane-" + (apkVer.isEmpty() ? "client" : apkVer.replace('+', '-')) + ".apk";
+        try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+            long total = raf.length();
+            long start = 0;
+            long end = total - 1;
+            boolean partial = false;
+            if (rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
+                String spec = rangeHeader.substring(6).trim();
+                int dash = spec.indexOf('-');
+                if (dash > 0) {
+                    String a = spec.substring(0, dash).trim();
+                    String b = spec.substring(dash + 1).trim();
+                    try {
+                        start = a.isEmpty() ? 0 : Long.parseLong(a);
+                        end = b.isEmpty() ? total - 1 : Long.parseLong(b);
+                    } catch (NumberFormatException nfe) {
+                        notFound(out, "bad range");
+                        return;
+                    }
+                    partial = true;
+                }
+            }
+            if (start < 0) start = 0;
+            if (end >= total) end = total - 1;
+            if (start > end || start >= total) {
+                out.write(("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */"
+                        + total + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                return;
+            }
+            long len = end - start + 1;
+            StringBuilder head = new StringBuilder();
+            head.append(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+            head.append("Content-Type: application/vnd.android.package-archive\r\n");
+            head.append("Content-Disposition: attachment; filename=\"").append(fileName).append("\"\r\n");
+            head.append("Content-Length: ").append(len).append("\r\n");
+            head.append("Accept-Ranges: bytes\r\n");
+            if (partial) {
+                head.append("Content-Range: bytes ").append(start).append('-').append(end)
+                        .append('/').append(total).append("\r\n");
+            }
+            head.append("Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+            out.write(head.toString().getBytes(StandardCharsets.UTF_8));
+            raf.seek(start);
+            copy(raf, out, len);
+            out.flush();
+        }
     }
 
     // ---------------- B 通道：前端与 ROM（T1-1 / T1-2） ----------------

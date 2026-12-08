@@ -540,6 +540,17 @@ public class MainActivity extends Activity {
                         .putInt("q", server.jpegQuality())
                         .apply();
             });
+
+            // 0.1.193：副屏页里「下载 APK」要发的是自己这份安装包
+            try {
+                android.content.pm.PackageInfo pi = getPackageManager()
+                        .getPackageInfo(getPackageName(), 0);
+                long vc = (android.os.Build.VERSION.SDK_INT >= 28)
+                        ? pi.getLongVersionCode() : pi.versionCode;
+                MjpegServer.setApkInfo(getPackageCodePath(), pi.versionName, vc);
+            } catch (Throwable ignored) {
+                MjpegServer.setApkInfo(getPackageCodePath(), "", 0);
+            }
         } catch (Throwable e) {
             // 这一步失败就把原因写盘并显示在屏幕上，不要再变成「点了图标就没了」
             CrashLog.note("init-server", e);

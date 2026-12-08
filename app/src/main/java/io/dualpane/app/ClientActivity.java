@@ -22,6 +22,8 @@ public class ClientActivity extends Activity {
     public static final String EXTRA_URL = "url";
     public static final String PREF = "dp_client";
     public static final String KEY_HOST = "host";
+    /** 0.1.193：副屏方向三档 —— land（默认，车机横屏才铺满）/ port / auto */
+    public static final String KEY_ORIENT = "orient";
 
     private WebView web;
 
@@ -29,6 +31,7 @@ public class ClientActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        applyOrientation();
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -43,12 +46,56 @@ public class ClientActivity extends Activity {
         setContentView(web);
 
         String url = getIntent().getStringExtra(EXTRA_URL);
+        android.net.Uri data = getIntent().getData();
+        if ((url == null || url.isEmpty()) && data != null) {
+            // dualpane://connect?host=192.168.x.x:8080 —— 副屏页「装好后直连」走这条
+            String h = data.getQueryParameter("host");
+            if (h != null && !h.isEmpty()) {
+                setHost(this, h);
+                url = buildUrl(h);
+            }
+        }
         if (url == null || url.isEmpty()) {
-            String host = host();
-            url = "http://" + host + ":8080/?sid=bottom&mode=bottom";
+            url = buildUrl(host());
         }
         web.loadUrl(url);
         immerse();
+    }
+
+    /** 副屏方向：默认横屏。车机横屏才可能铺满，竖屏留给手机端着看。 */
+    private void applyOrientation() {
+        android.content.SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        String o = sp.getString(KEY_ORIENT, "land");
+        int sc;
+        if ("port".equals(o)) {
+            sc = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+        } else if ("auto".equals(o)) {
+            sc = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR;
+        } else {
+            sc = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        }
+        try {
+            setRequestedOrientation(sc);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String url = intent.getStringExtra(EXTRA_URL);
+        android.net.Uri data = intent.getData();
+        if ((url == null || url.isEmpty()) && data != null) {
+            String h = data.getQueryParameter("host");
+            if (h != null && !h.isEmpty()) {
+                setHost(this, h);
+                url = buildUrl(h);
+            }
+        }
+        if (web != null && url != null && !url.isEmpty()) {
+            web.loadUrl(url);
+        }
     }
 
     /** 记住的主机地址（可以是 192.168.1.8，也可以带 :端口） */
