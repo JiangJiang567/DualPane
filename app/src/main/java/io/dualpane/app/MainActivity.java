@@ -258,6 +258,7 @@ public class MainActivity extends Activity {
         row3.setPadding(0, 10, 0, 0);
         row3.addView(button("打开游戏画面", v -> openEmulator()));
         row3.addView(button("副机模式", v -> connectAsClient()));
+        row3.addView(button("推流诊断", v -> showStreamDiag()));
         sec_game.addView(row3);
 
         LinearLayout sec_key = beginSection(left, "高级：密钥与种子库", "key");
@@ -772,6 +773,34 @@ public class MainActivity extends Activity {
                     startActivity(it);
                 })
                 .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /**
+     * 0.1.194：推流诊断。只读不改——「连不上 / 连上没画面 / 一会儿断」时先看这个：
+     * 模拟时钟跳数涨不涨（内核在不在跑）、编码耗时、帧龄、连接进出与回收原因。
+     */
+    private void showStreamDiag() {
+        final String text = MjpegServer.diagText();
+        ScrollView sv = new ScrollView(this);
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(12f);
+        tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(6), dp(6), dp(6), dp(6));
+        sv.addView(tv);
+        new AlertDialog.Builder(this)
+                .setTitle("推流诊断")
+                .setView(sv)
+                .setPositiveButton("复制", (d, w) -> {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(
+                            android.content.ClipData.newPlainText("dualpane-diag", text));
+                    Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("关闭", null)
                 .show();
     }
 
@@ -6259,6 +6288,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         uiForeground = true;
+        MjpegServer.setUiForeground(true);
         refreshRemotePanel();
         refreshInputPanel();
         // 从游戏画面退回来时，预览应该立刻换成刚玩过的画面
@@ -6278,6 +6308,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         uiForeground = false;
+        MjpegServer.setUiForeground(false);
         dismissTierDialog();
     }
 

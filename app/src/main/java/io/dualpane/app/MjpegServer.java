@@ -142,6 +142,91 @@ public final class MjpegServer {
     private static final int MAX_STREAM_CLIENTS = 12;
     /** 一次 write+flush 卡超过这么久 = 对端已经死了（半开连接），关掉它 */
     private static final long STUCK_WRITE_MS = 8000;
+
+    // ============================ 【0.1.194 诊断探针】 ============================
+    // 「连不上 / 连上没画面 / 时不时断」这几类问题，光看界面分不出是
+    //   (a) 推流线程被饿死（编码或写 socket 太久）、(b) 内核根本没产帧、
+    //   (c) 连接被配额/顶旧/reaper 反复回收，还是 (d) 主机界面切前台导致的。
+    // 这里只记录、不改变任何行为；现场从 /api/diag 或主机「推流诊断」按钮取。
+    private static final int DIAG_MAX = 90;
+    private static final java.util.ArrayDeque<String> diagLog = new java.util.ArrayDeque<>();
+    private static final Object diagLock = new Object();
+    private static final java.text.SimpleDateFormat diagFmt =
+            new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US);
+    /** 模拟时钟累计跳数（每 stepFrame 一次 +1） */
+    static final AtomicLong diagTicks = new AtomicLong();
+    /** 最近一次编码的耗时 / 历史最大 */
+    static volatile long diagEncMs, diagEncMaxMs;
+    /** 最近两次编码批次的间隔（正常应 ≈ 1000/fps） */
+    static volatile long diagEncGapMs;
+    private static volatile long diagLastEncAt;
+    private static volatile long diagLastEncLog;
+    private static volatile long diagLastTouchLog;
+    /** 每个 sid 的帧放入时间（用于算「帧龄」） */
+    private static final Map<String, Long> diagFrameAt = new ConcurrentHashMap<>();
+    /** 写阻塞超时 / 读探测回收 次数 */
+    static final AtomicInteger diagStuck = new AtomicInteger();
+    static final AtomicInteger diagReaped = new AtomicInteger();
+    /** 主机界面是否在前台（MainActivity 转发进来的） */
+    static volatile boolean diagUiForeground = true;
+
+    /** 记一条诊断事件（时间 + 文本），满了丢最旧的。频率很低，别用在每帧路径上。 */
+    static void diag(String s) {
+        try {
+            String line;
+            synchronized (diagFmt) {
+                line = diagFmt.format(new java.util.Date(System.currentTimeMillis())) + "  " + s;
+            }
+            synchronized (diagLock) {
+                if (diagLog.size() >= DIAG_MAX) diagLog.removeFirst();
+                diagLog.addLast(line);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 给主机界面 / 副屏页读的诊断正文 */
+    static String diagText() {
+        StringBuilder sb = new StringBuilder();
+        long now = SystemClock.elapsedRealtime();
+        sb.append("DualPane 推流诊断\n");
+        MjpegServer s = instance;
+        sb.append("端口=").append(PORT).append("  上限=").append(MAX_STREAM_CLIENTS)
+                .append("  运行=").append(s != null && s.running)
+                .append("  主机界面前台=").append(diagUiForeground).append('\n');
+        long tick = s == null ? 0 : now - s.lastTickAt;
+        sb.append("模拟时钟：累计跳数=").append(diagTicks.get())
+                .append("  最近一跳=").append(tick).append("ms 前\n");
+        sb.append("编码：最近=").append(diagEncMs).append("ms  最大=").append(diagEncMaxMs)
+                .append("ms  批次间隔=").append(diagEncGapMs).append("ms\n");
+        StringBuilder ages = new StringBuilder();
+        for (Map.Entry<String, Long> e : diagFrameAt.entrySet()) {
+            ages.append(' ').append(e.getKey()).append('=').append(now - e.getValue()).append("ms");
+        }
+        sb.append("帧龄:").append(ages.length() == 0 ? " (还没有帧)" : ages).append('\n');
+        sb.append("回收：写超时=").append(diagStuck.get()).append(" 次  读探测=")
+                .append(diagReaped.get()).append(" 次\n");
+        if (s != null) {
+            sb.append("连接：clients=").append(s.clients.get()).append("  conns=")
+                    .append(s.conns.size()).append('\n');
+            for (Conn c : s.conns) {
+                long w = c.writingSince;
+                sb.append("  · sid=").append(c.sid).append(" cid=")
+                        .append(c.cid.length() > 10 ? c.cid.substring(0, 10) + "…" : c.cid)
+                        .append(w > 0 ? (" 正在写 " + (now - w) + "ms") : " 空闲").append('\n');
+            }
+        }
+        sb.append("--- 事件（旧 → 新）---\n");
+        synchronized (diagLock) {
+            for (String l : diagLog) sb.append(l).append('\n');
+        }
+        return sb.toString();
+    }
+
+    static void setUiForeground(boolean b) {
+        diagUiForeground = b;
+    }
+
     private final AtomicLong lastTouchAt = new AtomicLong(0);
     private volatile float lastTouchX = -1f;
     private volatile float lastTouchY = -1f;
@@ -374,6 +459,7 @@ public final class MjpegServer {
             long t0 = SystemClock.elapsedRealtime();
             try {
                 c.stepFrame();
+                diagTicks.incrementAndGet();
             } catch (Throwable e) {
                 CrashLog.note("emu-clock", e);
             }
@@ -391,6 +477,9 @@ public final class MjpegServer {
                                 + " 堆=" + ((rt.totalMemory() - rt.freeMemory()) / 1048576)
                                 + "/" + (rt.maxMemory() / 1048576) + "MB"
                                 + " 客户端=" + clients.get());
+                // 0.1.194：把「内核到底有没有在推进」写成时间线，卡住时能看出是从哪一刻停的
+                diag("emu 累计=" + diagTicks.get() + " 单帧=" + cost + "ms 客户端=" + clients.get()
+                        + " 前台=" + diagUiForeground);
             }
             if (cost > 800) {
                 // 单帧超过 800ms：不是掉帧，是这一步卡住了。记一次现场，限频。
@@ -485,6 +574,9 @@ public final class MjpegServer {
             int frame = c.frameIndex();
             if (frame < 0) return;
             frameIndex.set(frame);
+            long tEnc = SystemClock.elapsedRealtime();
+            diagEncGapMs = diagLastEncAt == 0 ? 0 : tEnc - diagLastEncAt;
+            diagLastEncAt = tEnc;
             for (String sid : c.sids()) {
                 // 第一次出帧前内核可能还没产出位图（nativeFrameCopy 返回 0 时 stepFrame 直接返回），
                 // 这里不能直接 compress：Bitmap 为 null 时会抛 NPE，把整个推流线程打死（0.1.39 真机就是这么死的）。
@@ -492,7 +584,17 @@ public final class MjpegServer {
                 if (bmp != null) {
                     FlashMark.apply(bmp);
                     latestBySid.put(sid, compressForStream(bmp));
+                    diagFrameAt.put(sid, SystemClock.elapsedRealtime());
                 }
+            }
+            long costEnc = SystemClock.elapsedRealtime() - tEnc;
+            diagEncMs = costEnc;
+            if (costEnc > diagEncMaxMs) diagEncMaxMs = costEnc;
+            // 编码单批次超过 200ms 说明推流线程被抢得厉害（软渲染吃满 CPU 的典型现场）
+            if (costEnc > 200 && SystemClock.elapsedRealtime() - diagLastEncLog > 5000) {
+                diagLastEncLog = SystemClock.elapsedRealtime();
+                diag("enc 慢 单批=" + costEnc + "ms 帧号=" + frame + " 客户端=" + clients.get()
+                        + " 前台=" + diagUiForeground);
             }
             WebRtcBridge.feed(c);
             return;
@@ -842,7 +944,17 @@ public final class MjpegServer {
             } else if (path.startsWith("/api/adjust")) {
                 byte[] body = readBody(in, contentLength);
                 handleAdjust(out, body, requestLine.startsWith("POST"));
+            } else if (path.startsWith("/api/diag")) {
+                // 0.1.194：现场诊断（纯文本，浏览器/主机都能直接取）
+                respond(out, "text/plain; charset=utf-8",
+                        diagText().getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/api/state")) {
+                long frameAgeMs = -1;
+                long newestFrame = 0;
+                for (Long v : diagFrameAt.values()) {
+                    if (v != null && v > newestFrame) newestFrame = v;
+                }
+                if (newestFrame > 0) frameAgeMs = SystemClock.elapsedRealtime() - newestFrame;
                 int audioRate = 0;
                 String kernel = kernelLabel;
                 if (core != null && core.isReady()) {
@@ -863,6 +975,18 @@ public final class MjpegServer {
                         + ",\"keys\":" + keyJson
                         + ",\"host_rev\":" + AdjustBus.version()
                         + ",\"remote_rev\":" + RemoteProfile.get().rev
+                        // 0.1.194 诊断字段：emu_tick 涨不涨决定「内核有没有跑」，
+                        // enc_ms / frame_age_ms 决定「推流线程有没有被饿死」
+                        + ",\"emu_tick\":" + diagTicks.get()
+                        + ",\"emu_gap_ms\":" + (SystemClock.elapsedRealtime() - lastTickAt)
+                        + ",\"enc_ms\":" + diagEncMs
+                        + ",\"enc_max_ms\":" + diagEncMaxMs
+                        + ",\"enc_gap_ms\":" + diagEncGapMs
+                        + ",\"frame_age_ms\":" + frameAgeMs
+                        + ",\"stuck\":" + diagStuck.get()
+                        + ",\"reaped\":" + diagReaped.get()
+                        + ",\"ui\":" + (diagUiForeground ? 1 : 0)
+                        + ",\"acks\":" + conns.size()
                         + "}").getBytes(StandardCharsets.UTF_8));
             } else {
                 // 【0.1.134+lib6】副屏只保留一套界面（集合菜单那套 rtc.html）。
@@ -923,10 +1047,25 @@ public final class MjpegServer {
             if (s != null) s.close();
         } catch (IOException ignored) {
         }
+        // 0.1.194 探针：把「谁把连接回收了」记账，连不上的锅到底是不是 reaper 甩的要能看出来
+        try {
+            if (why != null) {
+                if (why.contains("写阻塞")) diagStuck.incrementAndGet();
+                else if (why.contains("对端") || why.contains("读异常")) diagReaped.incrementAndGet();
+            }
+            diag("回收（" + why + "）clients=" + clients.get());
+        } catch (Throwable ignored) {
+        }
         try {
             BootTrace.stage(DualPaneApp.context(), "conn: 回收（" + why + "）剩余=" + clients.get());
         } catch (Throwable ignored) {
         }
+    }
+
+    /** 诊断里只露前 10 位 cid，避免把长串刷满屏幕 */
+    private static String shortCid(String cid) {
+        if (cid == null || cid.isEmpty()) return "-";
+        return cid.length() > 10 ? cid.substring(0, 10) + "…" : cid;
     }
 
     /** 同时在线推流的上限（主机端设置页拿它显示「N / 上限 条」）。 */
@@ -978,16 +1117,20 @@ public final class MjpegServer {
     private void streamMjpeg(Socket socket, OutputStream out, InputStream in, String sid,
                             String cid) throws Exception {
         // 【0.1.192·A】同一台副屏的同一块屏，只保留最新一条流。
-        //
         // 以前这里是「连接只进不出」：页面每次 onerror 立刻换 img.src 重连，旧 socket 在
         // 服务端还挂着（画面静止时不写数据，reaper 的读探测也读不到 EOF），于是重连一次
         // 就多占一条配额；攒满 MAX_STREAM_CLIENTS 之后，所有新流一律被拒 —— 副屏永远停在
         // 「串流中断，正在重连」，只有重启 App 能恢复。这就是「又连不上」的真正机理。
         //
         // 按 cid+sid 去重（不是纯 cid）：both 模式一台副屏会同时开上下两条流，不能互相顶掉。
+        long tStart = SystemClock.elapsedRealtime();
+        diag("stream 进入 sid=" + sid + " cid=" + shortCid(cid)
+                + " 来自=" + (socket.getInetAddress() == null ? "?" : socket.getInetAddress().getHostAddress())
+                + " clients=" + clients.get());
         if (cid != null && !cid.isEmpty()) {
             for (Conn c : conns) {
                 if (cid.equals(c.cid) && sid.equals(c.sid)) {
+                    diag("顶掉同 cid+sid 的旧流 sid=" + sid + " cid=" + shortCid(cid));
                     closeQuietly(c.socket, "同 cid+sid 顶掉旧流");
                 }
             }
@@ -997,6 +1140,7 @@ public final class MjpegServer {
             }
         }
         if (clients.get() >= MAX_STREAM_CLIENTS) {
+            diag("配额满 拒流 clients=" + clients.get() + "/" + MAX_STREAM_CLIENTS + " sid=" + sid);
             // 【0.1.192·C】配额满不要回纯文本：`<img>` 解不出图就会 onerror → 立刻重连 →
             // 又占一条 → 无限风暴。回一张提示图（200 + JPEG），页面按尺寸认出来后走退避重试。
             byte[] busy = buildBusyJpeg();
@@ -1016,14 +1160,31 @@ public final class MjpegServer {
         Conn conn = new Conn(socket, in, cid, sid);
         conns.add(conn);
         clients.incrementAndGet();
+        diag("登记 sid=" + sid + " cid=" + shortCid(cid) + " clients=" + clients.get());
+        byte[] last = null;
+        boolean firstSent = false;
         try {
-            byte[] last = null;
+            long waitFrom = SystemClock.elapsedRealtime();
+            long lastWaitLog = 0;
             while (running) {
                 byte[] frame = frameFor(sid);
                 if (frame == null || frame == last) {
+                    // 0.1.194 探针：等帧超过 2 秒仍没东西可写，浏览器那边看到的就是「卡住」
+                    long waited = SystemClock.elapsedRealtime() - waitFrom;
+                    if (waited > 2000 && SystemClock.elapsedRealtime() - lastWaitLog > 5000) {
+                        lastWaitLog = SystemClock.elapsedRealtime();
+                        diag("等帧 " + waited + "ms 无新帧 sid=" + sid
+                                + (frame == null ? "（帧源为空）" : "（帧未更新）"));
+                    }
                     Thread.sleep(2);
                     continue;
                 }
+                if (!firstSent) {
+                    firstSent = true;
+                    diag("首帧 " + (SystemClock.elapsedRealtime() - tStart) + "ms sid=" + sid
+                            + " " + frame.length + "B");
+                }
+                waitFrom = SystemClock.elapsedRealtime();
                 last = frame;
                 conn.writingSince = SystemClock.elapsedRealtime();
                 try {
@@ -1039,6 +1200,8 @@ public final class MjpegServer {
         } finally {
             conns.remove(conn);
             clients.decrementAndGet();
+            diag("流结束 存活 " + (SystemClock.elapsedRealtime() - tStart) + "ms sid=" + sid
+                    + " 出过帧=" + firstSent + " clients=" + clients.get());
         }
     }
 
@@ -1587,6 +1750,13 @@ public final class MjpegServer {
         InputPolicy policy = InputPolicy.get();
         // 副机接管默认关闭；开启后仍受 60ms 去重窗口约束（本机刚碰过就让本机）。
         if (!policy.remoteTouch || policy.remoteShouldDrop()) {
+            // 0.1.194 探针：副屏「点不动」最常见的原因就是这个开关没开，限频记一条
+            long nowDiag = SystemClock.elapsedRealtime();
+            if (nowDiag - diagLastTouchLog > 5000) {
+                diagLastTouchLog = nowDiag;
+                diag("touch 被丢弃 " + (policy.remoteTouch ? "（本机刚碰过，60ms 去重）"
+                        : "（主机设置「副机接管下屏」未开）"));
+            }
             respond(out, "application/json", "{\"ok\":true,\"skipped\":1}".getBytes(StandardCharsets.UTF_8));
             return;
         }

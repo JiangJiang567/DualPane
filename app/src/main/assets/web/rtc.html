@@ -174,6 +174,12 @@
   <div class="sec">
     <div class="t">状态</div>
     <div id="stat" class="tip">状态加载中…</div>
+    <div id="diagBox" style="display:none;max-height:170px;overflow:auto;white-space:pre-wrap;
+      font:11px/1.4 ui-monospace,monospace;color:#8FB3C8;background:#0B0F13;
+      border:1px solid #26313A;border-radius:6px;padding:6px;margin:6px 0;"></div>
+    <div class="row">
+      <button id="diagBtn">查看诊断</button>
+    </div>
   </div>
 </div>
 
@@ -780,6 +786,33 @@
     }
   }
   setInterval(function () { if (drawer.classList.contains('open')) loadState(); }, 1000);
+
+  // ---------- 诊断（0.1.194）----------
+  // 连不上时页面通常还活着（按钮都在），点这里就地读主机 /api/diag，
+  // 不用再回主机上看——现场直接能看到「等帧 / 顶流 / 回收 / 帧龄」。
+  document.getElementById('diagBtn').addEventListener('click', function (e) {
+    e.stopPropagation();
+    const box = document.getElementById('diagBox');
+    const btn = this;
+    if (box.style.display === 'block') {
+      box.style.display = 'none';
+      btn.textContent = '查看诊断';
+      return;
+    }
+    btn.textContent = '读取中…';
+    fetch('/api/diag')
+      .then(function (r) { return r.text(); })
+      .then(function (t) {
+        box.textContent = t;
+        box.style.display = 'block';
+        btn.textContent = '收起诊断';
+      })
+      .catch(function () {
+        box.textContent = '诊断不可用（主机可能还是旧版）';
+        box.style.display = 'block';
+        btn.textContent = '收起诊断';
+      });
+  });
 
   // ---------- 工具 ----------
   document.getElementById('fsBtn').addEventListener('click', function (e) {
