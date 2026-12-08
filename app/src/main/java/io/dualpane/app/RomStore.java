@@ -24,6 +24,8 @@ final class RomStore {
     private static final String KEY_NAME = "rom_name";
     /** 从 files/roms 载入时记的绝对路径（和 SAF 的 rom_uri 二选一） */
     private static final String KEY_FILE = "rom_file";
+    /** 【0.1.191】上一次安装 CIA 时选中的那个文件：只用来当下次选择器的起始位置 */
+    private static final String KEY_CIA_LAST = "cia_last_uri";
 
     private RomStore() {}
 
@@ -66,6 +68,22 @@ final class RomStore {
 
     static Uri tree(Context context) {
         String value = prefs(context).getString(KEY_TREE, null);
+        return value == null ? null : Uri.parse(value);
+    }
+
+    /**
+     * 【0.1.191】安装 CIA 时的「上次用过的位置」。
+     * 存的不是目录，而是上次选中的那个 .cia 的 document uri —— SAF 没有稳定接口从文件反推
+     * 父目录，而系统文件选择器拿到 document uri 时会落在它所在的文件夹，效果等同「记住目录」。
+     * 只保留最近一条：用户换到别处装了，就以新的为准。
+     */
+    static void saveCiaLast(Context context, Uri uri) {
+        if (uri == null) return;
+        prefs(context).edit().putString(KEY_CIA_LAST, uri.toString()).apply();
+    }
+
+    static Uri ciaLast(Context context) {
+        String value = prefs(context).getString(KEY_CIA_LAST, null);
         return value == null ? null : Uri.parse(value);
     }
 

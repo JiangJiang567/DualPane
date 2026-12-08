@@ -803,6 +803,21 @@ public final class Emulator3DS implements CoreSource {
     /** -1=还没做完 / 0=成功 / 1=失败。 */
     private static native int nativeStateResult();
 
+    /**
+     * 【0.1.191】此刻的编译状态：{是否在编(1/0), 本轮连续编译已持续毫秒, 累计新编个数}。
+     * 返回 null 表示还没载入 / 拿不到。界面靠它决定「要不要给用户一句正在准备画面」。
+     */
+    public static long[] compileState() {
+        if (!libReady) return null;
+        try {
+            return nativeCompileState();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static native long[] nativeCompileState();
+
     /** 0.1.90 纹理采样（0 双三次 / 1 最近邻），必须在 nativeInit 之前调用。 */
     private static native void nativeSetUiSharp(int on);
 

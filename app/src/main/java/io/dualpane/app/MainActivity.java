@@ -4626,6 +4626,11 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** 【0.1.191】导出按载入分块：保留最近几次载入、每块尾部多少行、附属段各留多少行。 */
+    private static final int EXPORT_BLOCKS = 3;
+    private static final int EXPORT_BLOCK_LINES = 500;
+    private static final int EXPORT_AUX_LINES = 400;
+
     /** 统一走 ACTION_CREATE_DOCUMENT：Android 11 之后 Android/data 用文件管理器进不去。 */
     private void exportText(String fileName, String text) {
         pendingExportText = text;
@@ -4642,7 +4647,9 @@ public class MainActivity extends Activity {
         // 以前 3DS 阶段日志取 1.2MB、内核日志取 400KB，一次导出接近 1.8MB 字符 ——
         // 读起来要分段翻，真正有用的只有「最近那次卡顿的几十行」。现在统一改成
         // 「顶部自动摘要 + 各段尾部最近 N KB」，需要全量时另有「导出完整日志」入口。
-        String trace = BootTrace.tail(this, 400);
+        // 【0.1.191】主日志多取一些：这里的用途从「尾部 N 行」改成「按 LOAD-START 分块，
+        // 覆盖最近几次载入」，所以窗口要足够装下 3 次载入，而不是 400 行。
+        String trace = BootTrace.tail(this, 2500);
         // 内核侧的两个文件：阶段日志 + 段错误快照（原生代码崩了才拿得到，比什么都值钱）
         String nativeStage = readTailFile(new File(getExternalFilesDir(null), "native-stage.txt"),
                 128 * 1024);
@@ -4671,24 +4678,91 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_LONG).show();
             return;
         }
+        StringBuilder loadHead = new StringBuilder();
+        String traceBlocks = blockByLoad(trace, EXPORT_BLOCKS, EXPORT_BLOCK_LINES, loadHead);
         pendingExportText = (text == null ? "（没有 Java 崩溃记录，可能死在原生代码）\n" : text)
                 + "\n\n" + summarizeForDump(trace, stage3ds)
-                + "\n\n---- 启动/载入阶段追踪（最近 400 行） ----\n" + trace
-                + "\n\n---- 内核阶段日志（native-stage.txt，尾部 128KB） ----\n"
-                + (nativeStage.isEmpty() ? "（空）\n" : nativeStage)
+                + "\n\n---- 本份覆盖的载入（0.1.191 按 LOAD-START 分块） ----\n" + loadHead
+                + "同一款要完整体检时，建议测完一个游戏就导一次；每块只留该次载入的尾部 "
+                + EXPORT_BLOCK_LINES + " 行。\n"
+                + "\n\n---- 启动/载入阶段追踪（按载入分块，最近 " + EXPORT_BLOCKS + " 次） ----\n"
+                + traceBlocks
+                + "\n\n---- 内核阶段日志（native-stage.txt，尾部 128KB / "
+                + EXPORT_AUX_LINES + " 行） ----\n"
+                + (nativeStage.isEmpty() ? "（空）\n" : tailLines(nativeStage, EXPORT_AUX_LINES))
                 + "\n\n---- 内核崩溃快照（native-crash.txt） ----\n"
                 + (nativeCrash.isEmpty() ? "（空：这次不是信号崩溃，或者崩溃前没加载到库）\n" : nativeCrash)
-                + "\n\n---- 3DS 阶段（dp3ds-stage.txt，尾部 256KB） ----\n"
-                + (stage3ds.isEmpty() ? "（空：这次没走 3DS 内核）\n" : stage3ds)
-                + "\n\n---- 3DS 内核日志尾部（dualpane3ds_log.txt，Warning 以上，96KB） ----\n"
-                + (citraLog.isEmpty() ? "（空）\n" : citraLog)
-                + "\n\n---- NDS 内核日志尾部（melon-log.txt，96KB） ----\n"
-                + (melonLog.isEmpty() ? "（空：这次没走 NDS 内核）\n" : melonLog);
+                + "\n\n---- 3DS 阶段（dp3ds-stage.txt，尾部 256KB / "
+                + EXPORT_AUX_LINES + " 行） ----\n"
+                + (stage3ds.isEmpty() ? "（空：这次没走 3DS 内核）\n"
+                                      : tailLines(stage3ds, EXPORT_AUX_LINES))
+                + "\n\n---- 3DS 内核日志尾部（dualpane3ds_log.txt，Warning 以上，"
+                + EXPORT_AUX_LINES + " 行） ----\n"
+                + (citraLog.isEmpty() ? "（空）\n" : tailLines(citraLog, EXPORT_AUX_LINES))
+                + "\n\n---- NDS 内核日志尾部（melon-log.txt，" + EXPORT_AUX_LINES + " 行） ----\n"
+                + (melonLog.isEmpty() ? "（空：这次没走 NDS 内核）\n"
+                                     : tailLines(melonLog, EXPORT_AUX_LINES));
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("text/plain");
         intent.putExtra(Intent.EXTRA_TITLE, "dualpane-crash.txt");
         startActivityForResult(intent, REQ_CRASH_EXPORT);
+    }
+
+    /**
+     * 【0.1.191】按 LOAD-START 把主日志切块：只留最近 maxBlocks 次载入、每块尾部 maxLines 行。
+     * head 里会列出全部载入时刻（已经省略的也列出来、标「已省略」），这样一眼能看到
+     * 「这次一共跑了几款、哪款被挤掉了」。
+     *
+     * 起因：导出一直是按字节取尾部，各日志段刷新速度差几倍，谁刷得快谁把窗口吃掉。
+     * 0.1.190 那份回执里，动森第二次载入只剩 10 行正文，全被马里奥的帧日志挤没了。
+     */
+    private static String blockByLoad(String trace, int maxBlocks, int maxLines,
+                                      StringBuilder head) {
+        String[] lines = trace.split("\n", -1);
+        java.util.List<Integer> starts = new java.util.ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].contains("LOAD-START")) starts.add(i);
+        }
+        if (starts.isEmpty()) {
+            head.append("（没找到 LOAD-START：只保留尾部日志，无法按载入划分）\n");
+            return tailLines(trace, Math.max(1, maxBlocks * maxLines));
+        }
+        int keep = Math.min(maxBlocks, starts.size());
+        int from = starts.size() - keep;
+        head.append("共 ").append(starts.size()).append(" 次载入，保留最近 ").append(keep)
+                .append(" 次（每块最多尾部 ").append(maxLines).append(" 行）：\n");
+        for (int k = 0; k < starts.size(); k++) {
+            head.append("  [").append(k + 1).append("] ")
+                    .append(lines[starts.get(k)].trim());
+            if (k < from) head.append("   ← 已省略");
+            head.append('\n');
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int k = from; k < starts.size(); k++) {
+            int s = starts.get(k);
+            int e = (k + 1 < starts.size()) ? starts.get(k + 1) : lines.length;
+            int s2 = Math.max(s, e - maxLines);
+            sb.append("\n<<<< 第 ").append(k + 1).append(" 次载入 >>>\n");
+            if (s2 > s) sb.append("…（本块前 ").append(s2 - s).append(" 行省略）\n");
+            for (int i = s2; i < e; i++) {
+                sb.append(lines[i]).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 保留文本最后 maxLines 行（超出时在开头标出省略了多少行）。 */
+    private static String tailLines(String text, int maxLines) {
+        if (text == null || text.isEmpty()) return "";
+        String[] lines = text.split("\n", -1);
+        if (lines.length <= maxLines) return text;
+        StringBuilder sb = new StringBuilder();
+        sb.append("…（前 ").append(lines.length - maxLines).append(" 行省略）\n");
+        for (int i = lines.length - maxLines; i < lines.length; i++) {
+            sb.append(lines[i]).append('\n');
+        }
+        return sb.toString();
     }
 
     /**
@@ -4855,6 +4929,19 @@ public class MainActivity extends Activity {
         intent.setType("*/*");
         // 侧载 CIA 的 MIME 各家报得乱七八糟（application/octet-stream / 空 / 甚至 text/plain），
         // 这里不限制类型，选完由 installCiaFromUri 自己判是不是真 CIA。
+        //
+        // 【0.1.191】起点落在上次安装时选中的那个文件所在目录：补丁/DLC 通常在网盘下载目录里，
+        // 每次都回系统默认位置就等于每次重新翻一遍。传 document uri（不是目录 uri）是因为
+        // SAF 没有稳定接口从文件反推父目录，而选择器拿到文件 uri 会落在它所在的文件夹。
+        Uri last = RomStore.ciaLast(this);
+        if (last != null) {
+            // 常量名直接用字面值：Intent.EXTRA_INITIAL_URI（=android.provider.extra.INITIAL_URI）
+            // 在部分 android.jar（compileSdk 的 stub）里没暴露，编译期会「找不到符号」。
+            intent.putExtra("android.provider.extra.INITIAL_URI", last);
+            BootTrace.stage(this, "安装：起点=" + last + " source=last");
+        } else {
+            BootTrace.stage(this, "安装：起点=系统默认 source=default");
+        }
         startActivityForResult(intent, REQ_CIA_INSTALL);
     }
 
@@ -4936,6 +5023,19 @@ public class MainActivity extends Activity {
                 }
                 String text = (errorText != null) ? errorText : Emulator3DS.installStatusText(r);
                 if (r == 0) {
+                    // 【0.1.191】装成功后把这次选中的位置记下来，下次选择器直接停在这儿。
+                    // 同时释放上一条持久权限：SAF 的持久 uri 有配额（每 provider 约 128 条），
+                    // 每装一个新 CIA 就多一条，攒久了会让后续授权直接失败。
+                    Uri prev = RomStore.ciaLast(this);
+                    if (prev != null && !prev.equals(uri)) {
+                        try {
+                            getContentResolver().releasePersistableUriPermission(prev,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    RomStore.saveCiaLast(this, uri);
+                    BootTrace.stage(this, "安装：记住起点=" + uri);
                     text += "\n\n重新载入游戏后生效。"
                             + "\n· 更新包：载入时会自动用新版本的程序与资源"
                             + "\n· DLC：需要游戏本身支持读取（部分游戏无效果）";

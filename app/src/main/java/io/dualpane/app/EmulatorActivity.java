@@ -199,6 +199,14 @@ public class EmulatorActivity extends Activity {
     /** 顶部提示条的临时文案（自动降档等），到点自动回到常规「帧 N」 */
     private String notice;
     private long noticeUntil;
+    /** 【0.1.191】冷编译说明条：全黑时告诉用户「正在准备画面」，不是卡死 */
+    private TextView compileNotice;
+    /** 上一次「帧号真的变了」的时刻；帧不涨才是卡住的判据（画面静止但内核在跑不算） */
+    private long lastFrameAdvanceMs;
+    /** 本轮「帧停止推进」的起点，归零表示已经恢复 */
+    private long stallSince;
+    /** 编译状态轮询计数（每 8 个 tick 查一次内核，约 130ms） */
+    private int compilePollTick;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -212,6 +220,7 @@ public class EmulatorActivity extends Activity {
                 // generationId 缓存纹理，直接复用会永远停在第一帧（真机全黑）。
                 if (f != lastShown) {
                     lastShown = f;
+                    lastFrameAdvanceMs = SystemClock.uptimeMillis();
                     // 0.1.91：走「活图」，不再每帧新建 Bitmap（NDS 196KB/屏、3DS 最高 3.5MB/屏，
                     // 60fps 双屏的分配量足以把 GC 抖动带进帧时间）。拿不到 genId 通知时自动退回拷贝。
                     Bitmap t = c.snapshotLive(topSid);
@@ -242,6 +251,8 @@ public class EmulatorActivity extends Activity {
                     // 0.1.113：角标每 15 帧（约 0.25s）探一次，内部还有 0.5s 节流，
                     // 文字只在数值真的变了才 setText，避免 60fps 下白刷 UI。
                     if (f % 15 == 0) updateFpsOverlay();
+                    // 【0.1.191】冷编译 / 疑似卡死两态提示（内部约 130ms 一次）
+                    if ((++compilePollTick % 8) == 0) updateCompileNotice();
                     // 0.1.144+lib26：掉帧守卫（内部 1 秒一次，几乎不占时间）
                     autoQualityGuard();
                 }
@@ -265,6 +276,57 @@ public class EmulatorActivity extends Activity {
             ui.postDelayed(this, 16);
         }
     };
+
+    /**
+     * 【0.1.191】冷编译 / 疑似卡死两态提示。
+     *
+     * 判据刻意不是「画面黑」——两种情况都黑，但性质完全相反：
+     *   帧号还在涨          → 正常（游戏静止画面但内核在跑，不打扰）
+     *   帧停了≥1s 且内核在编 → 首次启动在编着色器，告诉用户「已处理 N 个 / 已等待 X 秒」
+     *   帧停了≥90s 且没在编 → 这才是真卡住（马里奥那种 guest 死锁就是这一类）
+     * 「在编」来自内核的 g_compile_active，只有程序真的卡在 Create()/Link() 时才为真。
+     */
+    private void updateCompileNotice() {
+        long now = SystemClock.uptimeMillis();
+        long idle = now - lastFrameAdvanceMs;
+        if (idle < 900) {
+            stallSince = 0;
+            if (compileNotice.getVisibility() != View.GONE) {
+                compileNotice.setVisibility(View.GONE);
+            }
+            return;
+        }
+        if (stallSince == 0) stallSince = now - idle;
+        if (!(core instanceof Emulator3DS)) {
+            if (compileNotice.getVisibility() != View.GONE) {
+                compileNotice.setVisibility(View.GONE);
+            }
+            return;
+        }
+        long[] st = Emulator3DS.compileState();
+        boolean compiling = st != null && st[0] == 1;
+        long total = st != null ? st[2] : 0;
+        long waited = now - stallSince;
+        if (compiling) {
+            if (waited < 1000) return;   // 刚黑一下，不值得弹字
+            showCompileNotice("首次启动正在准备画面（编译图形程序）\n已处理 " + total
+                    + " 个 · 已等待 " + (waited / 1000) + " 秒\n只需一次，之后启动会快很多，请勿退出");
+        } else if (waited >= 90000) {
+            showCompileNotice("已 " + (waited / 1000)
+                    + " 秒没有画面更新\n可能已停止响应：退回库页后可导出日志反馈");
+        } else if (compileNotice.getVisibility() != View.GONE) {
+            compileNotice.setVisibility(View.GONE);
+        }
+    }
+
+    private void showCompileNotice(String text) {
+        if (!text.contentEquals(compileNotice.getText())) {
+            compileNotice.setText(text);
+        }
+        if (compileNotice.getVisibility() != View.VISIBLE) {
+            compileNotice.setVisibility(View.VISIBLE);
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -332,6 +394,24 @@ public class EmulatorActivity extends Activity {
 
         // 尺寸一变就重排（横竖切换、系统栏收起都走这里）
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> layoutScreens());
+
+        // 【0.1.191】冷编译说明条。3DS 首次启动要同步编上百个 GL 程序，屏幕会全黑十几秒、
+        // 一点提示都没有 —— 用户会当成故障直接关掉。判据不是「黑」，而是内核侧
+        // 「此刻确实卡在 Create()/Link()」（g_compile_active）；马里奥那种 guest 死锁
+        // 也是全黑，但那时一个程序都不编，走的是另一句话。
+        compileNotice = new TextView(this);
+        compileNotice.setTextSize(13f);
+        compileNotice.setTextColor(0xFFEFF6F0);
+        compileNotice.setGravity(Gravity.CENTER);
+        compileNotice.setBackgroundColor(0xCC20262B);
+        compileNotice.setPadding(dp(14), dp(10), dp(14), dp(10));
+        compileNotice.setVisibility(View.GONE);
+        FrameLayout.LayoutParams cnLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        cnLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        cnLp.topMargin = dp(72);
+        root.addView(compileNotice, cnLp);
+        lastFrameAdvanceMs = SystemClock.uptimeMillis();
 
         // 0.1.62：方向标记层（只在按键编辑时出现，给十字/摇杆标 上/下/左/右）
         dirLabels = new DirLabels(this);
