@@ -60,6 +60,15 @@ public class EmulatorActivity extends Activity {
     private boolean lastMainBottom = false;
     private int lastClientCount = -1;
     private long lastGeomSig = -1L;
+    /**
+     * 【0.1.190】「布局:」诊断行的节流状态。
+     * 这一行原来每次 layoutScreens() 都写；真机现场里同一句刷了 654 行、把 native-stage.txt
+     * 尾部 128KB 整段占满，NDS 的帧/吞吐/看门狗行全被挤出可读窗口（FF3 那次现场就是这么丢的）。
+     * 现在：几何一变立刻写；几何没变只累计，最多 5 秒落一行带「同上 ×N」的心跳。
+     */
+    private String lastLayoutNote;
+    private int layoutNoteDup;
+    private long layoutNoteMs;
 
     // ---- 0.1.62 调整：多级菜单 / 拖动摆放 / 按键编辑 ----
     /** 拖动摆放：-1 不拖，0 上屏，1 下屏 */
@@ -790,7 +799,7 @@ public class EmulatorActivity extends Activity {
             int[] px1 = new int[]{Math.round(logicOx + AdjustBus.rx[1] * sx),
                     Math.round(logicOy + AdjustBus.ry[1] * sy),
                     Math.round(AdjustBus.rw[1] * sx), Math.round(AdjustBus.rh[1] * sy)};
-            EmulatorCore.stageNote("布局: 模式=" + DisplayProfile.name(mode)
+            String note = "布局: 模式=" + DisplayProfile.name(mode)
                     + " 视口=" + W + "x" + H
                     + " 缩放‰=" + (int) (sx * 1000f)
                     + " 上逻辑=" + AdjustBus.rx[0] + "," + AdjustBus.ry[0] + ","
@@ -800,7 +809,21 @@ public class EmulatorActivity extends Activity {
                     + " | 下逻辑=" + AdjustBus.rx[1] + "," + AdjustBus.ry[1] + ","
                     + AdjustBus.rw[1] + "," + AdjustBus.rh[1]
                     + " 下像素=" + px1[0] + "," + px1[1] + "," + px1[2] + "," + px1[3]
-                    + " 下位图=" + (bb == null ? "-" : bb.getWidth() + "x" + bb.getHeight()));
+                    + " 下位图=" + (bb == null ? "-" : bb.getWidth() + "x" + bb.getHeight());
+            // 【0.1.190】节流：几何没变就不逐次写（原来一次重排一行，5 分钟就能把尾部窗口占满）
+            long nowMs = android.os.SystemClock.uptimeMillis();
+            if (note.equals(lastLayoutNote)) {
+                layoutNoteDup++;
+                if (nowMs - layoutNoteMs >= 5000) {
+                    layoutNoteMs = nowMs;
+                    EmulatorCore.stageNote(note + " | 同上 ×" + layoutNoteDup);
+                }
+            } else {
+                lastLayoutNote = note;
+                layoutNoteDup = 0;
+                layoutNoteMs = nowMs;
+                EmulatorCore.stageNote(note);
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -1001,6 +1024,13 @@ public class EmulatorActivity extends Activity {
 
     private void setRect(View v, int x, int y, int w, int h) {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+        // 【0.1.190】几何没变就别再 setLayoutParams：那会 requestLayout，而 root 上挂着
+        // addOnLayoutChangeListener(→layoutScreens)，等于「重排 → 再请求重排」，是日志洪泛
+        // 与无谓重排的放大器。原位复习：0.1.187 那次「654 次重排」待查项就是这条。
+        if (lp != null && lp.width == w && lp.height == h && lp.leftMargin == x
+                && lp.topMargin == y && lp.gravity == (Gravity.TOP | Gravity.START)) {
+            return;
+        }
         if (lp == null) lp = new FrameLayout.LayoutParams(w, h);
         lp.width = w;
         lp.height = h;

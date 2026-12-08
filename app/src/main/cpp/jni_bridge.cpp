@@ -85,6 +85,21 @@ static std::atomic<bool> gDogStarted{false};
 // gNds 被销毁时先关这个闸，避免看门狗线程踩到已释放的 NDS 对象（那条线程读 ARM9/SPI 寄存器）
 static std::atomic<bool> gDogActive{false};
 
+// 【0.1.190】看门狗扩到「整次跑帧」。
+// FF3 的现场（crash_11）给了一个反例：stage=emu-slow、单次 stepFrame 12667ms、fps 还有 60、
+// 内核 3.7ms —— 说明内核帧一直在推进，卡的是 RunFrame 之外的那一段（回拷 / 回传 / 收尾），
+// 而 0.1.188 的看门狗只盯「RunFrame 有没有返回」，所以一行现场都没吐出来。
+// 这里改记「nativeRunFrame 入口墙钟 + 当前阶段」，并给整帧分段计时。
+//   阶段：0 入口 / 1 内核循环(RunFrame) / 2 回拷(readPixels) / 3 回传(SetIntArrayRegion) / 4 收尾
+static std::atomic<uint64_t> gDogStepMs{0};   // 本次 nativeRunFrame 入口墙钟（0 = 不在帧内）
+static std::atomic<int> gDogPhase{0};
+static const char* const kDogPhaseName[5] = {"入口", "内核循环", "回拷", "回传", "收尾"};
+
+static const char* dogPhaseName(int p)
+{
+    return (p >= 0 && p < 5) ? kDogPhaseName[p] : "未知";
+}
+
 static uint64_t dogNowMs()
 {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -97,12 +112,18 @@ extern "C" void dp_stage_line(const char* line);
 static void dogTick()
 {
     if (!gNds || !gDogActive.load(std::memory_order_acquire)) return;
-    const uint64_t lastMs = gDogProgMs.load(std::memory_order_relaxed);
-    if (lastMs == 0) return;               // 还没跑出第一帧，不算卡
-    const uint64_t gap = dogNowMs() - lastMs;
-    if (gap < 3000) return;
-    static uint64_t lastDump = 0;
     const uint64_t now = dogNowMs();
+    const uint64_t lastMs = gDogProgMs.load(std::memory_order_relaxed);
+    const uint64_t stepMs = gDogStepMs.load(std::memory_order_relaxed);
+    // 【0.1.190】两个口径取大者：
+    //   gap     = RunFrame 多久没返回过（抓「内核跑帧里面卡住」）
+    //   inFrame = 本次 nativeRunFrame 已经卡了多久（抓「跑帧之外卡住」，FF3 那种）
+    const uint64_t gap = (lastMs == 0) ? 0 : now - lastMs;
+    const uint64_t inFrame = (stepMs == 0) ? 0 : now - stepMs;
+    const uint64_t worst = gap > inFrame ? gap : inFrame;
+    if (lastMs == 0 && stepMs == 0) return;   // 还没跑过帧，不算卡
+    if (worst < 3000) return;
+    static uint64_t lastDump = 0;
     if (lastDump != 0 && now - lastDump < 2000) return;   // 卡死期间每 2 秒一行
     lastDump = now;
 
@@ -112,10 +133,12 @@ static void dogTick()
         const u32 v = gPc9Ring[(gPc9RingAt + 7 - i) & 7];
         o += std::snprintf(ring + o, sizeof(ring) - o, "%08X%s", v, i < 3 ? ">" : "");
     }
-    char b[320];
+    char b[360];
     std::snprintf(b, sizeof(b),
-                  "NDS 卡死现场：帧=%llu 无进展=%llums PC=%08X PC变化=%u SPI=%04X 环=%s",
+                  "NDS 卡死现场：帧=%llu 整帧已卡=%llums 阶段=%s RunFrame无进展=%llums "
+                  "PC=%08X PC变化=%u SPI=%04X 环=%s",
                   static_cast<unsigned long long>(gDogProgFrame.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(inFrame), dogPhaseName(gDogPhase.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(gap),
                   static_cast<unsigned>((u32)gNds->ARM9.R[15]),
                   static_cast<unsigned>(gPc9Changes.load(std::memory_order_relaxed)),
@@ -142,8 +165,49 @@ static void ndsDrop()
 {
     gDogActive.store(false, std::memory_order_release);
     gDogProgMs.store(0);
+    gDogStepMs.store(0);
     gNds.reset();
 }
+
+// 【0.1.190】看门狗扩到「整次跑帧」的现场口径，相关状态见文件前面的 gDogStepMs 一节。
+
+/// 进/出整帧的 RAII 标记：任何一条 return（含出错提前返回）都会把「在帧内」清掉，
+/// 否则看门狗会把「正常空闲」误判成卡死。
+struct DogStepScope {
+    DogStepScope() { gDogStepMs.store(dogNowMs(), std::memory_order_relaxed); }
+    ~DogStepScope() {
+        gDogStepMs.store(0, std::memory_order_relaxed);
+        gDogPhase.store(0, std::memory_order_relaxed);
+    }
+};
+
+/// 整帧分段计时：只在慢帧（≥100ms）落一行，正常 60fps 一行都不产生。
+/// 时间戳由调用方在阶段切换处打（t1 = 内核循环结束，t2 = 回拷结束）。
+struct FrameSegReporter {
+    uint64_t t0 = dogNowMs();
+    uint64_t t1 = 0;
+    uint64_t t2 = 0;
+    uint32_t frame = 0;
+    ~FrameSegReporter() {
+        const uint64_t t3 = dogNowMs();
+        const uint64_t total = t3 - t0;
+        if (total < 100) return;
+        static thread_local uint64_t lastLog = 0;
+        if (lastLog != 0 && t3 - lastLog < 500) return;
+        lastLog = t3;
+        const uint64_t kernelMs = t1 ? t1 - t0 : 0;
+        const uint64_t readMs = (t1 && t2) ? t2 - t1 : 0;
+        const uint64_t restMs = t3 - (t2 ? t2 : (t1 ? t1 : t0));
+        char b[256];
+        std::snprintf(b, sizeof(b),
+                      "NDS 帧分段：总=%llums 内核=%llu 回拷=%llu 其余=%llu 内核帧=%u",
+                      static_cast<unsigned long long>(total),
+                      static_cast<unsigned long long>(kernelMs),
+                      static_cast<unsigned long long>(readMs),
+                      static_cast<unsigned long long>(restMs), static_cast<unsigned>(frame));
+        dp_stage_line(b);
+    }
+};
 
 /** 给别的编译单元（platform_android.cpp 的 SignalStop）落一行阶段日志用。 */
 extern "C" void dp_stage_line(const char* line);
@@ -1347,6 +1411,12 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
     std::unique_lock<std::mutex> lock(gNdsLock);
     if (!gNds) return -1;
 
+    // 【0.1.190】整帧级看门狗 + 分段计时：任何一条 return 都会由 RAII 把「在帧内」清掉。
+    DogStepScope dog_scope;
+    FrameSegReporter seg;
+    seg.frame = gFrame;
+    gDogPhase.store(1, std::memory_order_relaxed);   // 1 = 内核循环
+
 #if DP_HAS_GL
     // RunFrame 里的 GL 渲染命令必须在属主的上下文里发，否则全部落空、纹理永不写入。
     // emu-clock 线程第一次进来会建共享上下文；之后每帧复用同一个，渲染与 readPixels 同上下文可见。
@@ -1402,6 +1472,8 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
         ApplyFrozen();
     }
     gFrame += static_cast<u32>(turbo);
+    seg.t1 = dogNowMs();                              // 内核循环结束
+    gDogPhase.store(2, std::memory_order_relaxed);   // 2 = 回拷
 
 #if DP_HAS_GL
     if (gGl) {
@@ -1427,6 +1499,8 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
         }
         if (!readGlScreen(tex, 0, w, h, tTopGL.data(), tTopGL.size())) return -1;
         if (!readGlScreen(tex, 1, w, h, tBottomGL.data(), tBottomGL.size())) return -1;
+        seg.t2 = dogNowMs();                          // 回拷结束
+        gDogPhase.store(3, std::memory_order_relaxed);   // 3 = 回传
 
         // 【0.1.187 诊断】把「框一样大、画面却一上一下」量化成行数。
         // 只要黑边是「焊在帧里」的，两屏就会出现不对称的顶黑/底黑；
@@ -1507,6 +1581,8 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
     }
     env->SetIntArrayRegion(jTop, 0, count, tTop.data());
     env->SetIntArrayRegion(jBottom, 0, count, tBottom.data());
+    seg.t2 = dogNowMs();                              // 软渲染路径：拷贝结束（回拷≈0）
+    gDogPhase.store(3, std::memory_order_relaxed);
     ndsCpuProbe(tTop.data(), gFrame);
     dpFreezeWatch(tTop.data(), gFrame);
 
