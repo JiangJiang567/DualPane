@@ -74,6 +74,77 @@ static std::atomic<u32> gPc9Max{0};
 static u32 gPc9Ring[8] {};
 static u32 gPc9RingAt = 0;
 
+// 【0.1.188】NDS 帧级卡死看门狗。
+// 病根：以前所有探针都写在「执行出口」（一次 RunFrame 返回后才落盘），
+// 一旦某次 RunFrame 自己卡进去（FF3 片头 CG、塞尔达放船动画这类），出口永远到不了，
+// 日志里就什么都捞不到。这里改成由另一条独立线程盯着「帧有没有推进」，
+// 卡住期间照样每 2 秒吐一行现场，PC / SPI / 帧号都能看到。
+static std::atomic<uint64_t> gDogProgMs{0};     // 最近一次出帧的墙钟（毫秒）
+static std::atomic<uint64_t> gDogProgFrame{0};  // 最近一次出帧的帧号
+static std::atomic<bool> gDogStarted{false};
+// gNds 被销毁时先关这个闸，避免看门狗线程踩到已释放的 NDS 对象（那条线程读 ARM9/SPI 寄存器）
+static std::atomic<bool> gDogActive{false};
+
+static uint64_t dogNowMs()
+{
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+}
+
+extern "C" void dp_stage_line(const char* line);
+
+static void dogTick()
+{
+    if (!gNds || !gDogActive.load(std::memory_order_acquire)) return;
+    const uint64_t lastMs = gDogProgMs.load(std::memory_order_relaxed);
+    if (lastMs == 0) return;               // 还没跑出第一帧，不算卡
+    const uint64_t gap = dogNowMs() - lastMs;
+    if (gap < 3000) return;
+    static uint64_t lastDump = 0;
+    const uint64_t now = dogNowMs();
+    if (lastDump != 0 && now - lastDump < 2000) return;   // 卡死期间每 2 秒一行
+    lastDump = now;
+
+    char ring[48] = {};
+    int o = 0;
+    for (int i = 0; i < 4 && o < 44; i++) {
+        const u32 v = gPc9Ring[(gPc9RingAt + 7 - i) & 7];
+        o += std::snprintf(ring + o, sizeof(ring) - o, "%08X%s", v, i < 3 ? ">" : "");
+    }
+    char b[320];
+    std::snprintf(b, sizeof(b),
+                  "NDS 卡死现场：帧=%llu 无进展=%llums PC=%08X PC变化=%u SPI=%04X 环=%s",
+                  static_cast<unsigned long long>(gDogProgFrame.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(gap),
+                  static_cast<unsigned>((u32)gNds->ARM9.R[15]),
+                  static_cast<unsigned>(gPc9Changes.load(std::memory_order_relaxed)),
+                  static_cast<unsigned>(gNds->SPI.ReadCnt()), ring);
+    dp_stage_line(b);
+}
+
+static void dogEnsureStarted()
+{
+    if (gDogStarted.exchange(true)) return;
+    std::thread([]() {
+        while (true) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            try {
+                dogTick();
+            } catch (...) {
+            }
+        }
+    }).detach();
+}
+
+/// 【0.1.188】统一销毁入口：先关看门狗闸门，再释放内核对象。
+static void ndsDrop()
+{
+    gDogActive.store(false, std::memory_order_release);
+    gDogProgMs.store(0);
+    gNds.reset();
+}
+
 /** 给别的编译单元（platform_android.cpp 的 SignalStop）落一行阶段日志用。 */
 extern "C" void dp_stage_line(const char* line);
 
@@ -513,7 +584,7 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
     gError.clear();
     // 新内核建之前先把旧的放掉：旧对象里还压着整份 ROM（改动后 128MB 起步），
     // 连续重载几次就会把内存吃干净
-    gNds.reset();
+    ndsDrop();
 
     try
     {
@@ -558,6 +629,11 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
         nstage("parse-rom 完成");
 
         gNds = std::make_unique<melonDS::NDS>();
+        // 【0.1.188】内核对象就绪：打开看门狗闸门并起监视线程（只起一次）。
+        gDogActive.store(true, std::memory_order_release);
+        gDogProgMs.store(0);
+        gDogProgFrame.store(0);
+        dogEnsureStarted();
         nstage("NDS 对象创建完成");
         // 【0.1.154】兼容模式：关掉 JIT。放到 Reset 之前，后面所有执行都走解释器。
         if (!gWantJit) {
@@ -706,7 +782,7 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
         setError("内核初始化抛出未知异常");
         nstage("异常 unknown");
     }
-    gNds.reset();
+    ndsDrop();
     return false;
 }
 
@@ -1288,6 +1364,10 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
                               : 1;
     for (int i = 0; i < turbo; ++i) {
         gNds->RunFrame();
+        // 【0.1.188】看门狗心跳：这次 RunFrame 真的返回了才算「有进展」。
+        // 卡在 RunFrame 里面时这里不会执行，2 秒后看门狗线程就会替我们把现场写出来。
+        gDogProgMs.store(dogNowMs(), std::memory_order_relaxed);
+        gDogProgFrame.store(gFrame + static_cast<u32>(i), std::memory_order_relaxed);
         // 【0.1.151】ARM9 PC 变化计数：JIT 下 R[15] 只在块入口刷新，单点采样可能
         // 长期停在同一个块首（看起来像死机其实在跑）。这里每帧对比一次，
         // 累计「PC 变过多少次」——为 0 才是真卡死，几十万就是画面层的锅。
@@ -2001,7 +2081,7 @@ Java_io_dualpane_app_EmulatorCore_nativeStop(JNIEnv*, jobject)
     // 这里的 Stop() 是「主动释放」，会落一行 signal-stop 原因=External，属正常噪声
     nstage("释放内核：主动停止");
     if (gNds) gNds->Stop();
-    gNds.reset();
+    ndsDrop();
 #if DP_HAS_GL
     if (gReadFbo) {
         glDeleteFramebuffers(1, &gReadFbo);
