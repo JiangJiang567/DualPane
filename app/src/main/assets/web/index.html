@@ -227,8 +227,29 @@
            : (params.get('mode') || localStorage.getItem('dp.mode') || 'top');
   let taps = 0;
 
+  // 【0.1.192·B】流断了统一走退避重连：3 → 6 → 12 → 24 → 30 秒封顶。
+  // 以前 onerror 里 800ms 就换一次 src，主机那边旧连接还没回收就又来一条，
+  // 重连越快越把配额吃满（撞到上限后所有新流都被拒，只能重启 App 才好）。
+  // 现在慢下来，配合服务端的「同 cid+sid 顶掉旧流」就能自己恢复。
+  // 还有一条：配额满时主机回的是「200 + 一张 480×270 的提示图」，浏览器不会报错，
+  // 只能按尺寸认出来（真画面不可能是 480×270），认出来照样退避重试。
+  let recTry = 0, recTimer = 0;
+  function scheduleReconnect() {
+    if (recTimer) return;
+    const wait = Math.min(30000, 3000 * Math.pow(2, Math.min(recTry, 4)));
+    recTry++;
+    hud.textContent = '串流中断，' + Math.round(wait / 1000) + ' 秒后重连（第 ' + recTry + ' 次）';
+    recTimer = setTimeout(() => {
+      recTimer = 0;
+      setMode(mode);
+    }, wait);
+  }
+
   function streamUrl(sid) {
-    let u = '/stream?sid=' + encodeURIComponent(sid) + '&t=' + Date.now();
+    // 【0.1.192】带上 cid：主机按「同 cid+sid 只留最新一条流」去重，
+    // 页面重连时旧连接会被主机主动顶掉，配额不会被残留连接吃掉。
+    let u = '/stream?sid=' + encodeURIComponent(sid)
+          + '&cid=' + encodeURIComponent(CID) + '&t=' + Date.now();
     if (lastTw > 0) u += '&w=' + lastTw + '&h=' + lastTh;
     return u;
   }
@@ -584,16 +605,20 @@
     });
     el.addEventListener('pointerup', ev => post('up', ev));
     el.addEventListener('pointercancel', ev => post('up', ev));
-    el.addEventListener('error', () => {
-      hud.textContent = '串流中断，正在重连…';
-      setTimeout(() => setMode(mode), 800);
-    });
+    el.addEventListener('error', () => scheduleReconnect());
   }
 
-  // 断线重连：MJPEG 断开后浏览器不会自动重连
+  // 断线重连：MJPEG 断开后浏览器不会自动重连（0.1.192 起统一走退避，不再每 3 秒硬打）
   setInterval(() => {
-    if (img.complete && img.naturalWidth === 0) img.src = streamUrl(mode === 'bottom' ? BOT_SID : TOP_SID);
-    if (bottomImg.style.display !== 'none' && bottomImg.complete && bottomImg.naturalWidth === 0) bottomImg.src = streamUrl(BOT_SID);
+    if (img.complete && img.naturalWidth === 0) { scheduleReconnect(); return; }
+    if (bottomImg.style.display !== 'none'
+        && bottomImg.complete && bottomImg.naturalWidth === 0) { scheduleReconnect(); return; }
+    // 配额已满的提示图（480×270）：主机还活着，只是暂时排不上队
+    if (img.complete && img.naturalWidth === 480 && img.naturalHeight === 270) {
+      scheduleReconnect();
+      return;
+    }
+    if (img.complete && img.naturalWidth > 0) recTry = 0;
   }, 3000);
 
   // ---- 画面调整（0.1.63，上游 custom_ 模型）：主机改完，这里轮询 GET 自动跟随 ----

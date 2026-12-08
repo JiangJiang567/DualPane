@@ -99,19 +99,29 @@ public final class MjpegServer {
     private static final class Conn {
         final Socket socket;
         final InputStream in;
+        /** 【0.1.192】这条流属于哪台副屏（页面 ?cid=）与哪块屏（sid），同 cid+sid 只留最新一条 */
+        final String cid;
+        final String sid;
         /** 大于 0 = 正卡在 write/flush 里（毫秒时间戳），写完清 0 */
         volatile long writingSince;
 
-        Conn(Socket s, InputStream i) {
+        Conn(Socket s, InputStream i, String c, String sd) {
             socket = s;
             in = i;
+            cid = c == null ? "" : c;
+            sid = sd == null ? "" : sd;
         }
     }
 
     private final java.util.Set<Conn> conns =
             java.util.Collections.newSetFromMap(new ConcurrentHashMap<Conn, Boolean>());
-    /** 同时在线推流上限：超了直接 503，别让反复重连把计数堆成两位数 */
-    private static final int MAX_STREAM_CLIENTS = 6;
+    /**
+     * 同时在线推流上限。0.1.192：6 → 12。
+     * 6 的时候只要有两三块屏 + 几次重连残留就顶满，顶满后所有新流一律被拒，
+     * 表现就是「副屏一直转『正在重连』」，而且只有重启 App 能救。
+     * 去重（同 cid+sid 顶掉旧的）才是治本的，这个数只是兜底。
+     */
+    private static final int MAX_STREAM_CLIENTS = 12;
     /** 一次 write+flush 卡超过这么久 = 对端已经死了（半开连接），关掉它 */
     private static final long STUCK_WRITE_MS = 8000;
     private final AtomicLong lastTouchAt = new AtomicLong(0);
@@ -710,9 +720,10 @@ public final class MjpegServer {
                     respond(out, ct, data);
                 }
             } else if (path.startsWith("/stream")) {
-                // 连流时顺手带上副屏的像素宽高（/stream?sid=..&w=..&h=..），出第一帧就是对的分辨率
+                // 连流时顺手带上副屏的像素宽高（/stream?sid=..&w=..&h=..），出第一帧就是对的分辨率；
+                // 0.1.192 起还带 cid，服务端据此把同一台副屏的旧流顶掉
                 noteViewport(path);
-                streamMjpeg(socket, out, in, resolveSid(path));
+                streamMjpeg(socket, out, in, resolveSid(path), queryParam(path, "cid"));
             } else if (path.startsWith("/api/time")) {
                 // 0.1.138：给副屏做时钟对齐（延迟标尺/音画同步都靠它）
                 respond(out, "text/plain; charset=utf-8",
@@ -879,11 +890,83 @@ public final class MjpegServer {
         }
     }
 
-    private void streamMjpeg(Socket socket, OutputStream out, InputStream in, String sid)
-            throws Exception {
+    /** 同时在线推流的上限（主机端设置页拿它显示「N / 上限 条」）。 */
+    static int maxStreamClients() {
+        return MAX_STREAM_CLIENTS;
+    }
+
+    /**
+     * 【0.1.192】把某台副屏占着的流连接全部关掉（踢设备时用）。
+     * 只关连接不动 devices 表 —— 由 {@link Devices#kick} 负责。
+     */
+    static void closeStreamsForCid(String cid) {
+        if (cid == null || cid.isEmpty()) return;
+        MjpegServer s = instance;
+        if (s == null) return;
+        for (Conn c : s.conns) {
+            if (cid.equals(c.cid)) s.closeQuietly(c.socket, "踢设备释放流");
+        }
+    }
+
+    /** 配额满时回给副屏的那张提示图（480×270，页面按尺寸认得出来并退避重试）。 */
+    private byte[] buildBusyJpeg() {
+        int busy = clients.get();
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
+                480, 270, android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+            c.drawColor(0xFF101418);
+            android.graphics.Paint p = new android.graphics.Paint(
+                    android.graphics.Paint.ANTI_ALIAS_FLAG);
+            p.setColor(0xFFEFF6F0);
+            p.setTextSize(24f);
+            c.drawText("推流连接数已满（" + busy + "/" + MAX_STREAM_CLIENTS + "）", 24, 108, p);
+            p.setTextSize(19f);
+            p.setColor(0xFF9FD9A8);
+            c.drawText("稍后会自动重试；也可在主机端", 24, 146, p);
+            c.drawText("「设备与推流」里踢掉闲置设备", 24, 174, p);
+            p.setTextSize(16f);
+            p.setColor(0xFF8FA0AA);
+            c.drawText("DualPane 0.1.192", 24, 246, p);
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, bos);
+            return bos.toByteArray();
+        } finally {
+            bmp.recycle();
+        }
+    }
+
+    private void streamMjpeg(Socket socket, OutputStream out, InputStream in, String sid,
+                            String cid) throws Exception {
+        // 【0.1.192·A】同一台副屏的同一块屏，只保留最新一条流。
+        //
+        // 以前这里是「连接只进不出」：页面每次 onerror 立刻换 img.src 重连，旧 socket 在
+        // 服务端还挂着（画面静止时不写数据，reaper 的读探测也读不到 EOF），于是重连一次
+        // 就多占一条配额；攒满 MAX_STREAM_CLIENTS 之后，所有新流一律被拒 —— 副屏永远停在
+        // 「串流中断，正在重连」，只有重启 App 能恢复。这就是「又连不上」的真正机理。
+        //
+        // 按 cid+sid 去重（不是纯 cid）：both 模式一台副屏会同时开上下两条流，不能互相顶掉。
+        if (cid != null && !cid.isEmpty()) {
+            for (Conn c : conns) {
+                if (cid.equals(c.cid) && sid.equals(c.sid)) {
+                    closeQuietly(c.socket, "同 cid+sid 顶掉旧流");
+                }
+            }
+            // 被顶掉的连接是在写异常时才把计数减回去的，给它几十毫秒退出，避免刚顶完又判满
+            for (int i = 0; i < 20 && clients.get() >= MAX_STREAM_CLIENTS; i++) {
+                Thread.sleep(5);
+            }
+        }
         if (clients.get() >= MAX_STREAM_CLIENTS) {
-            out.write(("HTTP/1.1 503 Service Unavailable\r\n"
-                    + "Content-Length: 21\r\nConnection: close\r\n\r\nstream clients too many").getBytes(StandardCharsets.UTF_8));
+            // 【0.1.192·C】配额满不要回纯文本：`<img>` 解不出图就会 onerror → 立刻重连 →
+            // 又占一条 → 无限风暴。回一张提示图（200 + JPEG），页面按尺寸认出来后走退避重试。
+            byte[] busy = buildBusyJpeg();
+            out.write(("HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: image/jpeg\r\n"
+                    + "Content-Length: " + busy.length + "\r\n"
+                    + "Cache-Control: no-store\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            out.write(busy);
             out.flush();
             return;
         }
@@ -891,7 +974,7 @@ public final class MjpegServer {
                 + "Content-Type: multipart/x-mixed-replace; boundary=dpframe\r\n"
                 + "Cache-Control: no-cache, no-store\r\n"
                 + "Connection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-        Conn conn = new Conn(socket, in);
+        Conn conn = new Conn(socket, in, cid, sid);
         conns.add(conn);
         clients.incrementAndGet();
         try {

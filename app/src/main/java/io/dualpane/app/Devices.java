@@ -98,6 +98,9 @@ final class Devices {
         map.remove(id);
         blocked.put(id, System.currentTimeMillis() + BLOCK_MS);
         WebRtcBridge.closeKey(id);   // 副屏页的 cid 就是设备 id
+        // 【0.1.192】踢设备必须连它占的 MJPEG 流一起放掉，否则配额还挂着：
+        // 用户踢了「在线设备」却依旧是「推流连接数已满」，等于没踢。
+        MjpegServer.closeStreamsForCid(id);
         return "{\"ok\":true}";
     }
 

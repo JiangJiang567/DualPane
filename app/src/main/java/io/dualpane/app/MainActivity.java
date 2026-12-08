@@ -4143,9 +4143,8 @@ public class MainActivity extends Activity {
         urlText.setText(info.toString());
 
         if (deviceText != null) {
-            int n = server == null ? 0 : server.clientCount();
-            deviceText.setText(n == 0 ? "在线设备：无（电视/手机打开上面的地址即可）"
-                    : "在线设备：" + n + " 台");
+            // 设备数 / 推流条数统一由 refreshDeviceLabel 写，避免两处文案在 500ms 轮询里互相覆盖
+            refreshDeviceLabel();
         }
 
         // 二维码生成统一交给现有的 500ms 轮询（makeQr），这里不重复画
@@ -4344,15 +4343,27 @@ public class MainActivity extends Activity {
     }
 
     private void refreshDeviceLabel() {
-        if (devBtn == null) return;
         java.util.List<Devices.Dev> list = Devices.snapshot();
         int online = 0;
         for (Devices.Dev d : list) if (Devices.online(d)) online++;
-        if (list.isEmpty()) {
-            devBtn.setText("已连接设备：无（副屏打开网页后自动登记）");
-        } else {
-            devBtn.setText("已连接设备：" + online + " 台在线 / 共 " + list.size()
-                    + " 台 · 画面 " + WebRtcBridge.sessionCount() + " 路（点此分配角色）");
+        // 【0.1.192】把 MJPEG 推流连接数也报出来：它和「设备台数」不是一回事。
+        // 顶满上限时新副屏会被拒（页面一直「正在重连」），这里能一眼看出是不是排满了，
+        // 排满就去踢掉闲置设备（踢出会连它的流一起释放）。
+        int streams = server == null ? 0 : server.clientCount();
+        int cap = MjpegServer.maxStreamClients();
+        String tail = " · 推流 " + streams + "/" + cap + " 条"
+                + " · 画面 " + WebRtcBridge.sessionCount() + " 路";
+        if (devBtn != null) {
+            if (list.isEmpty()) {
+                devBtn.setText("已连接设备：无（副屏打开网页后自动登记）" + tail);
+            } else {
+                devBtn.setText("已连接设备：" + online + " 台在线 / 共 " + list.size()
+                        + " 台" + tail + "（点此分配角色）");
+            }
+        }
+        if (deviceText != null) {
+            deviceText.setText(streams == 0 ? "在线设备：无（电视/手机打开上面的地址即可）"
+                    : "在线设备：" + streams + " 条推流在线");
         }
     }
 
@@ -4405,7 +4416,8 @@ public class MainActivity extends Activity {
                     Devices.Dev d = list.get(which);
                     Devices.kick(d.id);
                     refreshDeviceLabel();
-                    Toast.makeText(this, "已断开 " + d.name + "（90 秒内不会自动连回）",
+                    Toast.makeText(this, "已断开 " + d.name
+                                    + "（90 秒内不会自动连回，它占的推流连接已释放）",
                             Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("取消", null)
