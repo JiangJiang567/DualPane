@@ -104,6 +104,20 @@ public final class MjpegServer {
 
     /** sid -> 最新一帧 JPEG；内核换（NDS/3DS）时上层不用改 */
     private final Map<String, byte[]> latestBySid = new ConcurrentHashMap<>();
+    /**
+     * 【0.1.196】整帧去重用的上一帧快照 + 该 sid 最后一次真正发出的时间。
+     *
+     * streamMjpeg 里是 {@code frame == last} 引用比较，而 encodeFrames 每拍都会
+     * {@code compressForStream} 出一个新 byte[]，所以「没变就不发」从来没生效过。
+     * 这里在压缩之前先比像素，一样就既不压、也不替换 latestBySid 的引用，
+     * 引用比较才真正成立。内核 60Hz 一直在跑，frameIndex 每拍都涨，比帧号没用，只能比像素。
+     */
+    private final Map<String, android.graphics.Bitmap> lastBmp = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastSentSidAt = new ConcurrentHashMap<>();
+    /** 某块屏静默超过这么久就强制重发一帧，避免 TCP 长时间零字节被中间设备判死 */
+    private static final long KEEPALIVE_MS = 10_000L;
+    final AtomicLong diagSkip = new AtomicLong();
+    final AtomicLong diagSent = new AtomicLong();
     private final AtomicLong frameIndex = new AtomicLong();
     private final AtomicInteger clients = new AtomicInteger();
 
@@ -206,6 +220,8 @@ public final class MjpegServer {
         sb.append("帧龄:").append(ages.length() == 0 ? " (还没有帧)" : ages).append('\n');
         sb.append("回收：写超时=").append(diagStuck.get()).append(" 次  读探测=")
                 .append(diagReaped.get()).append(" 次\n");
+        sb.append("去重：跳过=").append(s == null ? 0 : s.diagSkip.get())
+                .append(" 拍  真正发=").append(s == null ? 0 : s.diagSent.get()).append(" 拍\n");
         if (s != null) {
             sb.append("连接：clients=").append(s.clients.get()).append("  conns=")
                     .append(s.conns.size()).append('\n');
@@ -479,7 +495,8 @@ public final class MjpegServer {
                                 + " 客户端=" + clients.get());
                 // 0.1.194：把「内核到底有没有在推进」写成时间线，卡住时能看出是从哪一刻停的
                 diag("emu 累计=" + diagTicks.get() + " 单帧=" + cost + "ms 客户端=" + clients.get()
-                        + " 前台=" + diagUiForeground);
+                        + " 前台=" + diagUiForeground
+                        + " 去重 跳过=" + diagSkip.get() + " 发=" + diagSent.get());
             }
             if (cost > 800) {
                 // 单帧超过 800ms：不是掉帧，是这一步卡住了。记一次现场，限频。
@@ -583,8 +600,28 @@ public final class MjpegServer {
                 android.graphics.Bitmap bmp = c.frame(sid);
                 if (bmp != null) {
                     FlashMark.apply(bmp);
+                    long nowSid = SystemClock.elapsedRealtime();
+                    // 【0.1.196】整帧去重：config 不一致时 sameAs 会直接返回 false，所以先统一成 ARGB 快照。
+                    // 内核很可能复用同一块 Bitmap，存引用等于没存，必须存副本。
+                    android.graphics.Bitmap snap = null;
+                    try {
+                        snap = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+                    } catch (Throwable ignored) {
+                    }
+                    android.graphics.Bitmap prev = lastBmp.get(sid);
+                    Long sentAt = lastSentSidAt.get(sid);
+                    boolean same = snap != null && prev != null && snap.sameAs(prev);
+                    boolean keepAlive = sentAt == null || nowSid - sentAt >= KEEPALIVE_MS;
+                    if (same && !keepAlive) {
+                        // 画面一个像素都没变：不压缩、不替换 latestBySid，下游那条流一个字节都不发
+                        diagSkip.incrementAndGet();
+                        continue;
+                    }
                     latestBySid.put(sid, compressForStream(bmp));
-                    diagFrameAt.put(sid, SystemClock.elapsedRealtime());
+                    diagFrameAt.put(sid, nowSid);
+                    if (snap != null) lastBmp.put(sid, snap);
+                    lastSentSidAt.put(sid, nowSid);
+                    diagSent.incrementAndGet();
                 }
             }
             long costEnc = SystemClock.elapsedRealtime() - tEnc;
