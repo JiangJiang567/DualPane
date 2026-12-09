@@ -182,6 +182,9 @@ public class MainActivity extends Activity {
     private TextView padModeBtn, padPresetBtn, pocketBtn;
     /** 【0.1.206】手柄模式下的退出键：压在所有按键之上，点了收按键回菜单 */
     private TextView padExitBtn;
+    /** 【0.1.207】中枢模式：主机不跑游戏，只把按键发给本地跑游戏的副屏 */
+    private boolean hubMode;
+    private TextView hubModeBtn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -365,6 +368,15 @@ public class MainActivity extends Activity {
         pocketBtn = button("", v -> switchScreen());
         rowShow.addView(pocketBtn);
         sec_pad.addView(rowShow);
+
+        // 【0.1.207】中枢模式：电视/副屏自己跑内核时，主机只当输入中枢
+        LinearLayout rowHub = new LinearLayout(this);
+        rowHub.setOrientation(LinearLayout.HORIZONTAL);
+        rowHub.setGravity(Gravity.CENTER);
+        rowHub.setPadding(0, dp(4), 0, 0);
+        hubModeBtn = button("", v -> toggleHubMode());
+        rowHub.addView(hubModeBtn);
+        sec_pad.addView(rowHub);
 
         // 副屏独立布局：主机端参数管理 + 实时缩略预览（写 RemoteProfile，副屏实时跟随）
         LinearLayout sec_remote = beginSection(left, "副屏布局（主机管理）", "remote");
@@ -1169,6 +1181,22 @@ public class MainActivity extends Activity {
                 : "（十字 + L/R + ABXY）"));
     }
 
+    /**
+     * 【0.1.207】中枢模式开关。
+     *
+     * 这个开关不改主机自己的行为（主机照旧能开游戏、能推流），它只是告诉副屏
+     * "/api/state.hub = true"：主机此刻是中枢，别按 0.1.204 那条"没载 ROM 就待在小游戏里"
+     * 的判据处理，该切哪块屏就切哪块。真正的画面在电视/副屏本地跑。
+     */
+    private void toggleHubMode() {
+        hubMode = !hubMode;
+        if (server != null) server.setHub(hubMode);
+        refreshPadUi();
+        KeyPadLayout.shortToast(this, hubMode
+                ? "中枢模式：开 · 电视/副屏打开浏览器本地跑游戏，按键从这里转发"
+                : "中枢模式：关");
+    }
+
     /** 手柄模式下左上角的退出键：小、半透明，压在所有按键之上，不挡画面中心 */
     private TextView buildPadExitBtn() {
         TextView b = new TextView(this);
@@ -1220,6 +1248,9 @@ public class MainActivity extends Activity {
         }
         if (pocketBtn != null) {
             pocketBtn.setText(showingTop ? "显示：上屏（小游戏）" : "显示：下屏（菜单）");
+        }
+        if (hubModeBtn != null) {
+            hubModeBtn.setText("中枢模式：" + (hubMode ? "开" : "关"));
         }
     }
 

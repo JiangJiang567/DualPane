@@ -320,6 +320,7 @@
   let adjState = null;
   let audioDelayMs = 0;
   let romLoaded = false;        // 主机是否已载 ROM（未载 = 只显示本地小游戏）
+  let hubOn = false;            // 【0.1.207】主机处于中枢模式：它不跑游戏，电视自己跑，页面只给提示
   let watchTimer = 0;           // 1 秒轮询 /api/state 的定时器
 
   function setHud(t) { hud.textContent = t; }
@@ -1423,7 +1424,8 @@
     startMjpeg();
     reportViewport(0);
     paint();
-    showConnBanner('副屏已连接 · 主机切到手柄模式可测双屏');
+    showConnBanner(hubOn ? '主机处于中枢模式 · 电视用浏览器打开 /emu 本地跑游戏'
+      : '副屏已连接 · 主机切到手柄模式可测双屏');
     startRomWatch();
   }
 
@@ -1451,6 +1453,12 @@
       const s = await readState();
       if (!s) return;
       const now = !!(s.rom);
+      const nowHub = !!s.hub;
+      if (nowHub !== hubOn) {
+        hubOn = nowHub;
+        paintQuick();
+        showConnBanner(hubOn ? '中枢模式：电视请在浏览器打开 /emu' : '中枢模式已关');
+      }
       if (now === romLoaded) return;
       romLoaded = now;
       if (now) {
@@ -1560,6 +1568,7 @@
     // 【0.1.204】开机先问主机有没有载 ROM：没有就停在本地小游戏（默认态）
     const first = await readState();
     romLoaded = !!(first && first.rom);
+    hubOn = !!(first && first.hub);
     if (!romLoaded) mode = 'local';
     // 已载 ROM 但上次记的是 local（副屏关掉前在玩小游戏）：这次直接进上屏
     else if (mode === 'local') mode = 'top';

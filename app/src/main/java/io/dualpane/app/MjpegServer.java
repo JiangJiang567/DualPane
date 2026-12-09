@@ -283,11 +283,13 @@ public final class MjpegServer {
      */
     static void setHostMask(int mask) {
         hostMask = mask;
+        bumpPad();
         pushUnion();
     }
 
     static void setRtcMask(int mask) {
         rtcMask = mask;
+        bumpPad();
         pushUnion();
     }
 
@@ -304,7 +306,25 @@ public final class MjpegServer {
         if (mask == 0) s.keyMasks.remove(k);
         else s.keyMasks.put(k, mask);
         s.keyTimes.put(k, System.currentTimeMillis());
+        bumpPad();
         pushUnion();
+    }
+
+    /** 【0.1.207】唤醒所有 /api/pad 订阅端：掩码变了，该推一帧了 */
+    private static void bumpPad() {
+        synchronized (padLock) {
+            padSeq++;
+            padLock.notifyAll();
+        }
+    }
+
+    /** 把自己设成中枢（或退出）×  供主机菜单调用 */
+    public void setHub(boolean v) {
+        hub = v;
+    }
+
+    public boolean isHub() {
+        return hub;
     }
 
     private static void pushUnion() {
@@ -333,6 +353,15 @@ public final class MjpegServer {
     /** 状态面板用：当前内核与 ROM 名 */
     private volatile String kernelLabel = "";
     private volatile String romLabel = "";
+    /**
+     * 【0.1.207】中枢模式：主机自己不跑游戏，只把按键转发给"本地跑游戏"的那台副屏。
+     * 用途是绕开 0.1.204 的判据 —— 副屏看到 hub 为 true 时，"rom 为空"不再意味着
+     * "主机没载游戏，只能待在小游戏里"。
+     */
+    private volatile boolean hub = false;
+    /** pad 掩码变化计数：SSE 订阅端靠它判断"有没有新状态要推" */
+    private static final Object padLock = new Object();
+    private static long padSeq = 0;
     /**
      * 【0.1.202】副屏硬件探测结果。副屏自己跑一段短基准后上报，主机只负责收与显示。
      * 用途不是「识别型号」，而是量化「这台设备扛不扛得住 WASM 复古内核」。
@@ -1034,6 +1063,9 @@ public final class MjpegServer {
                 // T4-1：存档真源（battery.srm + meta.json）。GET 取档 / POST 上传，seq 只增不减。
                 byte[] body = requestLine.startsWith("POST") ? readBody(in, contentLength) : null;
                 handleSaveStore(out, path, requestLine, body);
+            } else if (path.startsWith("/api/pad")) {
+                // 0.1.207：中枢模式下给"本地跑游戏的那台机器"推按键（SSE，长连接）
+                servePadEvents(out);
             } else if (path.startsWith("/api/key")) {
                 byte[] body = readBody(in, contentLength);
                 handleKey(out, body);
@@ -1108,7 +1140,7 @@ public final class MjpegServer {
                         + ",\"q\":" + jpegQuality
                         + ",\"kernel\":\"" + jsonEscape(kernel) + "\""
                         + ",\"rom\":\"" + jsonEscape(romLabel) + "\""
-                        + ",\"audio\":" + audioRate
+                        + ",\"hub\":" + hub                        + ",\"audio\":" + audioRate
                         + ",\"dz\":" + StickTuning.deadzone()
                         + ",\"sm\":" + StickTuning.smoothing()
                         + ",\"keys\":" + keyJson
@@ -1653,9 +1685,69 @@ public final class MjpegServer {
         if (mask >= 0) {
             keyMasks.put(cid, mask);
             keyTimes.put(cid, System.currentTimeMillis());
+            bumpPad();
             pushUnion();
         }
         respond(out, "application/json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 各席位当前掩码，给 SSE 订阅端用：{"m":[0,p1,p2,p3,p4]}
+     *  P1 与 pushUnion 同口径：主机自己的按键 + 副屏页按键 + pad1 席位合在一起，
+     *  这样中枢模式下主机本人也能当 1P，不必再开一个手柄页。 */
+    private String padJson() {
+        StringBuilder sb = new StringBuilder("{\"m\":[0");
+        for (int slot = 1; slot <= Devices.MAX_SLOT; slot++) {
+            Integer v = keyMasks.get("pad" + slot);
+            int m = v == null ? 0 : v.intValue();
+            if (slot == 1) m |= hostMask | rtcMask;
+            sb.append(',').append(m);
+        }
+        return sb.append("],\"hub\":").append(hub).append('}').toString();
+    }
+
+    /**
+     * 【0.1.207】`/api/pad` —— SSE 下发 pad 掩码。
+     *
+     * 电视/副屏在本地跑内核时，画面不过网，但输入要过来：它订阅这条流，
+     * 主机这边任何一路（主机按键、pad 页、P1~P4 席位）变了就推一帧。
+     * 没有变化时每 10 秒一个心跳注释，防止中间设备把空闲连接掐掉。
+     * 写失败即视为对端断开，退出即可 —— 订阅端自己会重连。
+     */
+    private void servePadEvents(OutputStream out) throws IOException {
+        out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n"
+                + "Cache-Control: no-store\r\nConnection: keep-alive\r\n"
+                + "Access-Control-Allow-Origin: *\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        long seq;
+        synchronized (padLock) {
+            seq = padSeq;
+        }
+        out.write(("data: " + padJson() + "\n\n").getBytes(StandardCharsets.UTF_8));
+        out.flush();
+        long last = seq;
+        long lastHb = SystemClock.elapsedRealtime();
+        diag("pad SSE 订阅开始");
+        while (running) {
+            synchronized (padLock) {
+                if (padSeq == last) {
+                    try {
+                        padLock.wait(150);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+                seq = padSeq;
+            }
+            if (seq != last) {
+                last = seq;
+                out.write(("data: " + padJson() + "\n\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                lastHb = SystemClock.elapsedRealtime();
+            } else if (SystemClock.elapsedRealtime() - lastHb > 10000) {
+                out.write(": hb\n\n".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                lastHb = SystemClock.elapsedRealtime();
+            }
+        }
     }
 
     /**

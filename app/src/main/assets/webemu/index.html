@@ -335,15 +335,43 @@ var BTN = {};
   });
 })();
 
+// 中枢转发来的掩码：主机 /api/pad（SSE）推过来，pad1 → P1，pad2 → P2
+var REMOTE = { 1: 0, 2: 0 };
+(function () {
+  if (!window.EventSource) return;
+  try {
+    var es = new EventSource('/api/pad');
+    es.onmessage = function (e) {
+      try {
+        var o = JSON.parse(e.data || '{}');
+        var m = o.m || [];
+        REMOTE[1] = m[1] | 0;
+        REMOTE[2] = m[2] | 0;
+      } catch (err) {}
+    };
+  } catch (err) {}
+})();
+
+var MBIT = { A: 1, B: 2, SELECT: 4, START: 8, RIGHT: 16, LEFT: 32, UP: 64, DOWN: 128 };
+function applyMask(w, mask) {
+  if (!mask) return;
+  KEYS.forEach(function (k) { if (mask & MBIT[k]) w[k] = true; });
+}
+
 function pollInput() {
   if (!RUN.nes) return;
-  var want = {};
-  KEYS.forEach(function (k) { want[k] = !!KBD[k]; });
+  var want1 = {}, want2 = {};
+  KEYS.forEach(function (k) { want1[k] = !!KBD[k]; });
 
+  // 本地接的手柄：第一只当 1P，第二只当 2P（之前只取第一只，所以电视上插两只也只有一个人能动）
   var gps = (navigator.getGamepads ? navigator.getGamepads() : []);
   var gp = null;
   for (var i = 0; i < gps.length; i++) {
     if (gps[i] && gps[i].connected) { gp = gps[i]; break; }
+  }
+  var gp2 = null;
+  for (var j = 0; j < gps.length; j++) {
+    if (gps[j] && gps[j].connected && gps[j] !== gp) { gp2 = gps[j]; break; }
   }
   if (gp) {
     var b = gp.buttons || [], ax = gp.axes || [0, 0];
@@ -357,9 +385,26 @@ function pollInput() {
     if (b[8] && b[8].pressed) want.SELECT = true;
   }
 
+  if (gp2) {
+    var b2 = gp2.buttons || [], a2 = gp2.axes || [0, 0];
+    if ((b2[12] && b2[12].pressed) || a2[1] < -0.55) want2.UP = true;
+    if ((b2[13] && b2[13].pressed) || a2[1] > 0.55) want2.DOWN = true;
+    if ((b2[14] && b2[14].pressed) || a2[0] < -0.55) want2.LEFT = true;
+    if ((b2[15] && b2[15].pressed) || a2[0] > 0.55) want2.RIGHT = true;
+    if (b2[0] && b2[0].pressed) want2.A = true;
+    if (b2[1] && b2[1].pressed) want2.B = true;
+    if (b2[9] && b2[9].pressed) want2.START = true;
+    if (b2[8] && b2[8].pressed) want2.SELECT = true;
+  }
+
+  applyMask(want1, REMOTE[1]);
+  applyMask(want2, REMOTE[2]);
+
   KEYS.forEach(function (k) {
-    if (want[k]) RUN.nes.buttonDown(1, BTN[k]);
+    if (want1[k]) RUN.nes.buttonDown(1, BTN[k]);
     else RUN.nes.buttonUp(1, BTN[k]);
+    if (want2[k]) RUN.nes.buttonDown(2, BTN[k]);
+    else RUN.nes.buttonUp(2, BTN[k]);
   });
 }
 
