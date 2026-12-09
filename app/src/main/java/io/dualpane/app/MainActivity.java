@@ -180,6 +180,8 @@ public class MainActivity extends Activity {
     /** 两档各建一层，同时挂着，按档位只显示其中一层 */
     private android.view.View padStdLayer, padSimpleLayer;
     private TextView padModeBtn, padPresetBtn, pocketBtn;
+    /** 【0.1.206】手柄模式下的退出键：压在所有按键之上，点了收按键回菜单 */
+    private TextView padExitBtn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -679,6 +681,15 @@ public class MainActivity extends Activity {
         host.addView(padSimpleLayer, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        // 【0.1.206】手柄模式下按键铺满整屏，菜单被压住就出不来了 ——
+        // 左上角常驻一颗「✕ 手柄」，点了收按键并切回下屏菜单
+        padExitBtn = buildPadExitBtn();
+        android.widget.FrameLayout.LayoutParams exitLp = new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        exitLp.gravity = Gravity.TOP | Gravity.START;
+        exitLp.setMargins(dp(8), dp(8), 0, 0);
+        host.addView(padExitBtn, exitLp);
         refreshPadUi();
         setContentView(host);
 
@@ -1143,7 +1154,7 @@ public class MainActivity extends Activity {
         padMode = !padMode;
         refreshPadUi();
         KeyPadLayout.shortToast(this, padMode
-                ? "手柄模式：开（" + PadPreset.label(padPreset) + "），按键已压在两屏两侧"
+                ? "手柄模式：开（" + PadPreset.label(padPreset) + "）· 左上角「✕ 手柄」可退出"
                 : "手柄模式：关，按键已收起");
     }
 
@@ -1158,7 +1169,38 @@ public class MainActivity extends Activity {
                 : "（十字 + L/R + ABXY）"));
     }
 
+    /** 手柄模式下左上角的退出键：小、半透明，压在所有按键之上，不挡画面中心 */
+    private TextView buildPadExitBtn() {
+        TextView b = new TextView(this);
+        b.setText("✕ 手柄");
+        b.setTextSize(11f);
+        b.setTextColor(Color.parseColor("#FFF0F6F1"));
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(10), dp(7), dp(10), dp(7));
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(dp(10));
+        bg.setColor(Color.parseColor("#CC14201A"));
+        bg.setStroke(Math.max(1, dp(1)), Color.parseColor("#667CFF9B"));
+        b.setBackground(bg);
+        b.setVisibility(View.GONE);
+        b.setOnClickListener(v -> exitPadMode());
+        return b;
+    }
+
+    /** 关手柄模式并回到下屏菜单（上屏时先切回去，否则菜单还在被盖着） */
+    private void exitPadMode() {
+        if (!padMode) return;
+        padMode = false;
+        refreshPadUi();
+        if (showingTop) switchScreen();
+        KeyPadLayout.shortToast(this, "手柄模式已关闭 · 回到菜单");
+    }
+
     private void refreshPadUi() {
+        if (padExitBtn != null) {
+            padExitBtn.setVisibility(padMode ? View.VISIBLE : View.GONE);
+        }
         if (padStdLayer != null) {
             padStdLayer.setVisibility(padMode && padPreset == PadPreset.STANDARD
                     ? View.VISIBLE : View.GONE);
