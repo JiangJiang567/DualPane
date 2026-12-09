@@ -3609,6 +3609,32 @@ public class EmulatorActivity extends Activity {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // 【0.1.214】系统收进程之前常常先发这一手。0.1.213 真机上出现过「跑着跑着直接回主界面」，
+        // 日志里既没有异常也没有 native crash —— 那种情况十有八九是被系统收走的，
+        // 有了这条就能把「自己退出」和「被回收」分开。
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL) {
+            CrashLog.note("trim-memory",
+                    new RuntimeException("系统要求回收内存 level=" + level + " " + Thermo.summary()));
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        CrashLog.note("activity-stop", new RuntimeException(
+                "onStop：离开游戏画面 finishing=" + isFinishing() + " " + Thermo.summary()));
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        CrashLog.note("activity-destroy", new RuntimeException(
+                "onDestroy：模拟器页面被销毁 finishing=" + isFinishing()));
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         core = EmulatorCoreHolder.core();

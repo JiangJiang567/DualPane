@@ -279,6 +279,8 @@
   // ---------- 屏幕源 ----------
   let TOP_SID = 'nds.top', BOT_SID = 'nds.bottom', TOUCH_SID = 'nds.bottom';
   let is3ds = false, SCREEN_COUNT = 0;
+  // 【0.1.214】两块屏的真实像素尺寸，用于双屏时按同一倍率摆放
+  let TOP_DIM = { w: 400, h: 240 }, BOT_DIM = { w: 320, h: 240 };
 
   async function loadScreens() {
     try {
@@ -295,6 +297,9 @@
       SCREEN_COUNT = list.length;
       TOP_SID = list[0].sid;
       BOT_SID = (list[1] || list[0]).sid;
+      const second = list[1] || list[0];
+      TOP_DIM = { w: list[0].w || 400, h: list[0].h || 240 };
+      BOT_DIM = { w: second.w || 320, h: second.h || 240 };
       const touch = list.find(function (s) { return s.touch; });
       TOUCH_SID = touch ? touch.sid : '';
       is3ds = /^3ds\./.test(TOP_SID);
@@ -417,14 +422,31 @@
     const gap = Math.max(2, Math.round(3 * (W / Math.max(cv.clientWidth || W, 1))));
     if (slots.length === 1) {
       slots[0].rect = { x: 0, y: 0, w: W, h: H };
-    } else if (mode === 'both') {
-      const hh = Math.floor((H - gap) / 2);
-      slots[0].rect = { x: 0, y: 0, w: W, h: hh };
-      slots[1].rect = { x: 0, y: hh + gap, w: W, h: hh };
     } else {
-      const ww = Math.floor((W - gap) / 2);
-      slots[0].rect = { x: 0, y: 0, w: ww, h: H };
-      slots[1].rect = { x: ww + gap, y: 0, w: ww, h: H };
+      // 【0.1.214】双屏等倍率摆放：以前是「画布对半分，每块各contain」，
+      // 结果是一块把格子撑满、另一块在同样的格子里被缩得很小（3DS 上下屏宽高比不同，
+      // 同一个格子里 fit 出来的倍率就不一样），看起来就是「上屏比例太小」。
+      // 现在按两块屏的真实像素尺寸求一个共用倍率 k，整组居中，倍率一致才像真机。
+      const d0 = (slots[0].sid === TOP_SID ? TOP_DIM : BOT_DIM) || { w: 400, h: 240 };
+      const d1 = (slots[1].sid === TOP_SID ? TOP_DIM : BOT_DIM) || { w: 320, h: 240 };
+      let k;
+      if (mode === 'both') {
+        k = Math.min(W / d0.w, W / d1.w, (H - gap) / (d0.h + d1.h));
+      } else {
+        k = Math.min(H / d0.h, H / d1.h, (W - gap) / (d0.w + d1.w));
+      }
+      if (!(k > 0)) k = 1;
+      const w0 = Math.floor(d0.w * k), h0 = Math.floor(d0.h * k);
+      const w1 = Math.floor(d1.w * k), h1 = Math.floor(d1.h * k);
+      if (mode === 'both') {
+        const y0 = Math.floor((H - (h0 + h1 + gap)) / 2);
+        slots[0].rect = { x: Math.floor((W - w0) / 2), y: y0, w: w0, h: h0 };
+        slots[1].rect = { x: Math.floor((W - w1) / 2), y: y0 + h0 + gap, w: w1, h: h1 };
+      } else {
+        const x0 = Math.floor((W - (w0 + w1 + gap)) / 2);
+        slots[0].rect = { x: x0, y: Math.floor((H - h0) / 2), w: w0, h: h0 };
+        slots[1].rect = { x: x0 + w0 + gap, y: Math.floor((H - h1) / 2), w: w1, h: h1 };
+      }
     }
   }
 
