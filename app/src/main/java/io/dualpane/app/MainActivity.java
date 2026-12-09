@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
     private Button protoBtn;
     private Button audioBtn;
     private Button portBtn;
+    private Button miniUrlBtn;
     private Button devBtn;
     private Button backBtn;
     private android.view.View homePage;
@@ -473,6 +474,15 @@ public class MainActivity extends Activity {
         portLp.topMargin = 8;
         sec_stream.addView(portBtn, portLp);
         refreshPortLabel();
+
+        // 【0.1.201】本地小游戏入口：副屏打开这个地址就在副屏本地跑，主机推流完全不参与
+        miniUrlBtn = button("", v -> showLocalMiniUrl());
+        LinearLayout.LayoutParams miniLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        miniLp.gravity = Gravity.CENTER_HORIZONTAL;
+        miniLp.topMargin = 8;
+        sec_stream.addView(miniUrlBtn, miniLp);
+        refreshMiniUrlLabel();
 
         // T4-5：主机端存档槽（选槽 / 存槽 / 用槽），身份是「当前载入的游戏」
         slotBtn = button("", v -> showSlotDialog());
@@ -4322,6 +4332,43 @@ public class MainActivity extends Activity {
     private void refreshPortLabel() {
         if (portBtn == null) return;
         portBtn.setText("端口：" + MjpegServer.PORT + "（点改）");
+    }
+
+    private void refreshMiniUrlLabel() {
+        if (miniUrlBtn == null) return;
+        miniUrlBtn.setText("本地小游戏链接（副屏本地跑 · 点复制）");
+    }
+
+    /**
+     * 【0.1.201】把「副屏本地小游戏」的入口地址给出来并复制。
+     * 这一条不是投屏链接：打开后游戏逻辑/渲染/按键全在副屏本地，主机只负责把这个网页发出去，
+     * 所以延迟只跟副屏自己的触摸响应有关，和推流配额、编码器都没关系。
+     */
+    private void showLocalMiniUrl() {
+        String ip = localIp();
+        if (ip == null || ip.isEmpty() || "设备IP".equals(ip)) ip = usbIp();
+        final String url = (ip == null || ip.isEmpty())
+                ? "（未连网络，先连 WiFi 或 USB 共享）"
+                : "http://" + ip + ":" + MjpegServer.PORT + "/?mode=local";
+        new AlertDialog.Builder(this)
+                .setTitle("本地小游戏（副屏本地跑）")
+                .setMessage(url + "\n\n副屏打开这个地址，游戏就在副屏本地运行，"
+                        + "画面的每一帧都由副屏自己算，主机的推流不参与。\n\n"
+                        + "副屏里也可以走抽屉「工具 → 本地小游戏」，效果一样，"
+                        + "进去之后四颗快捷按钮还在，点同一颗就是退出。")
+                .setPositiveButton("复制地址", (d, w) -> {
+                    if (!url.startsWith("http")) {
+                        Toast.makeText(this, "还没拿到本机地址", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm == null) return;
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("DualPane 本地小游戏", url));
+                    Toast.makeText(this, "已复制，发到副屏浏览器打开", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     /** 改监听端口：落盘 + 当场重开监听（不重启 App、不断老连接）。 */

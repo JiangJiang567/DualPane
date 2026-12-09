@@ -304,7 +304,7 @@
   let mode = params.get('mode') || params.get('sid') || localStorage.getItem(K.mode) || 'top';
   if (mode !== 'both' && mode !== 'land' && mode !== 'top' && mode !== 'bottom' && mode !== 'local') mode = 'top';
   // 【0.1.198】本地小游戏模式：不拉流，直接进主机 serve 的独立游戏页，逻辑全在副屏本地跑
-  if (mode === 'local') location.replace('/mini/game.html');
+  // 【0.1.201】不再整页跳走：交给 boot() 在 #screen 里挂 iframe，快捷按钮和抽屉都留在页面上
   let proto = localStorage.getItem(K.proto) || 'auto';
   let fit = localStorage.getItem(K.fit) || 'contain';
   let pix = localStorage.getItem(K.pix) || 'smooth';
@@ -1003,8 +1003,13 @@
 
   document.getElementById('miniBtn').addEventListener('click', function (e) {
     e.stopPropagation();
-    // 【0.1.198】本地小游戏：跳到主机 serve 的独立游戏页，逻辑/渲染/按键全在副屏本地，不占推流配额
-    location.href = '?mode=local';
+    // 【0.1.198】本地小游戏：逻辑/渲染/按键全在副屏本地，不占推流配额
+    // 【0.1.201】改成 iframe 内嵌，这里同时兼作「退出」：在 local 模式下点就回上一个视图
+    if (mode === 'local') location.href = '?mode=' + (localStorage.getItem('dp.lastMode') || 'top');
+    else {
+      localStorage.setItem('dp.lastMode', mode);
+      location.href = '?mode=local';
+    }
   });
 
   // ---------- 延迟标尺 ----------
@@ -1348,8 +1353,39 @@
   }
 
   // ---------- 启动 ----------
+  /**
+   * 【0.1.201】本地小游戏：把 /mini/game.html 塞进 #screen 里的 iframe，不整页跳走。
+   * 好处是四颗快捷按钮、抽屉、旋转状态都还在，随时能退出来回投屏；
+   * 代价是游戏页多一层 iframe（车机内核上影响可以忽略，它是同一台机器本地加载）。
+   */
+  function enterLocal() {
+    const scr = document.getElementById('screen');
+    if (!scr) return;
+    let f = document.getElementById('miniFrame');
+    if (!f) {
+      f = document.createElement('iframe');
+      f.id = 'miniFrame';
+      f.setAttribute('allow', 'fullscreen; autoplay');
+      // embed=1：让游戏页别画它自己的「← 副屏」按钮，退出走副屏的抽屉
+      f.src = '/mini/game.html?embed=1';
+      f.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;'
+        + 'border:0;background:#000;z-index:5;';
+      scr.appendChild(f);
+    }
+    document.body.classList.add('local');
+    // 没走 resize()，这里自己判一次竖/横，否则竖屏下快捷条会用横版样式
+    const swap = rot % 180 === 90;
+    const w = swap ? window.innerHeight : window.innerWidth;
+    const h = swap ? window.innerWidth : window.innerHeight;
+    document.body.classList.toggle('vert', h > w * 1.02);
+    setHud('本地小游戏');
+    wakeUi();
+  }
+
   async function boot() {
     applyRot();          // 先按记下的角度把整页摆好，再拉画面
+    // local 模式不需要拉屏、连流、要音频：直接挂 iframe 走一条完全本地的路
+    if (mode === 'local') { enterLocal(); return; }
     await loadScreens();
     paintQuick();
     paintProto();

@@ -17708,6 +17708,9 @@ var DPPose=(()=>{var j=Object.defineProperty,Ce=Object.defineProperties,Te=Objec
 <script>
 (function () {
   if (!/^\/mini\//.test(location.pathname)) return;
+  // 【0.1.201】iframe 内嵌（?embed=1）时不画这个按钮：退出走副屏自己的抽屉，
+  // 否则它和副屏的快捷条/抽屉挤在同一个屏幕角落。
+  if (/(?:^|[?&])embed=1(?:&|$)/.test(location.search)) return;
   var b = document.getElementById("dpBack");
   if (!b) return;
   b.style.display = "block";
