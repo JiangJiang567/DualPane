@@ -17677,6 +17677,8 @@ var DPPose=(()=>{var j=Object.defineProperty,Ce=Object.defineProperties,Te=Objec
       });
     },
     getScores: function () { return JSON.stringify(loadScores()); },
+    // 【0.1.204】副屏默认态用：把小游戏摁回主菜单（不改游戏状态）
+    showMenu: function () { if (menuOpen === 'none') menuToggle(); return 'ok'; },
     showHelp: function () { renderScores(); helpPanel.classList.add('show'); return 'ok'; },
     home: function () {
       running = false;
@@ -17708,6 +17710,16 @@ var DPPose=(()=>{var j=Object.defineProperty,Ce=Object.defineProperties,Te=Objec
 <script>
 (function () {
   if (!/^\/mini\//.test(location.pathname)) return;
+  // 【0.1.204】?menu=1：副屏默认态进来时停在主菜单，不弹难度、不开局
+  if (/(?:^|[?&])menu=1(?:&|$)/.test(location.search)) {
+    var mt = setInterval(function () {
+      if (document.documentElement.dataset.dpReady === '1' && window.DP && DP.showMenu) {
+        clearInterval(mt);
+        try { DP.showMenu(); } catch (e) {}
+      }
+    }, 60);
+    setTimeout(function () { clearInterval(mt); }, 3000);
+  }
   // 【0.1.201】iframe 内嵌（?embed=1）时不画这个按钮：退出走副屏自己的抽屉，
   // 否则它和副屏的快捷条/抽屉挤在同一个屏幕角落。
   if (/(?:^|[?&])embed=1(?:&|$)/.test(location.search)) return;

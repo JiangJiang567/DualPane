@@ -319,6 +319,8 @@
   let vpHint = { w: 0, h: 0 };
   let adjState = null;
   let audioDelayMs = 0;
+  let romLoaded = false;        // 主机是否已载 ROM（未载 = 只显示本地小游戏）
+  let watchTimer = 0;           // 1 秒轮询 /api/state 的定时器
 
   function setHud(t) { hud.textContent = t; }
 
@@ -383,6 +385,8 @@
 
   // ---------- 布局：几个槽，各占多大 ----------
   function currentSids() {
+    // 【0.1.204】local：画面被小游戏盖着，但两条流仍要挂着（预热），载 ROM 后首帧直接到
+    if (mode === 'local') return SCREEN_COUNT > 1 ? [TOP_SID, BOT_SID] : [TOP_SID];
     if ((mode === 'both' || mode === 'land') && SCREEN_COUNT > 1) return [TOP_SID, BOT_SID];
     if (mode === 'bottom' && TOUCH_SID) return [BOT_SID];
     return [TOP_SID];
@@ -418,6 +422,8 @@
 
   // ---------- 画 ----------
   function paint() {
+    // 【0.1.204】local：画面被小游戏 iframe 盖着，不必画；循环保留，切到投屏立刻有帧
+    if (mode === 'local') { requestAnimationFrame(paint); return; }
     // 【0.1.196】MJPEG 是永不结束的长连接，img.onload 永远不会触发，所以退避计数
     // 只能靠「这一帧真的画出来了」来复位；不复位的话失败过一次就 3→6→12→24→30
     // 一路递增，表现为「越重连越连不上」。配额满的 480×270 占位图不算真帧。
@@ -733,8 +739,11 @@
   }
 
   function paintQuick() {
-    modeBtn.textContent = mode === 'bottom' ? '下屏'
+    modeBtn.textContent = mode === 'local' ? '小游戏'
+      : mode === 'bottom' ? '下屏'
       : mode === 'both' ? '上下' : mode === 'land' ? '左右' : '上屏';
+    // 【0.1.204】没载 ROM 时这颗按钮是灰的
+    modeBtn.style.opacity = romLoaded ? '' : '0.45';
     padBtn.classList.toggle('on', pad.classList.contains('on'));
   }
 
@@ -753,6 +762,15 @@
   }
 
   function setMode(next, byUser) {
+    if (next === 'local') {
+      mode = 'local';
+      localStorage.setItem(K.mode, 'local');
+      paintQuick();
+      layoutSlots();
+      connect();
+      reportViewport(200);
+      return;
+    }
     if (next !== 'top' && next !== 'bottom' && next !== 'both' && next !== 'land') next = 'top';
     if (next === 'bottom' && !TOUCH_SID) next = 'top';
     if ((next === 'both' || next === 'land') && SCREEN_COUNT < 2) next = 'top';
@@ -771,6 +789,8 @@
   }
   modeBtn.addEventListener('click', function (e) {
     e.stopPropagation();
+    // 【0.1.204】没载 ROM 就不许切屏：只显示小游戏，别切到空流
+    if (!romLoaded) { setHud('未载入 ROM · 先在本地小游戏里玩'); wakeUi(); return; }
     const n = nextMode();
     if (n === mode) { setHud('主机只有一块屏'); wakeUi(); return; }
     setMode(n, true);
@@ -1352,6 +1372,101 @@
     }, 4000);
   }
 
+  // 【0.1.204】默认态的一整套：本地小游戏 + 后台预热流 + ROM 监听 + 热切换
+  async function readState() {
+    try { return await (await fetch('/api/state', { cache: 'no-store' })).json(); }
+    catch (_) { return null; }
+  }
+
+  function showConnBanner(text, ms) {
+    let b = document.getElementById('dpConn');
+    if (!b) {
+      b = document.createElement('div');
+      b.id = 'dpConn';
+      b.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:99998;'
+        + 'padding:8px 15px;border-radius:10px;background:rgba(16,38,28,.88);color:#9fe6b5;'
+        + 'font:600 13px/1.4 system-ui,-apple-system,sans-serif;border:1px solid rgba(120,220,150,.45);'
+        + 'max-width:92vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;';
+      document.body.appendChild(b);
+    }
+    b.textContent = text;
+    b.style.display = 'block';
+    clearTimeout(showConnBanner._t);
+    showConnBanner._t = setTimeout(function () { b.style.display = 'none'; }, ms || 3000);
+  }
+
+  function miniHide() {
+    const f = document.getElementById('miniFrame');
+    if (!f) return;
+    // 同源，直接把小游戏摁回主菜单（无人操作就静止），再盖住
+    try { if (f.contentWindow && f.contentWindow.DP && f.contentWindow.DP.showMenu) f.contentWindow.DP.showMenu(); } catch (_) {}
+    f.style.display = 'none';
+  }
+
+  function miniShow() {
+    const f = document.getElementById('miniFrame');
+    if (f) f.style.display = '';
+  }
+
+  /**
+   * 【0.1.204】默认态：本地小游戏 + 后台两条预热流。
+   * 预热用和正式投屏完全相同的 /stream 地址（同 max_fps、同 cid），
+   * 主机一载 ROM，帧就直接落到这两条已挂好的连接，切到上屏不需要重连。
+   */
+  async function bootLocal() {
+    enterLocal();
+    await loadScreens();
+    paintQuick();
+    resize();          // 先把画布尺寸/位置按当前旋屏算好，热切上屏时 rect 才正确
+    layoutSlots();
+    // 只预连 MJPEG：WebRTC 会为还没画面的流建编码器，纯浪费
+    startMjpeg();
+    reportViewport(0);
+    paint();
+    showConnBanner('副屏已连接 · 主机切到手柄模式可测双屏');
+    startRomWatch();
+  }
+
+  /** 热切上屏：slots 不重建、img 不改 src，连接不动，只是画哪一条变了 */
+  function hotToTop() {
+    mode = 'top';
+    localStorage.setItem(K.mode, 'top');
+    if (slots.length > 1) slots = [slots[0]];
+    if (slots[0]) slots[0].rect = { x: 0, y: 0, w: cv.width, h: cv.height };
+    paintQuick();
+  }
+
+  /** 热回小游戏：连接也不动，只是不画了 */
+  function hotToLocal() {
+    mode = 'local';
+    localStorage.setItem(K.mode, 'local');
+    paintQuick();
+    enterLocal();
+    miniShow();
+  }
+
+  function startRomWatch() {
+    if (watchTimer) return;
+    watchTimer = setInterval(async function () {
+      const s = await readState();
+      if (!s) return;
+      const now = !!(s.rom);
+      if (now === romLoaded) return;
+      romLoaded = now;
+      if (now) {
+        miniHide();
+        hotToTop();
+        setHud('ROM 已载入 · 上屏');
+        showConnBanner('ROM 已载入 · 直接上屏', 2000);
+      } else {
+        hotToLocal();
+        setHud('本地小游戏');
+        showConnBanner('ROM 已退出 · 回小游戏', 2000);
+      }
+      paintQuick();
+    }, 1000);
+  }
+
   // ---------- 启动 ----------
   /**
    * 【0.1.201】本地小游戏：把 /mini/game.html 塞进 #screen 里的 iframe，不整页跳走。
@@ -1367,7 +1482,7 @@
       f.id = 'miniFrame';
       f.setAttribute('allow', 'fullscreen; autoplay');
       // embed=1：让游戏页别画它自己的「← 副屏」按钮，退出走副屏的抽屉
-      f.src = '/mini/game.html?embed=1';
+      f.src = '/mini/game.html?embed=1&menu=1';
       f.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;'
         + 'border:0;background:#000;z-index:5;';
       scr.appendChild(f);
@@ -1442,8 +1557,13 @@
 
   async function boot() {
     applyRot();          // 先按记下的角度把整页摆好，再拉画面
-    // local 模式不需要拉屏、连流、要音频：直接挂 iframe 走一条完全本地的路
-    if (mode === 'local') { enterLocal(); return; }
+    // 【0.1.204】开机先问主机有没有载 ROM：没有就停在本地小游戏（默认态）
+    const first = await readState();
+    romLoaded = !!(first && first.rom);
+    if (!romLoaded) mode = 'local';
+    // 已载 ROM 但上次记的是 local（副屏关掉前在玩小游戏）：这次直接进上屏
+    else if (mode === 'local') mode = 'top';
+    if (mode === 'local') { await bootLocal(); return; }
     await loadScreens();
     paintQuick();
     paintProto();
@@ -1481,6 +1601,8 @@
     wakeUi();
     // 【0.1.202】等画面先稳定下来再跑硬件探测，别跟首帧抢主线程
     setTimeout(runProbe, 4000);
+    // 【0.1.204】盯着 ROM 载入/退出：载入就热切到上屏，退出就回小游戏
+    startRomWatch();
   }
 
   /* ---------- 进入即全屏 ---------- */
