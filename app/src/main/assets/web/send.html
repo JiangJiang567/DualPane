@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DualPane · 传 ROM 给主机</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px 18px 40px; background: #0D1014; color: #DCE6F0;
+    font: 400 15px/1.7 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  .sub { color: #8B98A5; font-size: 12px; margin-bottom: 18px; }
+  .pick {
+    display: block; padding: 26px 16px; text-align: center; cursor: pointer;
+    border: 1px dashed #3A4654; border-radius: 14px; background: #131A20; color: #B9C7D4;
+  }
+  .pick:active { background: #182028; }
+  input[type=file] { display: none; }
+  .meta { margin: 12px 0; font-size: 13px; color: #9FB0C0; min-height: 20px; }
+  .bar { height: 8px; border-radius: 5px; background: #1B2229; overflow: hidden; margin: 10px 0; }
+  .bar i { display: block; height: 100%; width: 0; background: #8C7A2A; transition: width .12s; }
+  .btn {
+    width: 100%; height: 50px; border-radius: 13px; border: 1px solid #3E3618;
+    background: #2A2410; color: #F0DFA8; font-size: 15px; font-weight: 700;
+  }
+  .btn:disabled { opacity: .45; }
+  .res { margin-top: 14px; padding: 11px 14px; border-radius: 10px; font-size: 14px;
+    background: #131A20; border: 1px solid #26303B; color: #B7C4D1; white-space: pre-wrap; }
+  .res.bad { background: #241515; border-color: #4A2A2A; color: #E8BFBF; }
+  .hint { margin-top: 18px; font-size: 13px; color: #93A2B0; }
+</style>
+</head>
+<body>
+
+<h1>传 ROM 给主机</h1>
+<div class="sub">手机 / 电视 → 主机库 · 单文件 ≤ 64MB</div>
+
+<label class="pick" id="pick">点这里选一个 ROM 文件
+  <input type="file" id="file">
+</label>
+
+<div class="meta" id="meta">还没选文件</div>
+<div class="bar"><i id="bar"></i></div>
+<button class="btn" id="go" disabled>上传</button>
+<div class="res" id="res" hidden></div>
+
+<div class="hint">
+支持：<code>.nes</code> <code>.nds</code> <code>.3ds</code> <code>.gba</code> <code>.gb</code>
+<code>.gbc</code> <code>.sfc</code> <code>.smc</code> <code>.md</code> <code>.gg</code>
+<code>.sms</code> <code>.pce</code> <code>.zip</code><br>
+机种按扩展名自动归类，落到主机 <code>DualPane/roms/&lt;机种&gt;/</code>，传完会自动扫库。
+</div>
+
+<script>
+(function () {
+  var fileEl = document.getElementById('file');
+  var pick = document.getElementById('pick');
+  var meta = document.getElementById('meta');
+  var bar = document.getElementById('bar');
+  var go = document.getElementById('go');
+  var res = document.getElementById('res');
+
+  function human(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  var cur = null;
+  fileEl.addEventListener('change', function () {
+    cur = fileEl.files && fileEl.files[0] ? fileEl.files[0] : null;
+    if (!cur) { meta.textContent = '还没选文件'; go.disabled = true; return; }
+    meta.textContent = cur.name + ' · ' + human(cur.size);
+    go.disabled = cur.size > 64 * 1024 * 1024;
+    if (go.disabled) meta.textContent += '（超过 64MB，不支持这条通道）';
+    res.hidden = true;
+    bar.style.width = '0';
+  });
+
+  function show(text, bad) {
+    res.hidden = false;
+    res.className = 'res' + (bad ? ' bad' : '');
+    res.textContent = text;
+  }
+
+  go.addEventListener('click', function () {
+    if (!cur) return;
+    go.disabled = true;
+    bar.style.width = '0';
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/rom/upload?name=' + encodeURIComponent(cur.name));
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = function (e) {
+      if (e.lengthComputable) bar.style.width = (e.loaded / e.total * 100).toFixed(1) + '%';
+    };
+    xhr.onload = function () {
+      var ok = false, msg = '';
+      try {
+        var o = JSON.parse(xhr.responseText);
+        ok = !!o.ok;
+        msg = ok ? '已入库：' + o.name + ' → ' + o.sys + '（' + human(o.bytes) + '）'
+                 : '失败：' + (o.err || '未知原因');
+      } catch (e) {
+        msg = '失败：HTTP ' + xhr.status;
+      }
+      show(msg, !ok);
+      go.disabled = false;
+      if (ok) { cur = null; fileEl.value = ''; meta.textContent = '已传完，可以再选一个'; }
+    };
+    xhr.onerror = function () {
+      show('失败：连不上主机（地址或网络不对）', true);
+      go.disabled = false;
+    };
+    xhr.send(cur);
+  });
+})();
+</script>
+</body>
+</html>

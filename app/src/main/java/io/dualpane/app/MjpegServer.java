@@ -1071,6 +1071,11 @@ public final class MjpegServer {
                 noteViewport(path);
                 respond(out, "application/json; charset=utf-8", viewportJson()
                         .getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/api/rom/upload")) {
+                // 【0.1.211】ROM 推送入库（手机/电视 → 主机），写完直接扫一次库
+                handleRomUpload(out, path, in, contentLength);
+            } else if (path.startsWith("/rom-send")) {
+                respond(out, "text/html; charset=utf-8", readAsset("web/send.html"));
             } else if (path.startsWith("/api/save/export")) {
                 handleSaveExport(out);
             } else if (path.startsWith("/api/save/import")) {
@@ -1718,6 +1723,136 @@ public final class MjpegServer {
         respond(out, "application/json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
     }
 
+    /** 【0.1.211】ROM 推送上传上限：单屏机种够用；NDS/3DS 大 ROM 走文件放置，不走这条 */
+    private static final long ROM_UPLOAD_MAX = 64L * 1024 * 1024;
+
+    /**
+     * 【0.1.211】`/api/rom/upload?name=` —— 对方把 ROM 推到主机库。
+     *
+     * 落盘位置与扫描器认的目录一致（`roms/<机种>/`），写完立刻 `library.scan()`，
+     * 主机菜单里就能看到新条目；不整份读进内存，边收边写。
+     * 扩展名决定机种，不信任客户端自报 —— 放错目录的 ROM 扫不出来，用户会以为"传失败了"。
+     */
+    private void handleRomUpload(OutputStream out, String path, InputStream in, long len)
+            throws IOException {
+        String name = queryParam(path, "name");
+        if (name == null || name.trim().isEmpty()) name = "rom.bin";
+        name = safeFileName(name);
+        String ext = name.lastIndexOf('.') > 0
+                ? name.substring(name.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.US) : "";
+        String sys = sysForRomExt(ext);
+        if (sys == null) {
+            respond(out, "application/json; charset=utf-8",
+                    ("{\"ok\":false,\"err\":\"不支持的扩展名 ." + jsonEscape(ext) + "\"}")
+                            .getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if (len <= 0) {
+            respond(out, "application/json; charset=utf-8",
+                    "{\"ok\":false,\"err\":\"空文件\"}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if (len > ROM_UPLOAD_MAX) {
+            respond(out, "application/json; charset=utf-8",
+                    ("{\"ok\":false,\"err\":\"超过 " + (ROM_UPLOAD_MAX / 1024 / 1024) + "MB 上限\"}")
+                            .getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        Library lib = library;
+        if (lib == null) {
+            respond(out, "application/json; charset=utf-8",
+                    "{\"ok\":false,\"err\":\"游戏库未就绪\"}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        java.io.File dir = new java.io.File(new java.io.File(lib.root(), "roms"), sys);
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            respond(out, "application/json; charset=utf-8",
+                    "{\"ok\":false,\"err\":\"建不了目录\"}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        java.io.File f = uniqueFile(dir, name);
+        long got = 0;
+        try (java.io.FileOutputStream fo = new java.io.FileOutputStream(f)) {
+            byte[] buf = new byte[16384];
+            long left = len;
+            while (left > 0) {
+                int r = in.read(buf, 0, (int) Math.min(buf.length, left));
+                if (r <= 0) break;
+                fo.write(buf, 0, r);
+                left -= r;
+                got += r;
+            }
+        } catch (IOException e) {
+            f.delete();
+            throw e;
+        }
+        if (got <= 0) {
+            f.delete();
+            respond(out, "application/json; charset=utf-8",
+                    "{\"ok\":false,\"err\":\"没收到数据\"}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        try {
+            lib.scan(DualPaneApp.context());
+        } catch (Throwable t) {
+            diag("ROM 入库后扫描失败：" + t);
+        }
+        diag("ROM 入库 " + f.getName() + " " + got + "B → " + sys);
+        respond(out, "application/json; charset=utf-8",
+                ("{\"ok\":true,\"sys\":\"" + sys + "\",\"name\":\"" + jsonEscape(f.getName())
+                        + "\",\"bytes\":" + got + "}").getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 只留文件名本身：路径分隔符、控制字符、Windows 非法字符一律清掉 */
+    private static String safeFileName(String raw) {
+        String n = raw.trim();
+        int slash = Math.max(n.lastIndexOf('/'), n.lastIndexOf('\\'));
+        if (slash >= 0) n = n.substring(slash + 1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n.length() && sb.length() < 120; i++) {
+            char c = n.charAt(i);
+            if (c < 0x20 || "<>:\"|?*".indexOf(c) >= 0) continue;
+            sb.append(c);
+        }
+        String s = sb.toString().trim();
+        return s.isEmpty() ? "rom.bin" : s;
+    }
+
+    /** 扩展名 → SystemDef.id（与扫描器认的目录名一致）；不认识返回 null */
+    private static String sysForRomExt(String ext) {
+        switch (ext) {
+            case "nes": return SystemDef.NES.id;
+            case "nds": return SystemDef.NDS.id;
+            case "3ds": return SystemDef.S3DS.id;
+            case "gba": return SystemDef.GBA.id;
+            case "gb": return SystemDef.GB.id;
+            case "gbc": return SystemDef.GBC.id;
+            case "sfc":
+            case "smc": return SystemDef.SNES.id;
+            case "md":
+            case "gen": return SystemDef.MD.id;
+            case "gg": return SystemDef.GG.id;
+            case "sms": return SystemDef.SMS.id;
+            case "pce": return SystemDef.PCE.id;
+            case "zip": return SystemDef.ARCADE.id;
+            default: return null;
+        }
+    }
+
+    /** 同名不覆盖：a.nes → a (2).nes，避免把别人刚传的档顶掉 */
+    private static java.io.File uniqueFile(java.io.File dir, String name) {
+        java.io.File f = new java.io.File(dir, name);
+        if (!f.exists()) return f;
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String tail = dot > 0 ? name.substring(dot) : "";
+        for (int i = 2; i < 100; i++) {
+            java.io.File alt = new java.io.File(dir, base + " (" + i + ")" + tail);
+            if (!alt.exists()) return alt;
+        }
+        return f;
+    }
+
     /** 各席位当前掩码，给 SSE 订阅端用：{"m":[0,p1,p2,p3,p4]}
      *  P1 与 pushUnion 同口径：主机自己的按键 + 副屏页按键 + pad1 席位合在一起，
      *  这样中枢模式下主机本人也能当 1P，不必再开一个手柄页。 */
@@ -1778,8 +1913,7 @@ public final class MjpegServer {
     }
 
     /**
-     * 副屏独立布局：GET 读 RemoteProfile，POST 写 RemoteProfile。
-     * 主机本机布局仍走 /api/adjust（AdjustBus），两者互不覆盖。
+     * 副屏独立布局：GET 读 RemoteProfile，POST 写 RemoteProfile。     * 主机本机布局仍走 /api/adjust（AdjustBus），两者互不覆盖。
      */
     private void handleRemote(OutputStream out, byte[] body, boolean isPost) throws IOException {
         if (isPost) {
