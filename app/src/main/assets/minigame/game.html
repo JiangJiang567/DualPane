@@ -17703,5 +17703,20 @@ var DPPose=(()=>{var j=Object.defineProperty,Ce=Object.defineProperties,Te=Objec
 })();
 
 </script>
+<!-- 【0.1.198】副屏本地小游戏：只有从 /mini/ 进来才显示「← 副屏」，主机 WebView 里的 file:// 不受影响 -->
+<div id="dpBack" style="display:none;position:fixed;left:10px;top:10px;z-index:99999;padding:7px 13px;border-radius:9px;background:rgba(0,0,0,.62);color:#FFD24C;font:600 13px/1.2 system-ui,-apple-system,sans-serif;border:1px solid rgba(255,210,76,.45)">← 副屏</div>
+<script>
+(function () {
+  if (!/^\/mini\//.test(location.pathname)) return;
+  var b = document.getElementById("dpBack");
+  if (!b) return;
+  b.style.display = "block";
+  b.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+  b.addEventListener("click", function (e) {
+    e.preventDefault();
+    location.href = "/rtc-page?mode=" + (localStorage.getItem("dp.mode") || "top");
+  });
+})();
+</script>
 </body>
 </html>
