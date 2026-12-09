@@ -185,6 +185,8 @@ public class MainActivity extends Activity {
     /** 【0.1.207】中枢模式：主机不跑游戏，只把按键发给本地跑游戏的副屏 */
     private boolean hubMode;
     private TextView hubModeBtn;
+    /** 【0.1.209】纯手柄入口：本机当手柄连另一台主机 */
+    private TextView padClientBtn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -377,6 +379,15 @@ public class MainActivity extends Activity {
         hubModeBtn = button("", v -> toggleHubMode());
         rowHub.addView(hubModeBtn);
         sec_pad.addView(rowHub);
+
+        // 【0.1.209】纯手柄：本机不跑内核，直接当另一台主机的虚拟手柄
+        LinearLayout rowPadClient = new LinearLayout(this);
+        rowPadClient.setOrientation(LinearLayout.HORIZONTAL);
+        rowPadClient.setGravity(Gravity.CENTER);
+        rowPadClient.setPadding(0, dp(4), 0, 0);
+        padClientBtn = button("纯手柄（本机当手柄）", v -> connectAsPad());
+        rowPadClient.addView(padClientBtn);
+        sec_pad.addView(rowPadClient);
 
         // 副屏独立布局：主机端参数管理 + 实时缩略预览（写 RemoteProfile，副屏实时跟随）
         LinearLayout sec_remote = beginSection(left, "副屏布局（主机管理）", "remote");
@@ -850,6 +861,41 @@ public class MainActivity extends Activity {
                     audio.stop();
                     releaseEmulator();
                     refreshRomText();
+                    startActivity(it);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /**
+     * 【0.1.209】纯手柄：这块屏不当主机也不当副屏，只发按键。
+     *
+     * 场景是"电视跑游戏，手机当手柄"：手机上不必再开浏览器、不必输入网址，
+     * 进这个 Activity 就是一套整屏手柄，退出自动松键。
+     */
+    private void connectAsPad() {
+        final android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        String last = PadClientActivity.host(this);
+        input.setText(last.isEmpty() ? (localIp() + ":" + MjpegServer.PORT) : last);
+        input.setHint("主机地址，如 192.168.1.8:8080");
+
+        new AlertDialog.Builder(this)
+                .setTitle("纯手柄：连哪台主机")
+                .setMessage("本机只发按键、不跑内核；主机地址默认填本机地址，自己测时可直接用。")
+                .setView(input)
+                .setPositiveButton("开始", (d, w) -> {
+                    String host = input.getText().toString().trim();
+                    if (host.isEmpty()) {
+                        Toast.makeText(this, "地址不能为空", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (!host.contains(":")) host = host + ":" + MjpegServer.PORT;
+                    int slot = PadClientActivity.slot(this);
+                    PadClientActivity.save(this, host, slot);
+                    Intent it = new Intent(this, PadClientActivity.class);
+                    it.putExtra(PadClientActivity.EXTRA_HOST, host);
+                    it.putExtra(PadClientActivity.EXTRA_SLOT, slot);
                     startActivity(it);
                 })
                 .setNegativeButton("取消", null)

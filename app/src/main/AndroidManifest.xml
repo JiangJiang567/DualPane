@@ -38,6 +38,16 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
+        <!-- 纯手柄：本机不跑内核，只往另一台主机 POST /api/key（0.1.209）。
+             不需要 WebView，所以比浏览器 pad 页少一层输入延迟和底栏干扰。 -->
+        <activity
+            android:name=".PadClientActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
         <!-- 副机模式：全屏 WebView 打开主机页面，与主机共用同一套输入/渲染。
              0.1.193 起多了一个 dualpane://connect?host= 入口：副屏页里「装好后直连」
              点一下就能拉起本页并直接连上主机，不用在车机上手敲 IP。 -->
