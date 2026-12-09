@@ -323,6 +323,20 @@ public final class MjpegServer {
         hub = v;
     }
 
+    /**
+     * 【0.1.208】菜单遥控的上抛口。主机界面实现它，把 up/down/left/right/ok/back
+     * 翻成方向键事件；服务端只管收，不碰 UI 线程。
+     */
+    public interface NavSink {
+        void onNav(String k);
+    }
+
+    private volatile NavSink navSink;
+
+    public void setNavSink(NavSink s) {
+        navSink = s;
+    }
+
     public boolean isHub() {
         return hub;
     }
@@ -1063,6 +1077,16 @@ public final class MjpegServer {
                 // T4-1：存档真源（battery.srm + meta.json）。GET 取档 / POST 上传，seq 只增不减。
                 byte[] body = requestLine.startsWith("POST") ? readBody(in, contentLength) : null;
                 handleSaveStore(out, path, requestLine, body);
+            } else if (path.startsWith("/api/nav")) {
+                // 【0.1.208】菜单遥控：手机上的方向键/OK 走这里，由主界面翻译成 KeyEvent。
+                // 与 /api/key 分开：那条是内核掩码，这条只动 UI，混在一起会"按一下游戏里也在动"。
+                String k = queryParam(path, "k");
+                NavSink ns = navSink;
+                if (ns != null && k != null && !k.isEmpty()) ns.onNav(k);
+                respond(out, "application/json; charset=utf-8",
+                        "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/nav-page")) {
+                respond(out, "text/html; charset=utf-8", readAsset("web/nav.html"));
             } else if (path.startsWith("/api/pad")) {
                 // 0.1.207：中枢模式下给"本地跑游戏的那台机器"推按键（SSE，长连接）
                 servePadEvents(out);

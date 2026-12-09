@@ -735,6 +735,8 @@ public class MainActivity extends Activity {
             if (server != null) {
                 server.setSaveRoot(saveDir);
                 server.start();
+                // 【0.1.208】菜单遥控：/api/nav 收到的方向键，回到主线程分给当前焦点
+                server.setNavSink(k -> runOnUiThread(() -> dispatchNav(k)));
                 refreshKeyInfo();
             }
         } catch (Throwable e) {
@@ -892,10 +894,17 @@ public class MainActivity extends Activity {
         b.setMinHeight(dp(38));
         b.setPadding(dp(12), dp(6), dp(12), dp(6));
         b.setOnClickListener(listener);
+        // 【0.1.208】菜单遥控：Button 本来就可聚焦，但触摸模式下 requestFocus 会被拒，
+        // 所以额外打开 focusableInTouchMode，遥控才能从屏幕上"接管"焦点。
+        b.setFocusable(true);
+        b.setFocusableInTouchMode(true);
         android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
         sld.addState(new int[]{android.R.attr.state_pressed}, cardBg("#3A2E12", "#2E240D"));
+        // 焦点态必须比常态明显，否则遥控时看不出选中了哪一项
+        sld.addState(new int[]{android.R.attr.state_focused}, cardBg("#3E3618", "#2F2910"));
         sld.addState(new int[]{}, cardBg("#1C2128", "#161B22"));
         b.setBackground(sld);
+        b.setOnFocusChangeListener((v, has) -> { if (has) scrollIntoView(v); });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(5), dp(3), dp(5), dp(3));
@@ -1197,9 +1206,59 @@ public class MainActivity extends Activity {
                 : "中枢模式：关");
     }
 
+    // ---- 【0.1.208】菜单遥控：手机发 up/down/left/right/ok/back，主机照着搬焦点 ----
+
+    /** 焦点项滚进可视区。Button 在 ScrollView 里，不主动滚的话遥控会"选到看不见的项" */
+    private void scrollIntoView(android.view.View v) {
+        android.graphics.Rect r = new android.graphics.Rect();
+        v.getDrawingRect(r);
+        v.requestRectangleOnScreen(r, false);
+    }
+
+    /** 收集当前屏幕上所有"能点又能聚焦"的可见项，按布局顺序（就是视觉上的从上到下） */
+    private void collectNavTargets(android.view.View v, java.util.List<android.view.View> out) {
+        if (v == null || v.getVisibility() != android.view.View.VISIBLE) return;
+        if (v.isFocusable() && v.isClickable()) out.add(v);
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectNavTargets(g.getChildAt(i), out);
+        }
+    }
+
+    /**
+     * 遥控落地：不依赖 Android 的方向键分发（触摸模式下有各种边角），
+     * 自己按"顺序表"搬焦点，行为可预期：↑/← 上一项、↓/→ 下一项、OK 执行当前项。
+     */
+    private void dispatchNav(String k) {
+        if ("back".equals(k)) {
+            if (padMode) { exitPadMode(); return; }
+            KeyPadLayout.shortToast(this, "菜单遥控：已在菜单");
+            return;
+        }
+        java.util.List<android.view.View> list = new java.util.ArrayList<>();
+        collectNavTargets(getWindow().getDecorView(), list);
+        if (list.isEmpty()) return;
+        int idx = list.indexOf(getCurrentFocus());
+        if ("ok".equals(k)) {
+            if (idx < 0) {
+                list.get(0).requestFocus();
+                scrollIntoView(list.get(0));
+                KeyPadLayout.shortToast(this, "遥控已接管 · ↑↓ 选项，OK 执行");
+                return;
+            }
+            list.get(idx).performClick();
+            return;
+        }
+        int step = ("down".equals(k) || "right".equals(k)) ? 1 : -1;
+        int next = idx < 0 ? (step > 0 ? 0 : list.size() - 1) : idx + step;
+        if (next < 0) next = list.size() - 1;
+        if (next >= list.size()) next = 0;
+        list.get(next).requestFocus();
+        scrollIntoView(list.get(next));
+    }
+
     /** 手柄模式下左上角的退出键：小、半透明，压在所有按键之上，不挡画面中心 */
-    private TextView buildPadExitBtn() {
-        TextView b = new TextView(this);
+    private TextView buildPadExitBtn() {        TextView b = new TextView(this);
         b.setText("✕ 手柄");
         b.setTextSize(11f);
         b.setTextColor(Color.parseColor("#FFF0F6F1"));
