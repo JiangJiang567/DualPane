@@ -87,7 +87,14 @@ public final class MjpegServer {
     private volatile int viewW;
     private volatile int viewH;
     private volatile long viewAt;
-    private static final long VIEW_PIXEL_CAP = 900_000;
+    /**
+     * 【0.1.216】WiFi 下的放大像素上限收到 480k：400×240 最多放大到 2 倍（800×480）。
+     *
+     * 以前是 900k，也就是允许 3 倍（1200×720）。3DS 上屏 400×240 放大 3 倍后单帧要压
+     * 1200×720 的 JPEG，两块屏 60fps 就是每秒 120 次大图编码 —— 主机 CPU 直接被吃满，
+     * 真机日志里「其余=86ms」就是这么来的。2 倍已经够看，多出来的锐度不值这几百毫秒。
+     */
+    private static final long VIEW_PIXEL_CAP = 480_000;
     /** 走 USB 网络共享（对端 192.168.42.x 等 usb 网段）时的像素上限：带宽和抖动都不是问题，可以给足。 */
     private static final long VIEW_PIXEL_CAP_WIRED = 2_000_000;
     /** 有线上限给到 q92：JPEG 块效应是"糊"的主因之一，有线没必要省这点流量。 */
@@ -407,6 +414,8 @@ public final class MjpegServer {
      * 默认 2，保持与主干一致；验证过再改默认。
      */
     private volatile int sendScale = 2;
+    /** 【0.1.216】帧生产是否处于「没有副屏，已暂停」状态（只用于日志去重） */
+    private volatile boolean producerIdle;
     /** 状态面板用：当前内核与 ROM 名 */
     private volatile String kernelLabel = "";
     private volatile String romLabel = "";
@@ -604,7 +613,11 @@ public final class MjpegServer {
                         "perf " + PerfProbe.dump() + Thermo.summary()
                                 + " 堆=" + ((rt.totalMemory() - rt.freeMemory()) / 1048576)
                                 + "/" + (rt.maxMemory() / 1048576) + "MB"
-                                + " 客户端=" + clients.get());
+                                + " 客户端=" + clients.get()
+                                // 【0.1.216】把编码的放大倍率与耗时直接写进快照：
+                                // 「连过副屏之后变卡」到底是放大编码还是内核，看这两个数就分得开
+                                + " 视口=" + viewW + "x" + viewH + " 缩放=" + lastScale
+                                + "x 编码=" + diagEncMs + "ms");
                 // 0.1.194：把「内核到底有没有在推进」写成时间线，卡住时能看出是从哪一刻停的
                 diag("emu 累计=" + diagTicks.get() + " 单帧=" + cost + "ms 客户端=" + clients.get()
                         + " 前台=" + diagUiForeground
@@ -673,6 +686,29 @@ public final class MjpegServer {
     private void produceFrames() {
         long next = System.currentTimeMillis();
         while (running) {
+            // 【0.1.216】没有副屏在看就完全不编码。
+            // 以前这里无条件按 60fps 给两块屏出图，而且用的是「上一次上报的视口」——
+            // 那块副屏（车机 1440 宽）上报过之后 viewW 就一直留着，于是主机即便一条流
+            // 都没有（客户端=0），也仍然每帧把 400×240 放大到 1200×720 再压 JPEG×2 份，
+            // 白白吃掉几十毫秒 CPU：3DS 就是这么从 60 帧掉到 13 帧的，跟你开没开加速无关。
+            // 没人看就不出图，副屏一连上来生产者自己就恢复。
+            if (clients.get() <= 0) {
+                if (!producerIdle) {
+                    producerIdle = true;
+                    diag("帧生产 暂停：没有副屏在看（视口=" + viewW + "x" + viewH + "）");
+                }
+                next = System.currentTimeMillis();
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                continue;
+            }
+            if (producerIdle) {
+                producerIdle = false;
+                diag("帧生产 恢复：客户端=" + clients.get() + " 视口=" + viewW + "x" + viewH);
+            }
             try {
                 encodeFrames();
             } catch (Throwable e) {
