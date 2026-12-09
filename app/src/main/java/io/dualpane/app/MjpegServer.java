@@ -830,7 +830,10 @@ public final class MjpegServer {
         int w = bmp.getWidth();
         int h = bmp.getHeight();
         // T10-1：sendScale=1 时主机只发原生帧，放大交给副屏
-        if (sendScale <= 1) return compress(bmp);
+        if (sendScale <= 1) {
+            lastScale = 1;   // 【0.1.217】perf 里要如实显示「没放大」，别留着上次的值误导排查
+            return compress(bmp);
+        }
         int s = pickScale(w, h);
         lastScale = s;
         // 宽屏 3DS 的上屏是 800×240，本身已经够大，再放大只是白烧带宽
