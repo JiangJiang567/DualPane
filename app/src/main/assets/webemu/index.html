@@ -25,7 +25,7 @@
     padding: 9px 10px; margin: 5px 0; display: flex; gap: 10px; align-items: center;
   }
   .item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .item .meta { color: #8aa0b8; font-size: 11px; }
+  .item .meta { color: #8aa0b8; font-size: 11px; white-space: nowrap; }
   button {
     background: #2a6df4; color: #fff; border: 0; border-radius: 7px;
     padding: 7px 12px; font-size: 13px; font-weight: 600;
@@ -33,11 +33,28 @@
   button.ghost { background: #222a34; color: #cfdcec; }
   button:disabled { background: #232a33; color: #6b7a8a; }
   pre { background: #0e1218; border: 1px solid #1e252e; border-radius: 8px; padding: 10px; overflow: auto; font-size: 12px; }
+  body.running > h1, body.running > .sub, body.running > .card { display: none; }
+  #run { display: none; position: fixed; inset: 0; background: #000; flex-direction: column; }
+  body.running #run { display: flex; }
+  #hud {
+    display: flex; gap: 14px; padding: 6px 10px; align-items: center;
+    font: 12px/1.5 ui-monospace, "SF Mono", Consolas, monospace;
+    color: #8fb4d8; background: #0b0d10; border-bottom: 1px solid #1b2230;
+    white-space: nowrap; overflow: hidden;
+  }
+  #hudRom { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #cfdcec; }
+  #stage { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  #cv { image-rendering: pixelated; image-rendering: crisp-edges; background: #000; display: block; }
+  #runBar {
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    padding: 8px 10px 10px; background: #0b0d10; border-top: 1px solid #1b2230;
+  }
+  #keyHint { font-size: 11px; }
 </style>
 </head>
 <body>
   <h1>DualPane · 浏览器内核通道</h1>
-  <div class="sub">B 通道骨架（0.1.134+lib1 / T1-1 · T1-2）· 内核接入在 T1-3</div>
+  <div class="sub">B 通道 · 副屏本地跑内核：主机只发 ROM 与按键，画面由这台设备自己算</div>
 
   <div class="card">
     <div class="row" id="caps"></div>
@@ -59,6 +76,23 @@
     <pre id="log">—</pre>
   </div>
 
+  <div id="run">
+    <div id="hud">
+      <span id="hudRom">—</span>
+      <span id="hudFps">fps —</span>
+      <span id="hudFrame">帧 —</span>
+      <span id="hudSize">256×240</span>
+    </div>
+    <div id="stage"><canvas id="cv" width="256" height="240"></canvas></div>
+    <div id="runBar">
+      <button id="btnPause" class="ghost">暂停</button>
+      <button id="btnAudio" class="ghost" disabled>音频（下一步）</button>
+      <button id="btnBack" class="ghost">← 回清单</button>
+      <span class="muted" id="keyHint">Z / J = A，X / K = B，Enter = Start，右 Shift = Select，方向键 = 十字；有手柄接上自动认</span>
+    </div>
+  </div>
+
+<script src="jsnes.min.js"></script>
 <script>
 var $ = function (id) { return document.getElementById(id); };
 function log(s) { $('log').textContent = s; }
@@ -70,7 +104,8 @@ function log(s) { $('log').textContent = s; }
     ['crossOriginIsolated', window.crossOriginIsolated],
     ['WebAssembly', typeof WebAssembly === 'object'],
     ['SharedArrayBuffer', typeof SharedArrayBuffer !== 'undefined'],
-    ['Gamepad API', !!navigator.getGamepads]
+    ['Gamepad API', !!navigator.getGamepads],
+    ['jsnes 内核', !!window.jsnes]
   ];
   $('caps').innerHTML = items.map(function (kv) {
     return '<span class="' + (kv[1] ? 'ok' : 'bad') + '">' +
@@ -86,6 +121,13 @@ function fmt(n) {
 }
 
 var ROMS = [];
+
+// 这一版只接了 NES：靠 mode 字段认（SystemDef 里 NES 是 "nes"），再按扩展名兜底
+function isNes(r) {
+  if ((r.mode || '') === 'nes') return true;
+  if (/nes/i.test(r.sys || '')) return true;
+  return /\.(nes|unf|unif|fds)$/i.test(r.name || '');
+}
 
 function load() {
   $('list').textContent = '读取中…';
@@ -113,43 +155,229 @@ function render() {
   var html = '';
   Object.keys(groups).forEach(function (sys) {
     var g = groups[sys];
-    html += '<div class="sys">' + sys.toUpperCase() + '<small>' + g.length + ' 个</small></div>';
+    html += '<div class="sys">' + (sys || '?').toUpperCase() + '<small>' + g.length + ' 个</small></div>';
     g.forEach(function (r) {
+      var can = isNes(r) && !r.missing;
+      var tip = r.missing ? '文件不见了' : (can ? '副屏本地运行' : '本步未接');
       html += '<div class="item">' +
         '<div class="name">' + r.name + '</div>' +
-        '<div class="meta">' + fmt(r.size) + (r.missing ? ' · 文件不见了' : '') + '</div>' +
-        '<button class="ghost" data-id="' + r.id + '">取 ROM</button>' +
+        '<div class="meta">' + fmt(r.size) + ' · ' + tip + '</div>' +
+        '<button class="' + (can ? '' : 'ghost') + '" data-id="' + r.id + '"' +
+        (can ? '' : ' disabled') + '>' + (can ? '运行' : '—') + '</button>' +
         '</div>';
     });
   });
   $('list').innerHTML = html;
   Array.prototype.forEach.call($('list').querySelectorAll('button[data-id]'), function (b) {
-    b.addEventListener('click', function () { fetchRom(b.getAttribute('data-id'), b); });
+    b.addEventListener('click', function () {
+      var id = b.getAttribute('data-id');
+      var rom = ROMS.filter(function (x) { return x.id === id; })[0];
+      if (rom) openRom(rom);
+    });
   });
 }
 
-// 整份下载 + 计时：用来量「一台副屏拿一个 ROM 要多久」
-function fetchRom(id, btn) {
-  btn.disabled = true;
-  var t0 = performance.now();
-  fetch('/rom/' + encodeURIComponent(id), { cache: 'no-store' })
-    .then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.arrayBuffer();
-    })
-    .then(function (buf) {
-      var ms = Math.max(1, performance.now() - t0);
-      var mb = buf.byteLength / 1048576;
-      log('整份读取 ' + id + '\n大小 ' + fmt(buf.byteLength) +
-        '\n耗时 ' + ms.toFixed(0) + ' ms' +
-        '\n速率 ' + (mb / (ms / 1000)).toFixed(2) + ' MB/s');
-      btn.disabled = false;
-    })
-    .catch(function (e) {
-      log('读取失败：' + e);
-      btn.disabled = false;
-    });
+var RUN = {
+  nes: null, raf: 0, stop: true, paused: false,
+  frames: 0, fb: null, dirty: false,
+  acc: 0, last: 0, rom: null,
+  ctx: null, img: null, u32: null
+};
+
+function initCanvas() {
+  if (RUN.ctx) return;
+  var cv = $('cv');
+  RUN.ctx = cv.getContext('2d', { alpha: false });
+  RUN.img = RUN.ctx.createImageData(256, 240);
+  RUN.u32 = new Uint32Array(RUN.img.data.buffer);
 }
+
+// 整数倍放大：像素画布放大后不糊，也不做任何插值运算
+function fit() {
+  var stage = $('stage');
+  if (!stage.clientWidth || !stage.clientHeight) return;
+  var s = Math.min(stage.clientWidth / 256, stage.clientHeight / 240);
+  if (s >= 1) s = Math.floor(s);
+  var cv = $('cv');
+  cv.style.width = Math.max(1, Math.round(256 * s)) + 'px';
+  cv.style.height = Math.max(1, Math.round(240 * s)) + 'px';
+}
+window.addEventListener('resize', fit);
+
+function fail(e) {
+  var msg = (e && e.message) ? e.message : String(e);
+  $('hudFps').textContent = '失败';
+  $('hudRom').textContent = msg;
+  log('运行失败：' + msg + '\n\n常见原因：\n· ROM 不是 iNES/NES2.0（0x4E 0x45 0x53 0x1A 缺）\n· 主机库条目是 SAF，/rom/ 整份下发超时\n· jsnes.min.js 没进包');
+  if (window.console) console.error(e);
+}
+
+function openRom(r) {
+  RUN.stop = true;
+  if (RUN.raf) { cancelAnimationFrame(RUN.raf); RUN.raf = 0; }
+  RUN.nes = null;
+  document.body.classList.add('running');
+  initCanvas();
+  $('hudRom').textContent = r.name;
+  $('hudFps').textContent = '拉 ROM…';
+  $('hudFrame').textContent = '帧 —';
+  $('btnPause').disabled = true;
+  $('btnPause').textContent = '暂停';
+  log('开始：' + r.name + '（' + fmt(r.size) + '）');
+
+  var t0 = performance.now();
+  fetch('/rom/' + encodeURIComponent(r.id), { cache: 'no-store' })
+    .then(function (x) {
+      if (!x.ok) throw new Error('HTTP ' + x.status);
+      return x.arrayBuffer();
+    })
+    .then(function (ab) {
+      var ms = Math.max(1, performance.now() - t0);
+      var mb = ab.byteLength / 1048576;
+      log('ROM ' + fmt(ab.byteLength) + '\n下载 ' + ms.toFixed(0) + ' ms\n速率 ' +
+        (mb / (ms / 1000)).toFixed(2) + ' MB/s');
+      start(ab, r);
+      setTimeout(fit, 30);
+    })
+    .catch(fail);
+}
+
+function start(ab, r) {
+  try {
+    if (!window.jsnes) throw new Error('jsnes 没加载：/emu/jsnes.min.js');
+    var nes = new jsnes.NES({
+      // 只留最后一帧，一次 rAF 里跑了多帧也只画一次
+      onFrame: function (fb) { RUN.fb = fb; RUN.dirty = true; },
+      // APU 照跑（保 DMC 中断语义），但不发声
+      onAudioSample: function () {},
+      onStatusUpdate: function () {}
+    });
+    nes.loadROM(ab);
+    RUN.nes = nes;
+    RUN.frames = 0; RUN.acc = 0; RUN.last = 0;
+    RUN.paused = false; RUN.stop = false;
+    $('btnPause').disabled = false;
+    $('hudFps').textContent = 'fps 0';
+    log('内核就绪：jsnes 3.1.0（Apache-2.0）· 60Hz 模拟时钟');
+    RUN.raf = requestAnimationFrame(loop);
+  } catch (e) {
+    fail(e);
+  }
+}
+
+function loop(ts) {
+  if (RUN.stop) return;
+  RUN.raf = requestAnimationFrame(loop);
+  if (RUN.paused) { RUN.last = ts; return; }
+
+  if (!RUN.last) RUN.last = ts;
+  var dt = ts - RUN.last;
+  RUN.last = ts;
+  if (dt > 250) dt = 1000 / 60;   // 切后台回来不补帧
+
+  RUN.acc += dt;
+  var unit = 1000 / 60, n = 0;
+  while (RUN.acc >= unit && n < 4) {
+    RUN.acc -= unit;
+    RUN.nes.frame();
+    RUN.frames++;
+    n++;
+  }
+
+  pollInput();
+  if (RUN.dirty && RUN.fb) { paint(RUN.fb); RUN.dirty = false; }
+
+  var fps = RUN.nes.getFPS();
+  if (fps !== null) {
+    $('hudFps').textContent = 'fps ' + Math.round(fps);
+    $('hudFrame').textContent = '帧 ' + RUN.frames;
+  }
+}
+
+// jsnes 3.x 的 onFrame 给的是 256×240 个「已打包好的 0xBBGGRR」（一个元素 = 一个像素），
+// 不是 RGB 三字节流；补 alpha 直接进 ImageData，跟官方 Screen.setBuffer 同一算法。
+function paint(fb) {
+  var u32 = RUN.u32, n = 256 * 240;
+  for (var i = 0; i < n; i++) u32[i] = 0xFF000000 | fb[i];
+  RUN.ctx.putImageData(RUN.img, 0, 0);
+}
+
+var KBD = {};
+var KMAP = {
+  ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
+  KeyW: 'UP', KeyS: 'DOWN', KeyA: 'LEFT', KeyD: 'RIGHT',
+  KeyZ: 'A', KeyJ: 'A', KeyX: 'B', KeyK: 'B',
+  Enter: 'START', NumpadEnter: 'START',
+  ShiftRight: 'SELECT', ShiftLeft: 'SELECT'
+};
+
+window.addEventListener('keydown', function (e) {
+  if (!RUN.nes) return;
+  var k = KMAP[e.code];
+  if (k) { KBD[k] = true; e.preventDefault(); }
+  if (e.code === 'Escape') back();
+});
+window.addEventListener('keyup', function (e) {
+  var k = KMAP[e.code];
+  if (k) { KBD[k] = false; e.preventDefault(); }
+});
+window.addEventListener('blur', function () { KBD = {}; });
+
+var KEYS = ['A', 'B', 'SELECT', 'START', 'UP', 'DOWN', 'LEFT', 'RIGHT'];
+var BTN = {};
+(function () {
+  var c = window.jsnes && jsnes.Controller ? jsnes.Controller : {};
+  var i = 0;
+  KEYS.forEach(function (k) {
+    var v = c['BUTTON_' + k];
+    BTN[k] = (typeof v === 'number') ? v : i;
+    i++;
+  });
+})();
+
+function pollInput() {
+  if (!RUN.nes) return;
+  var want = {};
+  KEYS.forEach(function (k) { want[k] = !!KBD[k]; });
+
+  var gps = (navigator.getGamepads ? navigator.getGamepads() : []);
+  var gp = null;
+  for (var i = 0; i < gps.length; i++) {
+    if (gps[i] && gps[i].connected) { gp = gps[i]; break; }
+  }
+  if (gp) {
+    var b = gp.buttons || [], ax = gp.axes || [0, 0];
+    if ((b[12] && b[12].pressed) || ax[1] < -0.55) want.UP = true;
+    if ((b[13] && b[13].pressed) || ax[1] > 0.55) want.DOWN = true;
+    if ((b[14] && b[14].pressed) || ax[0] < -0.55) want.LEFT = true;
+    if ((b[15] && b[15].pressed) || ax[0] > 0.55) want.RIGHT = true;
+    if (b[0] && b[0].pressed) want.A = true;
+    if (b[1] && b[1].pressed) want.B = true;
+    if (b[9] && b[9].pressed) want.START = true;
+    if (b[8] && b[8].pressed) want.SELECT = true;
+  }
+
+  KEYS.forEach(function (k) {
+    if (want[k]) RUN.nes.buttonDown(1, BTN[k]);
+    else RUN.nes.buttonUp(1, BTN[k]);
+  });
+}
+
+function back() {
+  RUN.stop = true;
+  if (RUN.raf) { cancelAnimationFrame(RUN.raf); RUN.raf = 0; }
+  RUN.nes = null; RUN.paused = false; RUN.last = 0; RUN.acc = 0;
+  KBD = {};
+  document.body.classList.remove('running');
+}
+
+$('btnBack').addEventListener('click', back);
+$('btnPause').addEventListener('click', function () {
+  if (!RUN.nes) return;
+  RUN.paused = !RUN.paused;
+  RUN.last = 0;
+  $('btnPause').textContent = RUN.paused ? '继续' : '暂停';
+});
 
 // Range 自检：必须是 206 + Content-Range，否则 wasm 内核分段拉会退化成整份
 function rangeCheck() {

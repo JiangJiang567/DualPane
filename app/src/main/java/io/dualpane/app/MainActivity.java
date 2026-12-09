@@ -3995,11 +3995,11 @@ public class MainActivity extends Activity {
                 : "http://" + ip + ":" + MjpegServer.PORT + "/emu/?v=" + ver;
         new AlertDialog.Builder(this)
                 .setTitle("浏览器通道（B 通道）")
-                .setMessage(url + "\n\n副屏用浏览器打开这个地址，是通道骨架页：\n"
+                .setMessage(url + "\n\n副屏用浏览器打开这个地址，NES 直接在副屏本地跑：\n"
                         + "· ROM 清单来自主机库（/api/emu/roms）\n"
-                        + "· 「取 ROM」验证下发与速率（/rom/<id>）\n"
+                        + "· NES/FC 条目点「运行」→ 拉 ROM → jsnes 内核算画面，主机不渲染\n"
                         + "· 「Range 自检」应为 206；SAF 条目会显示不支持分段\n\n"
-                        + "内核还没接（T1-3），现在没有游戏画面。\n"
+                        + "GBA / SFC / 街机本步未接，按钮是灰的。\n"
                         + "能力行里 crossOriginIsolated 是 ✗ 属正常——那是 T2-1 的 HTTPS 才解决的。")
                 .setPositiveButton("复制地址", (d, w) -> {
                     android.content.ClipboardManager cm =
