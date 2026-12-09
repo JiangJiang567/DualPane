@@ -1382,6 +1382,64 @@
     wakeUi();
   }
 
+  /**
+   * 【0.1.202】副屏硬件探测：只在本地量「扛不扛得住」，不认型号。
+   * 采硬件并发/内存/显卡名，再跑两段短基准（canvas 填充、JS 浮点），
+   * 4 秒后上报主机，主机设置页能看到。后面接 GBA/SFC 的 WASM 内核时，先看这个数。
+   * 全程包 try：任何一项拿不到都只是少一个字段，不能让副屏首页挂掉。
+   */
+  function runProbe() {
+    const o = {
+      cores: navigator.hardwareConcurrency || 0,
+      mem: navigator.deviceMemory || 0,
+      gl: '',
+      canvas: 0,
+      js: 0,
+      w: window.innerWidth,
+      h: window.innerHeight,
+      dpr: window.devicePixelRatio || 1,
+      ua: (navigator.userAgent || '').slice(0, 90)
+    };
+    try {
+      const cv = document.createElement('canvas');
+      const gl = cv.getContext('webgl') || cv.getContext('experimental-webgl');
+      if (gl) {
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        o.gl = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '（浏览器隐藏了）';
+        const lose = gl.getExtension('WEBGL_lose_context');
+        if (lose) lose.loseContext();   // 探完就释放，别跟正片抢 GPU 上下文
+      }
+    } catch (_) {}
+    try {
+      const c2 = document.createElement('canvas');
+      c2.width = 256; c2.height = 256;
+      const g = c2.getContext('2d');
+      const t0 = performance.now();
+      for (let i = 0; i < 200; i++) {
+        g.fillStyle = i % 2 ? '#123' : '#456';
+        g.fillRect(0, 0, 256, 256);
+      }
+      const dt = Math.max(1, performance.now() - t0);
+      o.canvas = Math.round(200 * 1000 / dt);   // 每秒能填 256×256 多少次
+    } catch (_) {}
+    try {
+      let s = 0;
+      const t1 = performance.now();
+      for (let i = 0; i < 1000000; i++) s += Math.sqrt(i);
+      const dt2 = Math.max(1, performance.now() - t1);
+      o.js = Math.round(1000 / dt2 * 100) / 100;  // 百万次 sqrt 用了几毫秒 → Mops/s
+      if (s < 0) o.js = 0;                        // 防止整个循环被优化掉
+    } catch (_) {}
+    const body = Object.keys(o).map(function (k) {
+      return k + '=' + encodeURIComponent(String(o[k]));
+    }).join('&');
+    fetch('/api/probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body
+    }).then(function () { setHud('已上报硬件能力'); }).catch(function () {});
+  }
+
   async function boot() {
     applyRot();          // 先按记下的角度把整页摆好，再拉画面
     // local 模式不需要拉屏、连流、要音频：直接挂 iframe 走一条完全本地的路
@@ -1421,6 +1479,8 @@
     ensureAudio();
     reportViewport(0);
     wakeUi();
+    // 【0.1.202】等画面先稳定下来再跑硬件探测，别跟首帧抢主线程
+    setTimeout(runProbe, 4000);
   }
 
   /* ---------- 进入即全屏 ---------- */

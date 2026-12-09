@@ -333,9 +333,35 @@ public final class MjpegServer {
     /** 状态面板用：当前内核与 ROM 名 */
     private volatile String kernelLabel = "";
     private volatile String romLabel = "";
+    /**
+     * 【0.1.202】副屏硬件探测结果。副屏自己跑一段短基准后上报，主机只负责收与显示。
+     * 用途不是「识别型号」，而是量化「这台设备扛不扛得住 WASM 复古内核」。
+     */
+    private volatile String probeJson = "{}";
+    private volatile String probeSum = "";
+    private volatile long probeAt = 0;
 
     public int fps() { return fps; }
     public int jpegQuality() { return jpegQuality; }
+
+    /** 【0.1.202】副屏硬件探测摘要，给主机界面显示。没上报过时是空串。 */
+    public String probeSummary() { return probeSum; }
+
+    /** 距上次上报多少毫秒，-1 表示从没上报过。 */
+    public long probeAgeMs() {
+        return probeAt == 0 ? -1 : SystemClock.elapsedRealtime() - probeAt;
+    }
+
+    /** 宽松数字校验：副屏填的不是合法数字就回退默认，别让整段 /api/state JSON 坏掉。 */
+    private static String numStr(String s, String def) {
+        if (s == null || s.isEmpty()) return def;
+        try {
+            Double.parseDouble(s);
+            return s;
+        } catch (Exception e) {
+            return def;
+        }
+    }
 
     public void setPerf(int fps, int quality) {
         this.fps = fps < 5 ? 5 : (fps > 60 ? 60 : fps);
@@ -1023,6 +1049,44 @@ public final class MjpegServer {
                 // 0.1.194：现场诊断（纯文本，浏览器/主机都能直接取）
                 respond(out, "text/plain; charset=utf-8",
                         diagText().getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/api/probe")) {
+                // 【0.1.202】副屏硬件探测上报。副屏在本地跑 3 秒小基准，把「能不能扛」量成分数，
+                // 主机只存不算。后面接 GBA/SFC 的 WASM 内核时，先看这个数决定跑不跑得动。
+                java.util.Map<String, String> f = new java.util.HashMap<>();
+                String text = new String(readBody(in, contentLength), StandardCharsets.UTF_8);
+                for (String pair : text.split("&")) {
+                    int eq = pair.indexOf('=');
+                    if (eq <= 0) continue;
+                    try {
+                        f.put(pair.substring(0, eq), URLDecoder.decode(pair.substring(eq + 1), "UTF-8"));
+                    } catch (Exception ignored) {
+                    }
+                }
+                String cores = f.get("cores");
+                String mem = f.get("mem");
+                String gl = f.get("gl");
+                String canvas = f.get("canvas");
+                String js = f.get("js");
+                String ua = f.get("ua");
+                probeJson = "{\"cores\":" + numStr(cores, "0")
+                        + ",\"mem\":" + numStr(mem, "0")
+                        + ",\"gl\":\"" + jsonEscape(gl == null ? "" : gl) + "\""
+                        + ",\"canvas\":" + numStr(canvas, "0")
+                        + ",\"js\":" + numStr(js, "0")
+                        + ",\"w\":" + numStr(f.get("w"), "0")
+                        + ",\"h\":" + numStr(f.get("h"), "0")
+                        + ",\"dpr\":" + numStr(f.get("dpr"), "0")
+                        + ",\"ua\":\"" + jsonEscape(ua == null ? "" : ua) + "\""
+                        + ",\"at\":" + System.currentTimeMillis() + "}";
+                probeAt = SystemClock.elapsedRealtime();
+                probeSum = (cores == null ? "?" : cores) + " 核 / "
+                        + (mem == null || "0".equals(mem) ? "内存未知" : mem + " GB") + " / "
+                        + (gl == null || gl.isEmpty() ? "显卡未知" : gl) + " / "
+                        + "基准 " + (canvas == null ? "?" : canvas) + " 次+"
+                        + (js == null ? "?" : js) + "Mops";
+                diag("副屏探针上报 " + probeSum);
+                respond(out, "application/json; charset=utf-8",
+                        "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/api/state")) {
                 long frameAgeMs = -1;
                 long newestFrame = 0;
@@ -1062,6 +1126,7 @@ public final class MjpegServer {
                         + ",\"reaped\":" + diagReaped.get()
                         + ",\"ui\":" + (diagUiForeground ? 1 : 0)
                         + ",\"acks\":" + conns.size()
+                        + ",\"probe\":" + probeJson
                         + "}").getBytes(StandardCharsets.UTF_8));
             } else {
                 // 【0.1.134+lib6】副屏只保留一套界面（集合菜单那套 rtc.html）。

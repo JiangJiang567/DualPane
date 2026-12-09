@@ -6124,7 +6124,11 @@ public class MainActivity extends Activity {
                     + "在线副屏：" + server.clientCount() + "\n"
                     + touchText + "\n"
                     + keyBrief + "\n"
-                    + "音频：主机输出 48kHz 立体声（副屏静音）");
+                    + "音频：主机输出 48kHz 立体声（副屏静音）\n"
+                    // 【0.1.202】副屏自己量的硬件底子：核数/内存/显卡/基准分
+                    + "副屏硬件：" + (server.probeSummary().isEmpty()
+                    ? "未上报（副屏打开 4 秒后自动上报）"
+                    : server.probeSummary() + "（" + (server.probeAgeMs() / 1000) + " 秒前）"));
 
             // 设置页开着时顺带刷新在线设备数（不重画二维码，靠 qrFor 去重）
             if (pageSettings != null
