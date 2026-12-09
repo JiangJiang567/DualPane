@@ -567,6 +567,11 @@
     let u = '/stream?sid=' + encodeURIComponent(sid)
       + '&cid=' + encodeURIComponent(CID) + '&t=' + Date.now();
     if (vpHint.w > 0) u += '&w=' + vpHint.w + '&h=' + vpHint.h;
+    // 【0.1.200】把抽屉里设的帧率一并报给主机（服务端 /stream 支持 max_fps 协商），
+    // 弱设备自己压帧率，比在服务端硬扛 30fps 稳得多。
+    const fpsEl = document.getElementById('fps');
+    const mf = fpsEl ? parseInt(fpsEl.value, 10) : 0;
+    if (mf > 0) u += '&max_fps=' + mf;
     return u;
   }
 
@@ -694,6 +699,9 @@
 
   function scheduleFallback(reason) {
     if (fbTimer || activeProto === 'mjpeg') return;
+    // 【0.1.200】记下这次降级：下一轮开机会直接走 MJPEG，不再先试一遍 WebRTC 再退回。
+    // 用户手动点「自动」以外的协议按钮会清掉这个标记（见 paintProto 那段）。
+    try { localStorage.setItem('dp.degraded', '1'); } catch (_) {}
     fbTimer = setTimeout(function () {
       fbTimer = 0;
       stopStreams();
@@ -703,7 +711,8 @@
   }
 
   async function connect() {
-    const want = proto === 'auto' ? (slots.length > 1 ? 'mjpeg' : 'rtc') : proto;
+    const degraded = localStorage.getItem('dp.degraded') === '1';
+    const want = proto === 'auto' ? ((slots.length > 1 || degraded) ? 'mjpeg' : 'rtc') : proto;
     if (want === 'rtc') {
       setHud('协商中…');
       const ok = await startRtc();
@@ -811,6 +820,8 @@
       e.stopPropagation();
       proto = b.dataset.proto;
       localStorage.setItem(K.proto, proto);
+      // 【0.1.200】手动选协议就等于用户表态，清掉自动降级的记忆，允许重新试 WebRTC。
+      try { localStorage.removeItem('dp.degraded'); } catch (_) {}
       paintProto();
       layoutSlots();
       stopStreams();

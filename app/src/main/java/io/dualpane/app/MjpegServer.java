@@ -912,8 +912,29 @@ public final class MjpegServer {
                             : (name.endsWith(".js") ? "application/javascript; charset=utf-8"
                             : (name.endsWith(".css") ? "text/css; charset=utf-8"
                             : "application/octet-stream"));
-                    respond(out, ct, data);
+                    // 【0.1.200】副屏裁剪 + 缓存。开发者面板是主机调试用的，副屏上只会碍事；
+                    // 整页 690KB，给一小时缓存后重进就是秒开（改版后最多等一小时才刷新），不用每次都重下。
+                    if (name.endsWith(".html")) {
+                        String html = new String(data, StandardCharsets.UTF_8);
+                        if (!html.contains("dpMiniHide")) {
+                            html = html.replaceFirst("(?i)</head>",
+                                    "<style id=\"dpMiniHide\">#dev-sec{display:none!important}"
+                                            + "#ed-save-builtin{display:none!important}</style></head>");
+                            data = html.getBytes(StandardCharsets.UTF_8);
+                        }
+                    }
+                    out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + ct
+                            + "\r\nContent-Length: " + data.length
+                            + "\r\nCache-Control: max-age=3600"
+                            + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                    out.write(data);
+                    out.flush();
                 }
+            } else if (path.startsWith("/__api/save-builtin") || path.startsWith("/__api/import-builtin")) {
+                // 【0.1.200】这两个接口是主机 WebView 的桥接，副屏上没有实现。
+                // 明确回失败，避免页面把 404 当成网络错误弹一堆提示。
+                respond(out, "application/json; charset=utf-8",
+                        "{\"ok\":false,\"msg\":\"副屏本地模式不提供存档\"}".getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/stream")) {
                 // 连流时顺手带上副屏的像素宽高（/stream?sid=..&w=..&h=..），出第一帧就是对的分辨率；
                 // 0.1.192 起还带 cid，服务端据此把同一台副屏的旧流顶掉
@@ -1941,7 +1962,7 @@ public final class MjpegServer {
                 + "\r\nCross-Origin-Opener-Policy: same-origin"
                 + "\r\nCross-Origin-Embedder-Policy: require-corp"
                 + "\r\nCross-Origin-Resource-Policy: cross-origin"
-                + "\r\nCache-Control: " + (html ? "no-store" : "max-age=86400")
+                + "\r\nCache-Control: " + (html ? "no-store" : "max-age=3600")
                 + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
         out.write(body);
         out.flush();
