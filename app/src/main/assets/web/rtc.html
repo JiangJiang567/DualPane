@@ -286,6 +286,12 @@
       const data = await res.json();
       const list = (data && data.screens) || [];
       if (!list.length) return;
+      // 【0.1.213】占位屏不是真清单：主机还没载 ROM 时回的是 test 屏，
+      // 以前把它当成「一台单屏机」，于是先开副屏、后载 ROM 就永远只能看到"主机只有一块屏"。
+      if (data.stub || (list.length === 1 && list[0].sid === 'test')) {
+        SCREEN_COUNT = 0;
+        return;
+      }
       SCREEN_COUNT = list.length;
       TOP_SID = list[0].sid;
       BOT_SID = (list[1] || list[0]).sid;
@@ -320,6 +326,7 @@
   let adjState = null;
   let audioDelayMs = 0;
   let romLoaded = false;        // 主机是否已载 ROM（未载 = 只显示本地小游戏）
+  let lastKernel = '';          // 【0.1.213】上次看到的内核名，用来发现 NDS↔3DS 切换
   let hubOn = false;            // 【0.1.207】主机处于中枢模式：它不跑游戏，电视自己跑，页面只给提示
   let watchTimer = 0;           // 1 秒轮询 /api/state 的定时器
 
@@ -698,8 +705,16 @@
     recTimer = setTimeout(function () {
       recTimer = 0;
       if (activeProto !== 'mjpeg') return;
+      // 【0.1.213】别把上下两条流同一毫秒全部 reload：那会让两条连接成对断开、
+      // 成对重连，服务端的"同 cid+sid 顶掉旧流"和浏览器的旧连接互踢，形成固定节奏的
+      // 重连风暴。先连主屏，稳定 1 秒再接第二块屏。
       for (let i = 0; i < slots.length; i++) {
-        if (slots[i].src) slots[i].src.src = streamUrl(slots[i].sid);
+        const s = slots[i];
+        if (!s.src) continue;
+        if (i === 0) { s.src.src = streamUrl(s.sid); continue; }
+        setTimeout(function () {
+          if (activeProto === 'mjpeg' && s.src) s.src.src = streamUrl(s.sid);
+        }, 1000);
       }
     }, wait);
   }
@@ -788,10 +803,13 @@
       postRemote('sid=' + sidParam + '&src=remote');
     }
   }
-  modeBtn.addEventListener('click', function (e) {
+  modeBtn.addEventListener('click', async function (e) {
     e.stopPropagation();
     // 【0.1.204】没载 ROM 就不许切屏：只显示小游戏，别切到空流
     if (!romLoaded) { setHud('未载入 ROM · 先在本地小游戏里玩'); wakeUi(); return; }
+    // 【0.1.213】用户手点的时候现查一次屏幕清单：省得开机时缓存的那份（可能还是占位屏、
+    // 也可能是换内核之前的旧 sid）一直生效，导致"主机只有一块屏"或触摸打在空 sid 上。
+    if (SCREEN_COUNT < 2 || !TOUCH_SID) await loadScreens();
     const n = nextMode();
     if (n === mode) { setHud('主机只有一块屏'); wakeUi(); return; }
     setMode(n, true);
@@ -1454,6 +1472,14 @@
       if (!s) return;
       const now = !!(s.rom);
       const nowHub = !!s.hub;
+      const nowKernel = s.kernel || '';
+      if (nowKernel !== lastKernel) {
+        // 【0.1.213】换内核（NDS↔3DS）或首次载入：屏幕清单的 sid 前缀会变，
+        // 不重拉就会一直对着旧 sid 推流/打触摸 —— 表现是"能看但点不动"，而且不报错。
+        lastKernel = nowKernel;
+        await loadScreens();
+        paintQuick();
+      }
       if (nowHub !== hubOn) {
         hubOn = nowHub;
         paintQuick();
@@ -1462,6 +1488,8 @@
       if (now === romLoaded) return;
       romLoaded = now;
       if (now) {
+        // 【0.1.213】载入这一刻 core 才就绪：先重拉屏幕清单，再决定挂哪几条流
+        await loadScreens();
         miniHide();
         hotToTop();
         setHud('ROM 已载入 · 上屏');

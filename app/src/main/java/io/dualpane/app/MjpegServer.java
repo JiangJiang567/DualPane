@@ -112,10 +112,41 @@ public final class MjpegServer {
      * 这里在压缩之前先比像素，一样就既不压、也不替换 latestBySid 的引用，
      * 引用比较才真正成立。内核 60Hz 一直在跑，frameIndex 每拍都涨，比帧号没用，只能比像素。
      */
-    private final Map<String, android.graphics.Bitmap> lastBmp = new ConcurrentHashMap<>();
+    /**
+     * 【0.1.213】整帧去重的双缓冲：每块屏两块常驻 ARGB 位图来回换，
+     * 取代 0.1.196 那种「每拍 copy 一份新位图」的做法。
+     *
+     * 0.1.196 每拍对每块屏 {@code bmp.copy()} 出一张快照再 sameAs 比较：
+     * 上屏 400×240（384KB）+ 下屏 320×240（307KB），60fps 下约 40MB/s 的垃圾，
+     * 3DS 全速跑时 GC 被压得很死 —— 3DS 那份日志里「总=106ms、其余=95ms」就是
+     * 内核其实只算 11ms、整帧却被推流线程的分配/回收拖住了。
+     * 现在两块常驻位图各占一次内存，之后只做「画进去 + 比一次 + 交换引用」。
+     */
+    private static final class SnapBuf {
+        android.graphics.Bitmap prev;
+        android.graphics.Bitmap scratch;
+    }
+
+    private final Map<String, SnapBuf> snapBufs = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 快照用的 SRC 画笔：整块覆盖，语义等价于 0.1.196 的 copy() */
+    private final android.graphics.Paint snapPaint = newSnapPaint();
+
+    private static android.graphics.Paint newSnapPaint() {
+        android.graphics.Paint p = new android.graphics.Paint();
+        p.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC));
+        return p;
+    }
     private final Map<String, Long> lastSentSidAt = new ConcurrentHashMap<>();
     /** 某块屏静默超过这么久就强制重发一帧，避免 TCP 长时间零字节被中间设备判死 */
     private static final long KEEPALIVE_MS = 10_000L;
+    /**
+     * 【0.1.213】连接级心跳：没有新帧就每秒把上一帧原样再写一遍。
+     *
+     * 整帧去重让静态画面几乎不产流量，但「长时间零字节」在 WiFi 省电、车机热点、代理上
+     * 会被判空闲并静默丢弃连接，客户端表现就是莫名重连。心跳不重新编码（复用同一份
+     * byte[]），只在连接层多写几次，代价约 60KB/s；换来的是这条连接永远有流量。
+     */
+    private static final long HEARTBEAT_MS = 1000L;
     final AtomicLong diagSkip = new AtomicLong();
     final AtomicLong diagSent = new AtomicLong();
     private final AtomicLong frameIndex = new AtomicLong();
@@ -140,6 +171,12 @@ public final class MjpegServer {
         long lastWriteAt;
         /** 大于 0 = 正卡在 write/flush 里（毫秒时间戳），写完清 0 */
         volatile long writingSince;
+        /** 【0.1.213】建连时刻：回收时一起打出来，才分得清「刚连上就被掐」还是「用了很久才断」 */
+        final long openedAt = SystemClock.elapsedRealtime();
+        /** 【0.1.213】这条连接一共写出过多少帧（含心跳重发） */
+        volatile int framesSent;
+        /** 【0.1.213】读探测连续异常次数；连续 2 次且期间没有成功写出才判死 */
+        volatile int probeFails;
 
         Conn(Socket s, InputStream i, String c, String sd, int gap) {
             socket = s;
@@ -676,16 +713,33 @@ public final class MjpegServer {
                 if (bmp != null) {
                     FlashMark.apply(bmp);
                     long nowSid = SystemClock.elapsedRealtime();
-                    // 【0.1.196】整帧去重：config 不一致时 sameAs 会直接返回 false，所以先统一成 ARGB 快照。
-                    // 内核很可能复用同一块 Bitmap，存引用等于没存，必须存副本。
-                    android.graphics.Bitmap snap = null;
-                    try {
-                        snap = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
-                    } catch (Throwable ignored) {
+                    // 【0.1.213】整帧去重改成双缓冲，不再每拍分配新位图（见 SnapBuf 注释）。
+                    // 内核很可能复用同一块 Bitmap，所以必须画到自己的缓冲里再比。
+                    SnapBuf sb = snapBufs.get(sid);
+                    if (sb == null) {
+                        sb = new SnapBuf();
+                        snapBufs.put(sid, sb);
                     }
-                    android.graphics.Bitmap prev = lastBmp.get(sid);
+                    if (sb.scratch == null || sb.scratch.getWidth() != bmp.getWidth()
+                            || sb.scratch.getHeight() != bmp.getHeight()) {
+                        try {
+                            sb.scratch = android.graphics.Bitmap.createBitmap(
+                                    bmp.getWidth(), bmp.getHeight(),
+                                    android.graphics.Bitmap.Config.ARGB_8888);
+                        } catch (Throwable oom) {
+                            sb.scratch = null;
+                        }
+                    }
+                    boolean same = false;
+                    if (sb.scratch != null) {
+                        try {
+                            new android.graphics.Canvas(sb.scratch).drawBitmap(bmp, 0, 0, snapPaint);
+                            same = sb.prev != null && sb.scratch.sameAs(sb.prev);
+                        } catch (Throwable ignored) {
+                            same = false;
+                        }
+                    }
                     Long sentAt = lastSentSidAt.get(sid);
-                    boolean same = snap != null && prev != null && snap.sameAs(prev);
                     boolean keepAlive = sentAt == null || nowSid - sentAt >= KEEPALIVE_MS;
                     if (same && !keepAlive) {
                         // 画面一个像素都没变：不压缩、不替换 latestBySid，下游那条流一个字节都不发
@@ -694,7 +748,14 @@ public final class MjpegServer {
                     }
                     latestBySid.put(sid, compressForStream(bmp));
                     diagFrameAt.put(sid, nowSid);
-                    if (snap != null) lastBmp.put(sid, snap);
+                    if (same) {
+                        // keepAlive 重发：像素没变，prev 已经就是这帧，不用换缓冲
+                    } else if (sb.scratch != null) {
+                        // 交换双缓冲：scratch 里是这一帧，它变成下一次要对比的 prev
+                        android.graphics.Bitmap t = sb.prev;
+                        sb.prev = sb.scratch;
+                        sb.scratch = t;
+                    }
                     lastSentSidAt.put(sid, nowSid);
                     diagSent.incrementAndGet();
                 }
@@ -1243,13 +1304,32 @@ public final class MjpegServer {
                     // 1ms 只是为了让探测本身不占线程；有数据/断开都会立刻返回
                     c.socket.setSoTimeout(1);
                     if (c.in.read() < 0) {
+                        diag("回收 对端已关闭 sid=" + c.sid + " 存活=" + (now - c.openedAt)
+                                + "ms 帧=" + c.framesSent);
                         closeQuietly(c.socket, "对端已关闭");
+                    } else {
+                        // 读到数据说明对端还活着（顺手把这几个字节吃掉）
+                        c.probeFails = 0;
                     }
                 } catch (java.net.SocketTimeoutException alive) {
                     // 没数据也没断，正常
+                    c.probeFails = 0;
                 } catch (IOException dead) {
-                    closeQuietly(c.socket, "读异常");
+                    // 【0.1.213】以前这里一次异常就直接关。1ms 读探测本身会在某些机型/网络下
+                    // 抛出非超时的 IOException，于是一条正在 60fps 推流的健康连接每 1.5 秒被
+                    // 自己掐一次，客户端 img.onerror → 重连 → 再被掐，形成「疯狂重连」。
+                    // 现在要求：连续 2 轮异常，且这 2 秒内一次都没成功写出，才认死。
+                    if (now - c.lastWriteAt < 2000) {
+                        c.probeFails = 0;
+                    } else if (++c.probeFails >= 2) {
+                        diag("回收 读异常 连续" + c.probeFails + "次 sid=" + c.sid
+                                + " 存活=" + (now - c.openedAt) + "ms 帧=" + c.framesSent);
+                        closeQuietly(c.socket, "读异常");
+                    }
                 } catch (Throwable ignored) {
+                } finally {
+                    // 探测完把超时复原，别把 1ms 留在 socket 上污染别的读操作
+                    try { c.socket.setSoTimeout(0); } catch (Throwable ignored) {}
                 }
             }
         }
@@ -1395,16 +1475,23 @@ public final class MjpegServer {
             long lastWaitLog = 0;
             while (running) {
                 byte[] frame = frameFor(sid);
-                if (frame == null || frame == last) {
+                if (frame == null) {
                     // 0.1.194 探针：等帧超过 2 秒仍没东西可写，浏览器那边看到的就是「卡住」
                     long waited = SystemClock.elapsedRealtime() - waitFrom;
                     if (waited > 2000 && SystemClock.elapsedRealtime() - lastWaitLog > 5000) {
                         lastWaitLog = SystemClock.elapsedRealtime();
-                        diag("等帧 " + waited + "ms 无新帧 sid=" + sid
-                                + (frame == null ? "（帧源为空）" : "（帧未更新）"));
+                        diag("等帧 " + waited + "ms 无新帧 sid=" + sid + "（帧源为空）");
                     }
                     Thread.sleep(2);
                     continue;
+                }
+                if (frame == last) {
+                    // 【0.1.213】没有新帧：隔 HEARTBEAT_MS 把上一帧原样重写一次当心跳，
+                    // 不重新编码，也不刷新「最后写帧」以外的任何状态。
+                    if (SystemClock.elapsedRealtime() - conn.lastWriteAt < HEARTBEAT_MS) {
+                        Thread.sleep(2);
+                        continue;
+                    }
                 }
                 // 【0.1.212】按这条流自己的间隔节流：手机看一眼 5fps 就够了，不必陪满速
                 if (conn.minGapMs > 0
@@ -1427,6 +1514,7 @@ public final class MjpegServer {
                     out.write(frame);
                     out.write("\r\n".getBytes(StandardCharsets.UTF_8));
                     out.flush();
+                    conn.framesSent++;
                 } finally {
                     conn.writingSince = 0;
                 }
@@ -1435,7 +1523,7 @@ public final class MjpegServer {
             conns.remove(conn);
             clients.decrementAndGet();
             diag("流结束 存活 " + (SystemClock.elapsedRealtime() - tStart) + "ms sid=" + sid
-                    + " 出过帧=" + firstSent + " clients=" + clients.get());
+                    + " 帧数=" + conn.framesSent + " clients=" + clients.get());
         }
     }
 
@@ -2076,7 +2164,9 @@ public final class MjpegServer {
 
     private String screensJson() {
         if (core == null || !core.isReady()) {
-            return "{\"screens\":[{\"sid\":\"test\",\"w\":400,\"h\":240,\"name\":\"测试图案\"}]}";
+            // 【0.1.213】带 stub 标记：客户端收到它就知道"主机还没载 ROM，这不是真的屏幕清单"，
+            // 不能拿它去判断"只有一个屏"，否则先开副屏、后载 ROM 时会一直卡在切不了下屏。
+            return "{\"stub\":true,\"screens\":[{\"sid\":\"test\",\"w\":400,\"h\":240,\"name\":\"测试图案\"}]}";
         }
         StringBuilder sb = new StringBuilder("{\"screens\":[");
         String[] sids = core.sids();
