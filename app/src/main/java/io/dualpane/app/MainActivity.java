@@ -1398,6 +1398,17 @@ public class MainActivity extends Activity {
             swLp.leftMargin = dp(8);
             headRow.addView(reg("switchP", padSwitchBtn), swLp);
             leftCol.addView(headRow, colLp(0, dp(38)));
+        } else {
+            // 【0.1.218】简易档补一颗「加速」：原来只有 A(呼吸)/B(爆气)，
+            // 小游戏里的加速（DP.press('X')）在简易档完全没入口。
+            // 放左列顶部（标准档这里原本是 L+切屏，简易档一直空着），不挤中间画面。
+            LinearLayout headRow = new LinearLayout(this);
+            headRow.setOrientation(LinearLayout.HORIZONTAL);
+            headRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView boost = padBtn("加速", 54, 40, "boost");
+            boost.setTextSize(13f);
+            headRow.addView(reg("mp.boost", boost), colLp(dp(54), dp(40)));
+            leftCol.addView(headRow, colLp(0, dp(40)));
         }
 
         // 0.1.139：这里原来有一颗 92dp 的方向摇杆，正压在十字键上方，拇指一挪就误触。
@@ -1447,7 +1458,11 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams stLp = pairLp(56, 46);
             stLp.leftMargin = dp(KeyPadSkin.PAIR_GAP_DP);
             sysS.addView(reg("mp.start", padBtn("Start", 56, 46, "pause")), stLp);
-            rightCol.addView(sysS, colLp(0, dp(46)));
+            // 【0.1.218】Select/Start 原来紧贴 A/B（只隔一个 ROW_GAP），拇指按 A/B 时常误触。
+            // 这里把这一行整体下移 16dp，并把两颗键收窄到 50dp，和上面的大键明显分层。
+            LinearLayout.LayoutParams sysSlp = colLp(0, dp(46));
+            sysSlp.topMargin = dp(16);
+            rightCol.addView(sysS, sysSlp);
         } else {
             rightCol.addView(reg("RP", padBtn("R", 40, 38, "none")), colLp(dp(40), dp(38)));
 
@@ -1472,7 +1487,10 @@ public class MainActivity extends Activity {
             addCell(abxy, 1, 0, "Y", "none", k, "abxyP.y");
             addCell(abxy, 1, 2, "A", "breath", k, "abxyP.a");
             addCell(abxy, 2, 1, "B", "burst", k, "abxyP.b");
-            rightCol.addView(reg("abxyP", abxy), colLp(0, dp(KeyPadSkin.gridDp(42))));
+            // 【0.1.218】ABXY 与上面 Select/Start 拉开，两颗圆键不再相交/贴太近
+            LinearLayout.LayoutParams abxyLp = colLp(0, dp(KeyPadSkin.gridDp(42)));
+            abxyLp.topMargin = dp(14);
+            rightCol.addView(reg("abxyP", abxy), abxyLp);
         }
 
         android.widget.FrameLayout.LayoutParams rightLp =

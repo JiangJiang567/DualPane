@@ -232,11 +232,23 @@ final class WebRtcBridge {
         Thread t = pump;
         if (t != null && t.isAlive()) return;
         t = new Thread(() -> {
-            long frameNs = 1_000_000_000L / Math.max(captureFps(), 1);
             long next = System.nanoTime();
             while (!sessions.isEmpty()) {
                 CoreSource core = EmulatorCoreHolder.core();
+                int fps = captureFps();
+                // 【0.1.218】3DS 默认 30：内核每帧只出 1/60 秒的模拟量，推 60 帧等于白转一半；
+                // NDS/小游戏仍是 60，dp_pref 里 rtcFps3ds 可以改回 60。
+                if (core instanceof Emulator3DS) {
+                    int f3 = 30;
+                    try {
+                        if (appContext != null) f3 = appContext.getSharedPreferences("dp_pref", Context.MODE_PRIVATE)
+                                .getInt("rtcFps3ds", 30);
+                    } catch (Throwable ignored) {}
+                    fps = Math.max(15, Math.min(60, f3));
+                }
+                long frameNs = 1_000_000_000L / Math.max(fps, 1);
                 if (core != null && core.isReady()) {
+                    long t0 = System.nanoTime();
                     for (Session s : sessions) {
                         try {
                             Bitmap src = core.frame(s.sid);
@@ -247,6 +259,8 @@ final class WebRtcBridge {
                             }
                         } catch (Throwable ignored) {}
                     }
+                    pushMs = (System.nanoTime() - t0) / 1_000_000;
+                    pushes++;
                 }
                 next += frameNs;
                 long sleepNs = next - System.nanoTime();
@@ -262,6 +276,14 @@ final class WebRtcBridge {
         t.setDaemon(true);
         pump = t;
         t.start();
+    }
+
+    /** 最近一批推帧耗时（ms）与次数，perf 里显示用。 */
+    static volatile long pushMs;
+    static volatile int pushes;
+
+    static String summary() {
+        return "RTC=" + sessions.size() + " 推帧=" + pushMs + "ms/" + pushes;
     }
 
     /** 每编完一帧就喂给所有在线会话；没有会话时直接返回，不浪费转换开销。 */
@@ -396,10 +418,18 @@ final class WebRtcBridge {
         @Override public void onSetFailure(String error) { latch.countDown(); }
     }
 
-    /** 把 Bitmap 转成 I420 推给 WebRTC；软转，256×192 一帧不到 5 万像素，够用。 */
+    /** 把 Bitmap 转成 I420 推给 WebRTC。
+     *  【0.1.218】原来是每帧 new int[w*h] + JavaI420Buffer.allocate 再逐个像素写，
+     *  3DS 2x 超采样时一帧就是 1.2MB 的临时大对象：双屏 60fps 下每秒两百多 MB 垃圾，
+     *  GC 和页分配一路追着跑，最后把内核线程饿到 stepFrame 921ms。
+     *  现在：像素数组按尺寸复用；3DS 超采样帧先按 2:1 抽稀成 320×240 再转（副屏本来要放大）。
+     */
     private static final class BitmapCapturer implements VideoCapturer {
         private final String sid;
         private CapturerObserver observer;
+        // 复用缓冲（width/height 变了才重开）
+        private int[] argb;
+        private int aw, ah;
 
         BitmapCapturer(String sid) { this.sid = sid; }
 
@@ -407,10 +437,20 @@ final class WebRtcBridge {
             if (observer == null || bmp == null) return;
             int w = bmp.getWidth();
             int h = bmp.getHeight();
-            int[] argb = new int[w * h];
+            if (w <= 0 || h <= 0) return;
+            if (argb == null || aw != w || ah != h) {
+                argb = new int[w * h];
+                aw = w;
+                ah = h;
+            }
             bmp.getPixels(argb, 0, w, 0, 0, w, h);
 
-            JavaI420Buffer buffer = JavaI420Buffer.allocate(w, h);
+            // 3DS 内部 2x 超采样：640×480 直接抽稀成 320×240，像素少 4 倍
+            boolean half = w >= 512 && h >= 384;
+            int ow = half ? w / 2 : w;
+            int oh = half ? h / 2 : h;
+
+            JavaI420Buffer buffer = JavaI420Buffer.allocate(ow, oh);
             ByteBuffer yBuf = buffer.getDataY();
             ByteBuffer uBuf = buffer.getDataU();
             ByteBuffer vBuf = buffer.getDataV();
@@ -418,33 +458,38 @@ final class WebRtcBridge {
             int uStride = buffer.getStrideU();
             int vStride = buffer.getStrideV();
 
-            for (int j = 0; j < h; j++) {
-                for (int i = 0; i < w; i++) {
-                    int c = argb[j * w + i];
+            int step = half ? 2 : 1;
+            for (int j = 0; j < oh; j++) {
+                int row = (j * step) * w;
+                int yBase = j * yStride;
+                for (int i = 0; i < ow; i++) {
+                    int c = argb[row + i * step];
                     int r = (c >> 16) & 0xFF;
                     int g = (c >> 8) & 0xFF;
                     int b = c & 0xFF;
-                    int y = (int) (0.299 * r + 0.587 * g + 0.114 * b);
-                    yBuf.put(j * yStride + i, (byte) Math.max(0, Math.min(255, y)));
+                    yBuf.put(yBase + i, (byte) ((299 * r + 587 * g + 114 * b) / 1000));
                 }
             }
-            // 0.1.134+lib14：色度按 2×2 平均取，不再只取左上角那一个点。
-            // 原来一个点代表 4 个像素，字口和细线会拖出红/蓝边，副屏看着发糊发脏。
-            for (int j = 0; j < h / 2; j++) {
-                for (int i = 0; i < w / 2; i++) {
-                    int c0 = argb[(j * 2) * w + (i * 2)];
-                    int c1 = argb[(j * 2) * w + (i * 2 + 1)];
-                    int c2 = argb[(j * 2 + 1) * w + (i * 2)];
-                    int c3 = argb[(j * 2 + 1) * w + (i * 2 + 1)];
+            // 色度按 2×2 平均取：字口和细线不留红/蓝边
+            for (int j = 0; j < oh / 2; j++) {
+                int r0 = (j * 2 * step) * w;
+                int r1 = ((j * 2 + 1) * step) * w;
+                int uBase = j * uStride;
+                int vBase = j * vStride;
+                for (int i = 0; i < ow / 2; i++) {
+                    int x0 = (i * 2) * step;
+                    int x1 = (i * 2 + 1) * step;
+                    int c0 = argb[r0 + x0];
+                    int c1 = argb[r0 + x1];
+                    int c2 = argb[r1 + x0];
+                    int c3 = argb[r1 + x1];
                     int r = (((c0 >> 16) & 0xFF) + ((c1 >> 16) & 0xFF)
                             + ((c2 >> 16) & 0xFF) + ((c3 >> 16) & 0xFF) + 2) >> 2;
                     int g = (((c0 >> 8) & 0xFF) + ((c1 >> 8) & 0xFF)
                             + ((c2 >> 8) & 0xFF) + ((c3 >> 8) & 0xFF) + 2) >> 2;
                     int b = ((c0 & 0xFF) + (c1 & 0xFF) + (c2 & 0xFF) + (c3 & 0xFF) + 2) >> 2;
-                    int u = (int) (-0.169 * r - 0.331 * g + 0.500 * b + 128);
-                    int v = (int) (0.500 * r - 0.419 * g - 0.081 * b + 128);
-                    uBuf.put(j * uStride + i, (byte) Math.max(0, Math.min(255, u)));
-                    vBuf.put(j * vStride + i, (byte) Math.max(0, Math.min(255, v)));
+                    uBuf.put(uBase + i, (byte) (((-169 * r - 331 * g + 500 * b + 128000) / 1000)));
+                    vBuf.put(vBase + i, (byte) (((500 * r - 419 * g - 81 * b + 128000) / 1000)));
                 }
             }
 

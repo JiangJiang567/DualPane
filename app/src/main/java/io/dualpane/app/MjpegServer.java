@@ -518,6 +518,8 @@ public final class MjpegServer {
     private volatile long lastTickAt = SystemClock.elapsedRealtime();
     private volatile long lastSlowLog = 0;
     private volatile long lastPerfStage = 0;
+    /** 【0.1.218】副屏端 clientlog 回传限速 */
+    private volatile long lastClientLogAt = 0;
 
     /** 最近一次跑完一帧的时刻（elapsedRealtime）。界面用它判断内核是否已经卡死。 */
     public long lastTickAt() {
@@ -617,7 +619,10 @@ public final class MjpegServer {
                                 // 【0.1.216】把编码的放大倍率与耗时直接写进快照：
                                 // 「连过副屏之后变卡」到底是放大编码还是内核，看这两个数就分得开
                                 + " 视口=" + viewW + "x" + viewH + " 缩放=" + lastScale
-                                + "x 编码=" + diagEncMs + "ms");
+                                + "x 编码=" + diagEncMs + "ms"
+                                // 【0.1.218】WebRTC 原来在日志里完全隐身：副屏走 RTC 时
+                                // 「客户端=0」会被误读成没人看，其实 RTC 那路一直在推
+                                + " " + WebRtcBridge.summary());
                 // 0.1.194：把「内核到底有没有在推进」写成时间线，卡住时能看出是从哪一刻停的
                 diag("emu 累计=" + diagTicks.get() + " 单帧=" + cost + "ms 客户端=" + clients.get()
                         + " 前台=" + diagUiForeground
@@ -1029,6 +1034,21 @@ public final class MjpegServer {
                 } else {
                     respond(out, "text/plain; charset=utf-8", sdp.getBytes(StandardCharsets.UTF_8));
                 }
+            } else if (path.startsWith("/api/clientlog")) {
+                // 【0.1.218】副屏端的事件环回传到主机日志（前缀「副屏:」），
+                // 这样用户只导出主机一份日志，就能看到端上的协议选择/重连/帧到达
+                byte[] body = readBody(in, contentLength);
+                String txt = new String(body, StandardCharsets.UTF_8);
+                if (txt.length() > 4000) txt = txt.substring(0, 4000);
+                long now = System.currentTimeMillis();
+                if (now - lastClientLogAt > 800) {   // 限速：端上每 10 秒一条，别让它刷屏
+                    lastClientLogAt = now;
+                    for (String line : txt.split("\n")) {
+                        String t = line.trim();
+                        if (!t.isEmpty()) diag("副屏: " + t);
+                    }
+                }
+                respond(out, "text/plain; charset=utf-8", "ok".getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/mjpeg-page")) {
                 // 【0.1.193】旧 MJPEG 页已经合并进统一页：这里只做跳转，保留老书签/老二维码能用。
                 String q = "";

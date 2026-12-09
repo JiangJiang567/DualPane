@@ -707,14 +707,19 @@
       if (!el) continue;
       s.type = 'img';
       s.src = el;
-      el.onerror = function () { scheduleReconnect(); };
+      el.onerror = function () { pushLog('img' + i + ' error sid=' + s.sid); scheduleReconnect(); };
       el.onload = function () {
         // 配额满时主机回的是 200 + 480×270 的提示图，按尺寸认出来
         if (el.naturalWidth === 480 && el.naturalHeight === 270) { scheduleReconnect(); return; }
-        if (el.naturalWidth > 0) recTry = 0;
+        if (el.naturalWidth > 0) {
+          if (recTry) pushLog('img' + i + ' 恢复 sid=' + s.sid + ' ' + el.naturalWidth + 'x' + el.naturalHeight);
+          recTry = 0;
+        }
       };
       el.src = streamUrl(s.sid);
     }
+    pushLog('mjpeg 开流 slots=' + slots.length);
+    flushClientLog(true);
   }
 
   function scheduleReconnect() {
@@ -741,26 +746,62 @@
     }, wait);
   }
 
-  function scheduleFallback(reason) {
+  // ---------- 副屏端事件环 → 主机日志（0.1.218）----------
+  // 副屏自己看不到 logcat，出了问题只能靠用户口述。这里把关键事件攒成小段文本，
+  // 定时 POST 给主机，主机以「副屏:」前缀写进阶段日志：用户导出主机日志就全有了。
+  const CLOG_MAX = 200;
+  let cLogBuf = [];
+  let cLogTimer = 0;
+  function pushLog(msg) {
+    const line = new Date().toTimeString().slice(0, 8) + ' ' + msg;
+    cLogBuf.push(line);
+    if (cLogBuf.length > CLOG_MAX) cLogBuf.shift();
+  }
+  function flushClientLog(force) {
+    if (!cLogBuf.length) return;
+    // 每 10 秒最多一波，异常时 force 立即送
+    if (!force && cLogTimer) return;
+    cLogTimer = setTimeout(function () { cLogTimer = 0; }, 10000);
+    const body = 'proto=' + activeProto + ' mode=' + mode + ' rom=' + (romLoaded ? 1 : 0) + '\n'
+      + cLogBuf.slice(-40).join('\n');
+    cLogBuf = [];
+    try {
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/clientlog', new Blob([body], { type: 'text/plain' }));
+        return;
+      }
+    } catch (_) {}
+    fetch('/api/clientlog', { method: 'POST', body: body }).catch(function () {});
+  }
+
+  function scheduleFallback(reason, hard) {
     if (fbTimer || activeProto === 'mjpeg') return;
     // 【0.1.200】记下这次降级：下一轮开机会直接走 MJPEG，不再先试一遍 WebRTC 再退回。
-    // 用户手动点「自动」以外的协议按钮会清掉这个标记（见 paintProto 那段）。
-    try { localStorage.setItem('dp.degraded', '1'); } catch (_) {}
+    // 【0.1.218】只有「浏览器真的不支持/协商失败」才记，无帧超时不算——
+    // 那个标记一旦粘住，auto 就永远走 MJPEG，"点一下协议才出画面"就是它造成的。
+    if (hard) {
+      try { localStorage.setItem('dp.degraded', '1'); } catch (_) {}
+    }
+    pushLog('fallback: ' + reason + (hard ? '（记入降级）' : '（仅本次）'));
     fbTimer = setTimeout(function () {
       fbTimer = 0;
       stopStreams();
       startMjpeg();
-      setHud('已降级 MJPEG（' + reason + '）');
+      setHud('已切换 MJPEG（' + reason + '）');
     }, 1000);
   }
 
   async function connect() {
     const degraded = localStorage.getItem('dp.degraded') === '1';
-    const want = proto === 'auto' ? ((slots.length > 1 || degraded) ? 'mjpeg' : 'rtc') : proto;
+    // 【0.1.218】auto 一律先试 WebRTC（双屏也试：主机给每块屏各开一路会话）。
+    // 以前「多槽就走 MJPEG」等于 3DS 双屏永远不试 RTC，是"要点协议"的另一半原因。
+    const want = proto === 'auto' ? (degraded ? 'mjpeg' : 'rtc') : proto;
+    pushLog('connect proto=' + proto + ' degraded=' + degraded + ' want=' + want
+      + ' slots=' + slots.length + ' sid0=' + (slots[0] ? slots[0].sid : '-'));
     if (want === 'rtc') {
       setHud('协商中…');
       const ok = await startRtc();
-      if (!ok) { scheduleFallback('WebRTC 起不来'); return; }
+      if (!ok) { scheduleFallback('WebRTC 协商失败', true); return; }
       rtcStartedAt = Date.now();
       rtcFrames = 0;
     } else {
@@ -1385,10 +1426,19 @@
       const label = (mode === 'both' || mode === 'land') ? '双屏' : (mode === 'bottom' ? '下屏' : '上屏');
       setHud('MJPEG · ' + label);
     }
-    // WebRTC 12 秒一帧都没有 → 当协商失败，自动降级
+    // WebRTC 没有画面：只在「主机已载 ROM」时才当成失败——
+    // 【0.1.218】主机停在菜单/没有就绪内核时，RTC 会话建得起来但推帧线程会跳过，
+    // 这时候判死并记住「以后别用 WebRTC」是错的，那会把 auto 永久锁在 MJPEG 上，
+    // 表现就是「每次都要手点一下协议才出画面」。
     if (activeProto === 'rtc' && rtcStartedAt && rtcFrames === 0 && now - rtcStartedAt > 12000) {
-      rtcStartedAt = 0;
-      scheduleFallback('12 秒未收到画面');
+      if (!romLoaded) {
+        rtcStartedAt = now;           // 还没载 ROM：不计时，等载入那一刻重新数
+        setHud('等待主机载入 ROM · WebRTC 已就绪');
+      } else {
+        rtcStartedAt = 0;
+        pushLog('rtc 12s 无帧（主机已载 ROM）→ 降级');
+        scheduleFallback('12 秒未收到画面');
+      }
     }
   }, 1000);
 
@@ -1619,6 +1669,16 @@
     const first = await readState();
     romLoaded = !!(first && first.rom);
     hubOn = !!(first && first.hub);
+    pushLog('boot proto=' + proto + ' auto=' + (proto === 'auto') + ' degraded='
+      + (localStorage.getItem('dp.degraded') === '1') + ' rom=' + (romLoaded ? 1 : 0)
+      + ' kernel=' + ((first && first.kernel) || '-'));
+    // 日志每 10 秒送一次；页面被切走/关掉时立刻补一发，别把关键现场丢了
+    setInterval(function () { flushClientLog(false); }, 10000);
+    document.addEventListener('visibilitychange', function () {
+      pushLog('visibility=' + document.visibilityState);
+      flushClientLog(true);
+    });
+    window.addEventListener('pagehide', function () { flushClientLog(true); });
     if (!romLoaded) mode = 'local';
     // 已载 ROM 但上次记的是 local（副屏关掉前在玩小游戏）：这次直接进上屏
     else if (mode === 'local') mode = 'top';
