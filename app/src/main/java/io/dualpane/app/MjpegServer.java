@@ -1045,7 +1045,10 @@ public final class MjpegServer {
                     lastClientLogAt = now;
                     for (String line : txt.split("\n")) {
                         String t = line.trim();
-                        if (!t.isEmpty()) diag("副屏: " + t);
+                        if (t.isEmpty()) continue;
+                        // 【0.1.219】上一版只写进 diag 内存环，而用户导出的日志只带
+                        // BootTrace.stage —— 所以端上事件一条都没进日志。这里改走 stage。
+                        BootTrace.stage(DualPaneApp.context(), "副屏: " + t);
                     }
                 }
                 respond(out, "text/plain; charset=utf-8", "ok".getBytes(StandardCharsets.UTF_8));

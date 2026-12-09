@@ -40,7 +40,10 @@
   #drawer { position: absolute; right: 0; top: 0; bottom: 0; width: 274px; max-width: 84vw; z-index: 20;
     display: none; overflow-y: auto; padding: 0 0 calc(22px + var(--safeB));
     background: rgba(8,10,12,.94); border-left: 1px solid #2c3742; color: #9BE8B4;
-    font: 12px/1.45 system-ui, sans-serif; -webkit-overflow-scrolling: touch; }
+    font: 12px/1.45 system-ui, sans-serif; -webkit-overflow-scrolling: touch;
+    /* 【0.1.219】明确允许纵向手势自己滚；全屏后有些车机浏览器会把手势当系统返回，
+       不给 touch-action 就干脆不滚 */
+    touch-action: pan-y; overscroll-behavior: contain; }
   #drawer.open { display: block; }
   /* 顶部常驻栏：滚到哪一屏都能收起，不再依赖被挡住的 ☰ */
   #drawerBar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center;
@@ -910,6 +913,29 @@
   });
   drawer.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
 
+  // 【0.1.219】手动旋转 90/270 后整页被 CSS 转过：物理上竖着划，在页面坐标里是横向，
+  // 抽屉就完全滚不动（用户报「全屏后菜单上下都滑不了」）。这里把触点换算回未旋转坐标，
+  // 自己驱动 scrollTop，四个角都能滚。
+  (function drawerScrollFix() {
+    let startY = 0, top0 = 0, tracking = false;
+    drawer.addEventListener('touchstart', function (e) {
+      if (rot === 0 || e.touches.length !== 1) { tracking = false; return; }
+      const t = e.touches[0];
+      startY = toLocal(t.clientX, t.clientY).y;
+      top0 = drawer.scrollTop;
+      tracking = true;
+    }, { passive: true });
+    drawer.addEventListener('touchmove', function (e) {
+      if (!tracking || !e.touches.length) return;
+      const t = e.touches[0];
+      const y = toLocal(t.clientX, t.clientY).y;
+      drawer.scrollTop = top0 - (y - startY);
+      e.preventDefault();      // 别让外层再当返回手势处理
+    }, { passive: false });
+    drawer.addEventListener('touchend', function () { tracking = false; });
+    drawer.addEventListener('touchcancel', function () { tracking = false; });
+  })();
+
   function paintProto() {
     document.getElementById('protoNow').textContent =
       proto === 'auto' ? '自动' : (proto === 'rtc' ? 'WebRTC' : 'MJPEG');
@@ -1562,6 +1588,12 @@
       if (now) {
         // 【0.1.213】载入这一刻 core 才就绪：先重拉屏幕清单，再决定挂哪几条流
         await loadScreens();
+        // 【0.1.219】载入后就重建流：以前靠 bootLocal 预热的那两条连接（还挂着旧 sid），
+        // 换内核后 sid 前缀变了，靠服务端回落能出帧但对不上"刚载入就卡住不动"的现场。
+        // 这里按新 sid 重新 layoutSlots + 重连，代价是不到 1 秒的重新拉流。
+        layoutSlots();
+        stopStreams();
+        await connect();
         miniHide();
         hotToTop();
         setHud('ROM 已载入 · 上屏');
