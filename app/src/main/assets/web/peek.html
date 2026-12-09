@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DualPane · 看一眼</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0A0C0F; color: #DCE6F0;
+    font: 400 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .bar {
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+    background: #12171D; border-bottom: 1px solid #1E252E; font-size: 13px; color: #9FB0C0;
+    flex-wrap: wrap;
+  }
+  .bar b { color: #F0DFA8; font-weight: 700; }
+  .bar span { flex: 1; min-width: 120px; }
+  .bar a { color: #CFEBC8; text-decoration: none; padding: 4px 9px;
+    border: 1px solid #2C3642; border-radius: 8px; font-size: 13px; }
+  .bar a.on { border-color: #8C7A2A; color: #F0DFA8; background: #1E1A10; }
+  .stage { position: fixed; inset: 46px 0 0; display: flex; align-items: center; justify-content: center; }
+  img { max-width: 100%; max-height: 100%; image-rendering: pixelated; background: #000; }
+  .note {
+    position: fixed; left: 12px; bottom: 12px; right: 12px; padding: 7px 11px;
+    border-radius: 9px; background: rgba(16,22,28,.9); border: 1px solid #26303B;
+    color: #93A2B0; font-size: 12px; line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <b>看一眼</b>
+  <span id="st">连接中…</span>
+  <a href="?fps=5&sid=top" id="a5" class="on">5fps</a>
+  <a href="?fps=1&sid=top" id="a1">1fps</a>
+  <a href="?fps=5&sid=bottom" id="ab">下屏</a>
+</div>
+
+<div class="stage">
+  <img id="img" alt="主机画面">
+</div>
+
+<div class="note">
+  这是<b>低帧镜像</b>，只适合“确认一下主机在干什么”。玩的时候请关掉它——
+  它会占用主机的上行带宽；画面不动不是故障，帧率就是这么低。
+</div>
+
+<script>
+(function () {
+  var img = document.getElementById('img');
+  var st = document.getElementById('st');
+  var params = new URLSearchParams(location.search);
+  var fps = parseInt(params.get('fps') || '5', 10);
+  if (!(fps > 0)) fps = 5;
+  var sid = params.get('sid') === 'bottom' ? 'bottom' : 'top';
+
+  ['a5', 'a1', 'ab'].forEach(function (id) {
+    var a = document.getElementById(id);
+    a.classList.toggle('on', (a.getAttribute('href').indexOf('fps=' + fps) > 0)
+        && (a.getAttribute('href').indexOf('sid=' + sid) > 0));
+  });
+
+  var retry = 0, timer = 0;
+  function load() {
+    clearTimeout(timer);
+    // cid 固定：同 cid+sid 只留一条，避免重连时把配额堆满
+    img.src = '/stream?sid=' + sid + '&fps=' + fps + '&cid=peek';
+  }
+  img.addEventListener('load', function () {
+    retry = 0;
+    st.textContent = sid + ' · ' + fps + 'fps · 已连上';
+  });
+  img.addEventListener('error', function () {
+    retry++;
+    st.textContent = '断开了，正在重连（第 ' + retry + ' 次）';
+    // 退避：1s 起，最多 4s。别一股脑重连，服务端配额就 12 条
+    timer = setTimeout(load, Math.min(4000, 600 + retry * 600));
+  });
+  load();
+})();
+</script>
+</body>
+</html>

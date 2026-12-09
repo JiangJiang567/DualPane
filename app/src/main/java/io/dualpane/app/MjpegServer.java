@@ -134,14 +134,20 @@ public final class MjpegServer {
         /** 【0.1.192】这条流属于哪台副屏（页面 ?cid=）与哪块屏（sid），同 cid+sid 只留最新一条 */
         final String cid;
         final String sid;
+        /** 【0.1.212】这条流自己的最小发包间隔：手机"看一眼"用 5fps，别让它跟满速推流抢带宽 */
+        final int minGapMs;
+        /** 上次真正写出帧的时刻，配合 minGapMs 做节流 */
+        long lastWriteAt;
         /** 大于 0 = 正卡在 write/flush 里（毫秒时间戳），写完清 0 */
         volatile long writingSince;
 
-        Conn(Socket s, InputStream i, String c, String sd) {
+        Conn(Socket s, InputStream i, String c, String sd, int gap) {
             socket = s;
             in = i;
             cid = c == null ? "" : c;
             sid = sd == null ? "" : sd;
+            minGapMs = gap;
+            lastWriteAt = 0;
         }
     }
 
@@ -1008,7 +1014,7 @@ public final class MjpegServer {
                 // 连流时顺手带上副屏的像素宽高（/stream?sid=..&w=..&h=..），出第一帧就是对的分辨率；
                 // 0.1.192 起还带 cid，服务端据此把同一台副屏的旧流顶掉
                 noteViewport(path);
-                streamMjpeg(socket, out, in, resolveSid(path), queryParam(path, "cid"));
+                streamMjpeg(socket, out, in, resolveSid(path), queryParam(path, "cid"), streamGap(path));
             } else if (path.startsWith("/api/time")) {
                 // 0.1.138：给副屏做时钟对齐（延迟标尺/音画同步都靠它）
                 respond(out, "text/plain; charset=utf-8",
@@ -1035,6 +1041,9 @@ public final class MjpegServer {
                         Devices.listJson().getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/pad-page")) {
                 respond(out, "text/html; charset=utf-8", readAsset("web/pad.html"));
+            } else if (path.startsWith("/peek")) {
+                // 【0.1.212】手机"看一眼"：低帧镜像页，按 ?fps= 给这条流单独节流
+                respond(out, "text/html; charset=utf-8", readAsset("web/peek.html"));
             } else if (path.startsWith("/help")) {
                 // 【0.1.210】内置说明书：与 App 内 HelpActivity 读的同一份文件，只此一份
                 respond(out, "text/html; charset=utf-8", readAsset("web/help.html"));
@@ -1318,8 +1327,22 @@ public final class MjpegServer {
         }
     }
 
+    /** `?fps=N` → 这条流的最小发包间隔（0 = 不节流）。只能往下调，超过主机总帧率等于不节流。 */
+    private int streamGap(String path) {
+        String f = queryParam(path, "fps");
+        if (f == null) return 0;
+        int want;
+        try {
+            want = Integer.parseInt(f.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+        if (want <= 0 || want >= fps) return 0;
+        return Math.max(1, 1000 / want - 4);
+    }
+
     private void streamMjpeg(Socket socket, OutputStream out, InputStream in, String sid,
-                            String cid) throws Exception {
+                            String cid, int gapMs) throws Exception {
         // 【0.1.192·A】同一台副屏的同一块屏，只保留最新一条流。
         // 以前这里是「连接只进不出」：页面每次 onerror 立刻换 img.src 重连，旧 socket 在
         // 服务端还挂着（画面静止时不写数据，reaper 的读探测也读不到 EOF），于是重连一次
@@ -1361,7 +1384,7 @@ public final class MjpegServer {
                 + "Content-Type: multipart/x-mixed-replace; boundary=dpframe\r\n"
                 + "Cache-Control: no-cache, no-store\r\n"
                 + "Connection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-        Conn conn = new Conn(socket, in, cid, sid);
+        Conn conn = new Conn(socket, in, cid, sid, gapMs);
         conns.add(conn);
         clients.incrementAndGet();
         diag("登记 sid=" + sid + " cid=" + shortCid(cid) + " clients=" + clients.get());
@@ -1383,6 +1406,12 @@ public final class MjpegServer {
                     Thread.sleep(2);
                     continue;
                 }
+                // 【0.1.212】按这条流自己的间隔节流：手机看一眼 5fps 就够了，不必陪满速
+                if (conn.minGapMs > 0
+                        && SystemClock.elapsedRealtime() - conn.lastWriteAt < conn.minGapMs) {
+                    Thread.sleep(2);
+                    continue;
+                }
                 if (!firstSent) {
                     firstSent = true;
                     diag("首帧 " + (SystemClock.elapsedRealtime() - tStart) + "ms sid=" + sid
@@ -1390,7 +1419,8 @@ public final class MjpegServer {
                 }
                 waitFrom = SystemClock.elapsedRealtime();
                 last = frame;
-                conn.writingSince = SystemClock.elapsedRealtime();
+                conn.lastWriteAt = SystemClock.elapsedRealtime();
+                conn.writingSince = conn.lastWriteAt;
                 try {
                     out.write(("--dpframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
                             + frame.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
