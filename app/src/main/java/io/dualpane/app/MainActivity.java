@@ -389,6 +389,15 @@ public class MainActivity extends Activity {
         rowPadClient.addView(padClientBtn);
         sec_pad.addView(rowPadClient);
 
+        // 【0.1.210】内置说明书：菜单里随手就能翻，不依赖服务与网络
+        LinearLayout rowHelp = new LinearLayout(this);
+        rowHelp.setOrientation(LinearLayout.HORIZONTAL);
+        rowHelp.setGravity(Gravity.CENTER);
+        rowHelp.setPadding(0, dp(4), 0, 0);
+        rowHelp.addView(button("说明书（离线可读）", v ->
+                startActivity(new Intent(this, HelpActivity.class))));
+        sec_pad.addView(rowHelp);
+
         // 副屏独立布局：主机端参数管理 + 实时缩略预览（写 RemoteProfile，副屏实时跟随）
         LinearLayout sec_remote = beginSection(left, "副屏布局（主机管理）", "remote");
         remotePreview = new RemotePreviewView(this);

@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DualPane 说明书</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0 18px 40px;
+    background: #0D1014; color: #DCE6F0;
+    font: 400 15px/1.75 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  .hd { padding: 22px 0 12px; border-bottom: 1px solid #1E252E; }
+  h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
+  .ver { margin-top: 6px; font-size: 12px; color: #8B98A5; }
+  .toc { margin: 16px 0 8px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .toc a {
+    padding: 6px 11px; border-radius: 9px; text-decoration: none;
+    background: #161C23; border: 1px solid #2C3642; color: #B9C7D4; font-size: 13px;
+  }
+  section { margin-top: 28px; }
+  h2 {
+    font-size: 17px; margin: 0 0 10px; padding-left: 9px;
+    border-left: 3px solid #8C7A2A; color: #F0DFA8;
+  }
+  h3 { font-size: 14px; margin: 16px 0 6px; color: #AFC0CE; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 5px 0; }
+  code, .k {
+    font: 600 13px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: #1B2229; border: 1px solid #2C3642; border-radius: 6px;
+    padding: 2px 6px; color: #CFEBC8;
+  }
+  .box {
+    margin: 12px 0; padding: 11px 14px; border-radius: 10px;
+    background: #131A20; border: 1px solid #26303B; color: #B7C4D1; font-size: 14px;
+  }
+  .warn { background: #1E1A10; border-color: #4A3E1A; color: #E6D8A7; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13.5px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #1E252E; vertical-align: top; }
+  th { color: #9FB0C0; font-weight: 600; }
+</style>
+</head>
+<body>
+
+<div class="hd">
+  <h1>DualPane 说明书</h1>
+  <div class="ver">适用版本 0.1.210+lib29 · 离线内置 · 内容只写已上线能力</div>
+</div>
+
+<nav class="toc">
+  <a href="#start">① 快速开始</a>
+  <a href="#host">② 主机界面</a>
+  <a href="#pad">③ 手柄模式与纯手柄</a>
+  <a href="#nav">④ 菜单遥控</a>
+  <a href="#client">⑤ 副屏页</a>
+  <a href="#retro">⑥ 复古单屏（FC/NES）</a>
+  <a href="#save">⑦ 存档</a>
+  <a href="#faq">⑧ 常见问题与限制</a>
+</nav>
+
+<section id="start">
+  <h2>① 快速开始</h2>
+  <p>DualPane 把一台设备当“主机”（跑内核），其它设备当屏幕或手柄。三件事先确认：</p>
+  <ol>
+    <li><b>同一局域网</b>。主机与副屏要在同一个路由器下；访客网络/AP 隔离会连不上。</li>
+    <li><b>主机开着服务</b>。装好 App 打开就是主机，默认端口 <code>8080</code>，设置页可改。</li>
+    <li><b>记住主机地址</b>。主机界面上会显示本机 IP，副屏在浏览器里输入 <code>http://主机IP:8080</code> 即可。</li>
+  </ol>
+
+  <h3>三种角色</h3>
+  <table>
+    <tr><th>角色</th><th>谁来做</th><th>干什么</th></tr>
+    <tr><td>主机</td><td>装了 App 的手机/平板</td><td>跑内核、出声音、接副屏与手柄</td></tr>
+    <tr><td>副屏</td><td>任意浏览器，或另一台装 App 的设备（副机模式）</td><td>显示画面、发触摸与按键</td></tr>
+    <tr><td>纯手柄</td><td>装了 App 的另一台设备</td><td>只发按键，不跑内核、不收画面</td></tr>
+  </table>
+  <div class="box">副屏用浏览器就够了，不必装 App。想省掉浏览器底栏、输入法干扰，再装 App 用“副机模式”。</div>
+</section>
+
+<section id="host">
+  <h2>② 主机界面</h2>
+  <h3>画面与菜单</h3>
+  <ul>
+    <li><b>上屏</b>：游戏画面；没载 ROM 时是彩蛋小游戏（测手感用）。</li>
+    <li><b>下屏</b>：主菜单。菜单里的「显示：上屏 / 上屏」按钮可以在两块屏之间切换。</li>
+    <li>菜单分区依次是：游戏库、主机手柄模式、副屏布局、设置、诊断等。</li>
+  </ul>
+
+  <h3>载入游戏</h3>
+  <ul>
+    <li>在游戏库里点条目载入；载入后自动进游戏界面，同时副屏开始出画面。</li>
+    <li>没载 ROM 时，副屏会停在本地小游戏，这是有意设计的默认态，不是故障。</li>
+  </ul>
+</section>
+
+<section id="pad">
+  <h2>③ 手柄模式与纯手柄</h2>
+
+  <h3>主机自己的手柄模式</h3>
+  <p>菜单「主机手柄模式」里：</p>
+  <ul>
+    <li><b>手柄模式：开/关</b>。默认关（整屏留给画面），开了才露出一套虚拟按键。</li>
+    <li><b>布局：标准 / 简易</b>。标准是十字 + L/R + ABXY + Select/Start；简易是十字 + A/B + Select/Start。档位按内核记住，FC/NES 默认简易。</li>
+    <li><b>✕ 手柄</b>。左上角常驻的小按钮，点了收起按键回菜单。</li>
+  </ul>
+  <div class="box">开了整屏按键后菜单会被盖住，这是设计使然；退出用左上角那颗「✕ 手柄」，不要去找系统返回键。</div>
+
+  <h3>把另一台设备变成纯手柄</h3>
+  <p>菜单「主机手柄模式 → 纯手柄（本机当手柄）」：填主机地址（自己测时可填本机 IP），进去就是整屏手柄，顶栏可切 <code>P1</code>/<code>P2</code>，`✕ 退出` 回菜单。</p>
+  <ul>
+    <li>只发按键、不收画面，所以延迟最低、也不占带宽。</li>
+    <li>退出/切席位时会自动把手里的键全部松开，不会把别人的键卡住。</li>
+  </ul>
+
+  <h3>浏览器当手柄（不装 App）</h3>
+  <p>打开 <code>http://主机IP:8080/pad-page?player=2</code>，<code>player</code> 就是席位。适合临时凑一个第二手柄。</p>
+</section>
+
+<section id="nav">
+  <h2>④ 菜单遥控</h2>
+  <p>电视没有触摸屏时，用手机当遥控操作主机菜单：打开 <code>http://主机IP:8080/nav-page</code>。</p>
+  <ul>
+    <li>方向键在菜单里移动焦点（当前选中项会变琥珀色），<code>OK</code> 执行，<code>返回</code> 退出手柄模式。</li>
+    <li>方向键按住会连发（约 380ms 后每 160ms 一格），长列表不用一格一格点。</li>
+    <li>页面底部有「手柄页」入口，可直接切到 <code>/pad-page</code>。</li>
+  </ul>
+  <div class="box">遥控只动界面，不进内核：按方向键不会让游戏里的角色跟着动。两者是分开的两条通道。</div>
+</section>
+
+<section id="client">
+  <h2>⑤ 副屏页</h2>
+  <p>浏览器打开 <code>http://主机IP:8080</code> 就是副屏页。主要部件：</p>
+  <ul>
+    <li><b>快捷条</b>：上屏 / 下屏 / 上下双屏 / 左右双屏 / 按键。切屏只换“画哪条流”，不重建连接。</li>
+    <li><b>抽屉</b>：主机布局、存档、副屏客户端（可下载主机上的安装包）、状态与诊断。</li>
+    <li><b>横幅</b>：断线时会显示“串流中断，正在重连”，恢复后自动消失。</li>
+  </ul>
+  <h3>没有 ROM 的时候</h3>
+  <p>副屏会停在本地小游戏，切屏按钮是灰的——这是为了防止切到空流。主机载入 ROM 后约 1 秒内自动热切上屏。</p>
+  <h3>副屏装 App（副机模式）</h3>
+  <p>在副屏页抽屉里下载 APK，或从主机菜单进「副机模式」填地址。副机模式是全屏 WebView，比浏览器少一层底栏，也能用 <code>dualpane://connect?host=</code> 直接拉起。</p>
+</section>
+
+<section id="retro">
+  <h2>⑥ 复古单屏（FC/NES）</h2>
+  <p>电视/副屏可以在浏览器里本地跑 FC/NES，画面完全不经网络：</p>
+  <ol>
+    <li>主机先载入一个 FC/NES 游戏（<code>/api/emu/roms</code> 里必须能看到它）。</li>
+    <li>电视浏览器打开 <code>http://主机IP:8080/emu</code>，选 ROM 开始。</li>
+    <li>用主机或手机当手柄：<code>/pad-page?player=2</code> 是 2P。</li>
+  </ul>
+  <div class="box">这样跑起来后，主机其实只是“介绍人 + 按键中转”。画面在电视本地渲染，主机不必再推 30fps 整幅画面，省带宽也省主机发热。</div>
+  <h3>已知限制</h3>
+  <ul>
+    <li>浏览器端只跑 jsnes（FC/NES）。GBA/SFC 等还没接。</li>
+    <li>tv 上接蓝牙手柄：页面会轮询第一只和第二只手柄，分别当 1P/2P；Xbox 布局，十字阈值 0.55。</li>
+    <li>与主机断连不影响当前这一局（ROM 与画面都在内存里）；只影响刷新页面、换游戏、重开。</li>
+  </ul>
+</section>
+
+<section id="save">
+  <h2>⑦ 存档</h2>
+  <ul>
+    <li>存档是真源文件：<code>battery.srm</code> + <code>meta.json</code>，在 <code>Android/data/io.dualpane.app/files/saves</code> 下。</li>
+    <li>接口：<code>/api/save/export</code> 导出、<code>/api/save/import</code> 导入；序号只增不减。</li>
+    <li>副屏抽屉里能直接导出/导入，不用连电脑。</li>
+  </ul>
+  <div class="box warn">浏览器里跑的 FC/NES 目前<b>不存盘</b>：刷新就回到开局。要长期存档请用主机内核跑。</div>
+</section>
+
+<section id="faq">
+  <h2>⑧ 常见问题与限制</h2>
+
+  <h3>连不上</h3>
+  <ul>
+    <li>确认同一网段（手机看 IP 前三段是否一致），访客网络/AP 隔离会挡。</li>
+    <li>确认端口：主机设置页显示的端口，和地址里写的一致。</li>
+    <li>副屏页打不开但 <code>/api/state</code> 能打开 → 多半是页面资源没加载完，刷新一次。</li>
+  </ul>
+
+  <h3>连上了没画面</h3>
+  <ul>
+    <li>主机没载 ROM：副屏停在小游戏属正常，切屏按钮会是灰的。</li>
+    <li>有画面但一直“正在重连”：先看主机「推流诊断」，分清是内核没跑、编码被饿死、还是连接被回收。</li>
+  </ul>
+
+  <h3>按键不响应</h3>
+  <ul>
+    <li>主机自己的按键要先开「手柄模式」。</li>
+    <li>用遥控时方向键只动菜单、不动游戏，这是分开的两条通道。</li>
+    <li>纯手柄连不上会在顶栏提示“连不上”，先看地址对不对。</li>
+  </ul>
+
+  <h3>已知限制（当前版本）</h3>
+  <ul>
+    <li>中枢模式、电视端 2P 分席、菜单遥控的焦点顺序都还没做真机验收，属“能用但未定案”。</li>
+    <li>浏览器不能监听端口，所以两台浏览器之间无法直连，必须经主机。</li>
+    <li>3DS/NDS 仍走“主机跑内核 + 推流副屏”的老路径，不做电视本地运行。</li>
+    <li>Android 只能做 BLE HID，做不了经典蓝牙 HID；很多电视只吃经典 HID。</li>
+  </ul>
+</section>
+
+</body>
+</html>

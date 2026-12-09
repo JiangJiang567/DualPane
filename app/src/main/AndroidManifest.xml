@@ -38,6 +38,14 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
+        <!-- 内置说明书：读 assets/web/help.html，不依赖服务起没起（0.1.210） -->
+        <activity
+            android:name=".HelpActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
         <!-- 纯手柄：本机不跑内核，只往另一台主机 POST /api/key（0.1.209）。
              不需要 WebView，所以比浏览器 pad 页少一层输入延迟和底栏干扰。 -->
         <activity

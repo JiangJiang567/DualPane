@@ -1035,6 +1035,9 @@ public final class MjpegServer {
                         Devices.listJson().getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/pad-page")) {
                 respond(out, "text/html; charset=utf-8", readAsset("web/pad.html"));
+            } else if (path.startsWith("/help")) {
+                // 【0.1.210】内置说明书：与 App 内 HelpActivity 读的同一份文件，只此一份
+                respond(out, "text/html; charset=utf-8", readAsset("web/help.html"));
             } else if (path.startsWith("/emu")) {
                 // B 通道前端（T1-1）：/emu/* → assets/webemu/*
                 serveEmu(out, path);
