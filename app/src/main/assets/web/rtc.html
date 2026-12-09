@@ -166,6 +166,10 @@
       <button id="padModeBtn">独立手柄页</button>
       <button id="reBtn">重新连接</button>
     </div>
+    <div class="row">
+      <button id="miniBtn">本地小游戏</button>
+    </div>
+    <div class="tip">气贯长蛇在副屏本地跑：不占推流配额、没有网络延迟，用来量跨屏操作的手感</div>
   </div>
 
   <div class="sec">
@@ -298,8 +302,9 @@
   // ---------- 状态 ----------
   const K = { mode: 'dp.mode', proto: 'dp.proto', fit: 'dp.fit', pix: 'dp.pix', pad: 'dp.pad', rot: 'dp.rot' };
   let mode = params.get('mode') || params.get('sid') || localStorage.getItem(K.mode) || 'top';
-  if (mode === 'both' || mode === 'land' || mode === 'top' || mode === 'bottom') { /* ok */ }
-  else mode = 'top';
+  if (mode !== 'both' && mode !== 'land' && mode !== 'top' && mode !== 'bottom' && mode !== 'local') mode = 'top';
+  // 【0.1.198】本地小游戏模式：不拉流，直接进主机 serve 的独立游戏页，逻辑全在副屏本地跑
+  if (mode === 'local') location.replace('/mini/game.html');
   let proto = localStorage.getItem(K.proto) || 'auto';
   let fit = localStorage.getItem(K.fit) || 'contain';
   let pix = localStorage.getItem(K.pix) || 'smooth';
@@ -983,6 +988,12 @@
     e.stopPropagation();
     location.href = '/pad-page?player=' + (localStorage.getItem('dp_slot') || '1')
       + '&stick=' + (is3ds ? '1' : '0');
+  });
+
+  document.getElementById('miniBtn').addEventListener('click', function (e) {
+    e.stopPropagation();
+    // 【0.1.198】本地小游戏：跳到主机 serve 的独立游戏页，逻辑/渲染/按键全在副屏本地，不占推流配额
+    location.href = '?mode=local';
   });
 
   // ---------- 延迟标尺 ----------

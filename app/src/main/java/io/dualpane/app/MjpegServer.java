@@ -897,6 +897,23 @@ public final class MjpegServer {
                             : "application/octet-stream");
                     respond(out, ct, data);
                 }
+            } else if (path.startsWith("/mini/")) {
+                // 【0.1.198】副屏本地小游戏：把 assets/minigame/ 下的独立游戏页直接发给副屏，
+                // 逻辑、渲染、按键全在副屏本地跑，不再需要主机截图当帧源。
+                String name = path.substring("/mini/".length());
+                int qm = name.indexOf('?');
+                if (qm >= 0) name = name.substring(0, qm);
+                if (!name.matches("[A-Za-z0-9._-]{1,40}")) {
+                    notFound(out, "bad mini asset name");
+                } else {
+                    byte[] data = readAsset("minigame/" + name);
+                    String ct = name.endsWith(".html")
+                            ? "text/html; charset=utf-8"
+                            : (name.endsWith(".js") ? "application/javascript; charset=utf-8"
+                            : (name.endsWith(".css") ? "text/css; charset=utf-8"
+                            : "application/octet-stream"));
+                    respond(out, ct, data);
+                }
             } else if (path.startsWith("/stream")) {
                 // 连流时顺手带上副屏的像素宽高（/stream?sid=..&w=..&h=..），出第一帧就是对的分辨率；
                 // 0.1.192 起还带 cid，服务端据此把同一台副屏的旧流顶掉
