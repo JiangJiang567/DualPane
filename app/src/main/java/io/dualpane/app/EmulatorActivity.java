@@ -52,6 +52,8 @@ public class EmulatorActivity extends Activity {
     private ScreenView bottomView;
     /** 0.1.72：唯一按键层，横屏槽位表；画面优先，半透明压在画面边缘 */
     private FrameLayout keyLayer;
+    /** 【0.1.205】手柄模式档位：简易档只留十字 + A/B + Select/Start（FC/NES 默认） */
+    private boolean padSimple;
     private final java.util.ArrayList<StickView> sticks = new java.util.ArrayList<>();
     private LayoutSpec layoutSpec;
     private int appliedLayoutMode = -1;
@@ -341,6 +343,8 @@ public class EmulatorActivity extends Activity {
         MemTools.sync(core);
         AdjustBus.load(this);
         keyPad = new KeyPadLayout(this, this::toast);
+        // 【0.1.205】档位按内核记：FC/NES 默认简易，NDS/3DS 默认标准
+        padSimple = PadPreset.get(this, padSysKey()) == PadPreset.SIMPLE;
         inputMapping = InputMapping.load(this);
         keysMode = getSharedPreferences("dp_pref", MODE_PRIVATE)
                 .getString("keysMode", "auto");
@@ -635,6 +639,7 @@ public class EmulatorActivity extends Activity {
      */
     private FrameLayout buildLandscapeKeys() {
         FrameLayout layer = new FrameLayout(this);
+        boolean simple = padSimple;
 
         LinearLayout leftCol = new LinearLayout(this);
         leftCol.setOrientation(LinearLayout.VERTICAL);
@@ -644,26 +649,31 @@ public class EmulatorActivity extends Activity {
         LinearLayout headRow = new LinearLayout(this);
         headRow.setOrientation(LinearLayout.HORIZONTAL);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
-        headRow.addView(reg("LP", makeKey("L", L, 30, 28, true), 0f),
-                colLp(dp(30), dp(28)));
-        // 掌机模式：切换上/下屏
+        // 【0.1.205】简易档不放 L：FC 没有这颗键，留着只占地方
+        if (!simple) {
+            headRow.addView(reg("LP", makeKey("L", L, 40, 38, true), 0f),
+                    colLp(dp(40), dp(38)));
+        }
+        // 掌机模式：切换上/下屏（两档都留，这是主机侧唯一的切屏入口）
         android.widget.Button swap = new android.widget.Button(this);
         swap.setText("切屏");
         swap.setTextSize(10f);
         swap.setAllCaps(false);
         swap.setTextColor(0xFFDCEFE2);
         swap.setOnClickListener(v -> togglePocketScreen());
-        LinearLayout.LayoutParams swapLp = new LinearLayout.LayoutParams(dp(44), dp(26));
-        swapLp.leftMargin = dp(8);
+        LinearLayout.LayoutParams swapLp = new LinearLayout.LayoutParams(dp(54), dp(38));
+        swapLp.leftMargin = dp(simple ? 0 : 8);
         headRow.addView(reg("swapP", swap, 0f), swapLp);
-        leftCol.addView(headRow, colLp(0, dp(28)));
-        if (core instanceof Emulator3DS) {
+        leftCol.addView(headRow, colLp(0, dp(38)));
+        if (core instanceof Emulator3DS && !simple) {
             StickView s = new StickView(this);
             sticks.add(s);
             reg("stickP", s, 0f);
             leftCol.addView(s, colLp(dp(92), dp(92)));
         }
-        leftCol.addView(reg("dpadP", dpad(30, "dpadP"), 0f), colLp(0, dp(KeyPadSkin.gridDp(30))));
+        int cell = simple ? 44 : 42;
+        String dpre = simple ? "mp" : "dpadP";
+        leftCol.addView(reg(dpre, dpad(cell, dpre), 0f), colLp(0, dp(KeyPadSkin.gridDp(cell))));
         FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         leftLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
@@ -673,17 +683,38 @@ public class EmulatorActivity extends Activity {
         LinearLayout rightCol = new LinearLayout(this);
         rightCol.setOrientation(LinearLayout.VERTICAL);
         rightCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        rightCol.addView(reg("RP", makeKey("R", R, 30, 28, true), 0f), colLp(dp(30), dp(28)));
-        LinearLayout sys = new LinearLayout(this);
-        sys.setOrientation(LinearLayout.HORIZONTAL);
-        sys.setGravity(Gravity.CENTER);
-        sys.addView(reg("selectP", makeKey("Select", SELECT, 34, 30, true), 0f), pairLp());
-        LinearLayout.LayoutParams startLp = pairLp();
-        startLp.leftMargin = dp(KeyPadSkin.PAIR_GAP_DP);
-        sys.addView(reg("startP", makeKey("Start", START, 34, 30, true), 0f), startLp);
-        // 行高写死 30dp：WRAP_CONTENT 会被算成一行文字高，下面的 ABXY 整体上浮压住它
-        rightCol.addView(sys, colLp(0, dp(30)));
-        rightCol.addView(reg("abxyP", abxy(30, "abxyP"), 0f), colLp(0, dp(KeyPadSkin.gridDp(30))));
+        if (simple) {
+            // 【0.1.205】简易档右列：B 左 / A 右（FC 习惯），68dp 方键；下面 Select | Start
+            LinearLayout ab = row();
+            ab.setGravity(Gravity.CENTER);
+            ab.addView(reg("mp.b", makeKey("B", B, 62, 62, true), 0f), pairLp(62, 62));
+            LinearLayout.LayoutParams aLp = pairLp(62, 62);
+            aLp.leftMargin = dp(14);
+            ab.addView(reg("mp.a", makeKey("A", A, 62, 62, true), 0f), aLp);
+            rightCol.addView(ab, colLp(0, dp(62)));
+
+            LinearLayout sysS = row();
+            sysS.setGravity(Gravity.CENTER);
+            sysS.addView(reg("mp.select", makeKey("Select", SELECT, 56, 46, true), 0f),
+                    pairLp(56, 46));
+            LinearLayout.LayoutParams stLp = pairLp(56, 46);
+            stLp.leftMargin = dp(KeyPadSkin.PAIR_GAP_DP);
+            sysS.addView(reg("mp.start", makeKey("Start", START, 56, 46, true), 0f), stLp);
+            rightCol.addView(sysS, colLp(0, dp(46)));
+        } else {
+            rightCol.addView(reg("RP", makeKey("R", R, 40, 38, true), 0f), colLp(dp(40), dp(38)));
+            LinearLayout sys = new LinearLayout(this);
+            sys.setOrientation(LinearLayout.HORIZONTAL);
+            sys.setGravity(Gravity.CENTER);
+            sys.addView(reg("selectP", makeKey("Select", SELECT, 46, 40, true), 0f), pairLp(46, 40));
+            LinearLayout.LayoutParams startLp = pairLp(46, 40);
+            startLp.leftMargin = dp(KeyPadSkin.PAIR_GAP_DP);
+            sys.addView(reg("startP", makeKey("Start", START, 46, 40, true), 0f), startLp);
+            // 行高写死：WRAP_CONTENT 会被算成一行文字高，下面的 ABXY 整体上浮压住它
+            rightCol.addView(sys, colLp(0, dp(40)));
+            rightCol.addView(reg("abxyP", abxy(42, "abxyP"), 0f),
+                    colLp(0, dp(KeyPadSkin.gridDp(42))));
+        }
         FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rightLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
@@ -705,7 +736,12 @@ public class EmulatorActivity extends Activity {
 
     /** 并排的一对键（Select | Start）：尺寸必须固定，间距由调用方加在第二个键上 */
     private LinearLayout.LayoutParams pairLp() {
-        return new LinearLayout.LayoutParams(dp(34), dp(30));
+        return pairLp(34, 30);
+    }
+
+    /** 【0.1.205】两档按钮尺寸不同，不能再写死 34×30 */
+    private LinearLayout.LayoutParams pairLp(int w, int h) {
+        return new LinearLayout.LayoutParams(dp(w), dp(h));
     }
 
 
@@ -2627,6 +2663,18 @@ public class EmulatorActivity extends Activity {
         row2.addView(pbtn("手柄模式 " + (padOnly ? "开" : "关"), padOnly, () -> enterPadMode()));
         panelBody.addView(row2);
 
+        // 【0.1.205】手柄模式下的布局档位：FC/NES 默认简易，NDS/3DS 默认标准，
+        // 点一下立刻重建按键层（不重启、不打断游戏）。没开手柄模式就不显示这一行，
+        // 免得出现「没开手柄却选了布局」的无效状态。
+        if (padOnly) {
+            LinearLayout rowPadPreset = row();
+            rowPadPreset.addView(pbtn("布局：标准", !padSimple,
+                    () -> setPadPreset(PadPreset.STANDARD)));
+            rowPadPreset.addView(pbtn("布局：简易", padSimple,
+                    () -> setPadPreset(PadPreset.SIMPLE)));
+            panelBody.addView(rowPadPreset);
+        }
+
         // 掌机模式下要能指定看哪块屏：NDS 很多游戏菜单在下屏，3DS 不少游戏主画面在上屏
         if (!padOnly && appliedLayoutMode == DisplayProfile.MODE_POCKET) {
             boolean pt = layoutSpec != null && layoutSpec.profile().pocketTop;
@@ -3092,6 +3140,42 @@ public class EmulatorActivity extends Activity {
         layoutScreens();
         showPanel(1);
         toast(padOnly ? "手柄模式：两块屏已投副屏，主机只留按键" : "已退出手柄模式");
+    }
+
+    // ---- 【0.1.205】手柄交付的两档布局 ----
+
+    /** 当前内核的档位 key（与 PadPreset.defaultFor 对应）：FC/NES 简易，其余标准 */
+    private String padSysKey() {
+        if (core instanceof NesCore) return "nes";
+        if (core instanceof Emulator3DS) return "3ds";
+        return "nds";
+    }
+
+    /** 切档：落盘 + 立刻重建按键层（不重启 Activity，也不动画面） */
+    private void setPadPreset(int v) {
+        PadPreset.set(this, padSysKey(), v);
+        padSimple = v == PadPreset.SIMPLE;
+        rebuildKeys();
+        toast("按键布局：" + PadPreset.label(v)
+                + (padSimple ? "（十字 + A/B + Select/Start）" : "（十字 + L/R + ABXY）"));
+        showPanel(1);
+    }
+
+    private void rebuildKeys() {
+        if (keyLayer == null) return;
+        android.view.ViewParent p = keyLayer.getParent();
+        if (!(p instanceof ViewGroup)) return;
+        ViewGroup parent = (ViewGroup) p;
+        int idx = parent.indexOfChild(keyLayer);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) keyLayer.getLayoutParams();
+        parent.removeView(keyLayer);
+        sticks.clear();
+        keyPad = new KeyPadLayout(this, this::toast);
+        keyLayer = buildLandscapeKeys();
+        if (idx >= 0) parent.addView(keyLayer, idx, lp);
+        else parent.addView(keyLayer, lp);
+        keyPad.apply();
+        layoutScreens();
     }
 
     /** B 模式主副大小互换：只改「哪块屏大」，不改画幅、不触发旋转。 */

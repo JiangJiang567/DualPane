@@ -126,30 +126,35 @@ public final class MiniGameActivity extends Activity {
         LinearLayout leftCol = new LinearLayout(this);
         leftCol.setOrientation(LinearLayout.VERTICAL);
         leftCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        leftCol.addView(reg("dpadP", dpadGrid(56, "dpadP"), 0f), colLp());
+        leftCol.addView(reg("dpadP", dpadGrid(60, "dpadP"), 0f), colLp());
         FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         leftLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
         leftLp.setMargins(dp(8), 0, 0, 0);
         layer.addView(leftCol, leftLp);
 
-        // 右：主操作三键 + 系统键
+        // 右：主操作两键 + 系统键
+        // 【0.1.205】疾行（DP.boost）不做按钮：用户实测用不上，而且按钮小、拇指要瞄。
+        // 现在就是 A=呼吸（按住）、B=爆气（点按），两颗 68dp 方键。
         LinearLayout rightCol = new LinearLayout(this);
         rightCol.setOrientation(LinearLayout.VERTICAL);
         rightCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        rightCol.addView(reg("mg.breath", padKey("呼吸", 66, 42, true,
-                () -> js("DP.breathDown()"), () -> js("DP.breathUp()")), 0f), colLp());
-        rightCol.addView(reg("mg.burst", padKey("爆气", 66, 42, true,
+
+        LinearLayout abRow = new LinearLayout(this);
+        abRow.setOrientation(LinearLayout.HORIZONTAL);
+        abRow.setGravity(Gravity.CENTER);
+        abRow.addView(reg("mg.burst", padKey("B", 64, 64, true,
                 () -> js("DP.burst()"), null), 0f), colLp());
-        rightCol.addView(reg("mg.boost", padKey("疾行", 66, 42, true,
-                () -> js("DP.boost(true)"), () -> js("DP.boost(false)")), 0f), colLp());
+        abRow.addView(reg("mg.breath", padKey("A", 64, 64, true,
+                () -> js("DP.breathDown()"), () -> js("DP.breathUp()")), 0f), colLp());
+        rightCol.addView(abRow, colLp());
 
         LinearLayout sys = new LinearLayout(this);
         sys.setOrientation(LinearLayout.HORIZONTAL);
         sys.setGravity(Gravity.CENTER);
-        sys.addView(reg("startP", padKey("暂停", 34, 30, true,
+        sys.addView(reg("startP", padKey("暂停", 52, 44, true,
                 () -> js("DP.pause()"), null), 0f), colLp());
-        sys.addView(reg("mg.exit", padKey("退出", 34, 30, true,
+        sys.addView(reg("mg.exit", padKey("退出", 52, 44, true,
                 null, this::finish), 0f), colLp());
         rightCol.addView(sys, colLp());
 
