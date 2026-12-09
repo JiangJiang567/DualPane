@@ -192,6 +192,8 @@ public class EmulatorActivity extends Activity {
     /** 0.1.114：加速倍率（1/2/3），按内核各存一份偏好 */
     private int turboSpeed = 1;
     private TextView turboBtn;
+    /** 【0.1.215】开加速那一刻的常驻内存基线（MB）；-1 表示当前没开加速 */
+    private long turboRssBase = -1;
     /** 0.1.144+lib26：3DS 画质按钮（自动降档时要改按钮文字） */
     private TextView qualityBtn;
     /** 0.1.144+lib26：画质守卫状态（连续超标次数 / 上次检查时间 / 是否已经提示过最低档） */
@@ -349,7 +351,8 @@ public class EmulatorActivity extends Activity {
         keysMode = getSharedPreferences("dp_pref", MODE_PRIVATE)
                 .getString("keysMode", "auto");
         // 0.1.114：加速倍率按内核各记一份（NDS 满速跑 3x 没压力，3DS 2x 更合适）
-        turboSpeed = Math.max(1, Math.min(3,
+        // 【0.1.215】3DS 上限压到 2x：真机实测 3x 会让倍速掉到 0.31（比原速还慢三倍）
+        turboSpeed = Math.max(1, Math.min(core instanceof Emulator3DS ? 2 : 3,
                 getSharedPreferences("dp_pref", MODE_PRIVATE)
                         .getInt(core instanceof Emulator3DS ? "turbo3ds" : "turboNds", 1)));
         applyTurbo();
@@ -980,8 +983,25 @@ public class EmulatorActivity extends Activity {
         if (core != null) {
             core.setSpeed(turboSpeed);
         }
+        // 【0.1.215】开加速时记一个内存基线：3DS 加速会把帧缓冲/纹理堆上去，
+        // 真机上 6 秒涨了 1.2GB（478→1684MB），随后就是越跑越卡。
+        turboRssBase = turboSpeed > 1 ? rssMbNow() : -1;
         if (turboBtn != null) {
             setQuickText(turboBtn, "»", "加速", turboSpeed <= 1 ? "关" : turboSpeed + "x");
+        }
+    }
+
+    /** 【0.1.215】进程常驻内存（MB）：读 /proc/self/statm 第 2 列（常驻页数）。读不到返回 -1 */
+    private long rssMbNow() {
+        try (java.io.BufferedReader br = new java.io.BufferedReader(
+                new java.io.FileReader("/proc/self/statm"))) {
+            String line = br.readLine();
+            if (line == null) return -1;
+            String[] f = line.trim().split("\\s+");
+            if (f.length < 2) return -1;
+            return Long.parseLong(f[1]) * 4096L / (1024L * 1024L);
+        } catch (Throwable t) {
+            return -1;
         }
     }
 
@@ -1035,6 +1055,27 @@ public class EmulatorActivity extends Activity {
                     CrashLog.note("audio-stretch", new RuntimeException(
                             "音频拉伸 → " + (wantStretch ? "开" : "关")
                                     + "（fps " + (fps10 / 10.0) + "）" + Thermo.summary()));
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        // 【0.1.215】加速自检：3DS 的加速是「一次 tick 连推多帧、只回读最后一张」，
+        // 每帧的 GPU 服务与纹理开销不会因为合并而消失。真机实测（0.1.213，本机-only、
+        // 不连副屏）：开加速前 60 帧稳、RSS 478MB；开加速 6 秒后 RSS 涨到 1684MB、
+        // 帧率塌到 37、倍速 0.31 —— 比原速还慢三倍，之后就是「越玩越卡」。
+        // 所以这里兜一道：加速期间内存比开加速那一刻涨过 600MB，就自动退回原速。
+        if (turboSpeed > 1) {
+            long rss = rssMbNow();
+            if (rss > 0 && turboRssBase > 0 && rss - turboRssBase > 600) {
+                int prev = turboSpeed;
+                turboSpeed = 1;
+                getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("turbo3ds", 1).apply();
+                applyTurbo();
+                showNotice("加速已自动关闭：内存涨了 " + (rss - turboRssBase) + "MB（"
+                        + turboRssBase + "→" + rss + "），这台机器上加速跑不动");
+                try {
+                    CrashLog.note("turbo-guard", new RuntimeException("加速自退 " + prev + "x → 1x  RSS "
+                            + turboRssBase + "→" + rss + "MB " + Thermo.summary()));
                 } catch (Throwable ignored) {
                 }
             }
@@ -2285,7 +2326,10 @@ public class EmulatorActivity extends Activity {
         // 0.1.114：加速档（关 → 2x → 3x → 关）。跳剧情用，不改画质设置。
         turboBtn = quickItem("»", "加速", turboSpeed <= 1 ? "关" : turboSpeed + "x");
         turboBtn.setOnClickListener(v -> {
-            turboSpeed = turboSpeed >= 3 ? 1 : turboSpeed + 1;
+            // 【0.1.215】3DS 只给到 2x：3DS 的加速是「一次 tick 连推多帧」，
+        // 每帧的 GPU 服务开销不会因为合并而消失，3x 在真机上反而慢 3 倍
+            int cap = (core instanceof Emulator3DS) ? 2 : 3;
+            turboSpeed = turboSpeed >= cap ? 1 : turboSpeed + 1;
             getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
                     .putInt(core instanceof Emulator3DS ? "turbo3ds" : "turboNds", turboSpeed)
                     .apply();
