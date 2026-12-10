@@ -20,19 +20,31 @@
   .muted { color: #8aa0b8; }
   .sys { margin: 14px 0 6px; font-weight: 600; color: #cfdcec; }
   .sys small { font-weight: 400; color: #8aa0b8; margin-left: 6px; }
+  .head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .head b { font-size: 14px; }
   .item {
     background: #161b22; border: 1px solid #242c36; border-radius: 8px;
-    padding: 9px 10px; margin: 5px 0; display: flex; gap: 10px; align-items: center;
+    padding: 9px 10px; margin: 5px 0;
   }
+  .item .top { display: flex; gap: 10px; align-items: center; }
   .item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .item .meta { color: #8aa0b8; font-size: 11px; white-space: nowrap; }
+  .tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: #1f2a36; color: #8fb4d8; }
+  .tag.local { background: #1d3326; color: #7fcf8f; }
+  .tag.host { background: #2c2620; color: #e0b071; }
   button {
     background: #2a6df4; color: #fff; border: 0; border-radius: 7px;
     padding: 7px 12px; font-size: 13px; font-weight: 600;
   }
   button.ghost { background: #222a34; color: #cfdcec; }
+  button.small { padding: 4px 9px; font-size: 12px; }
   button:disabled { background: #232a33; color: #6b7a8a; }
   pre { background: #0e1218; border: 1px solid #1e252e; border-radius: 8px; padding: 10px; overflow: auto; font-size: 12px; }
+  .bar { display: none; height: 6px; margin-top: 8px; border-radius: 3px; background: #1b2230; overflow: hidden; }
+  .bar.on { display: block; }
+  .bar > i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, #2a6df4, #4fd1c5); transition: width .25s; }
+  .bar.indet > i { width: 35%; animation: slide 1.1s infinite linear; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
   body.running > h1, body.running > .sub, body.running > .card { display: none; }
   #run { display: none; position: fixed; inset: 0; background: #000; flex-direction: column; }
   body.running #run { display: flex; }
@@ -61,14 +73,22 @@
   </div>
 
   <div class="card">
-    <div class="row" style="justify-content:space-between">
-      <b>ROM 清单</b>
-      <span>
-        <button class="ghost" id="btnRange">Range 自检</button>
-        <button id="btnReload">重新读取</button>
+    <div class="head">
+      <b>主机库</b>
+      <span class="row">
+        <button class="ghost small" id="btnRange">Range 自检</button>
+        <button class="ghost small" id="btnReload">重新读取</button>
       </span>
     </div>
-    <div id="list" class="muted" style="margin-top:8px">读取中…</div>
+    <div id="list" class="muted">读取中…</div>
+  </div>
+
+  <div class="card">
+    <div class="head">
+      <b>本机库<small class="muted" id="cacheMeta" style="font-weight:400"> · 0 个 / 0 B</small></b>
+      <button class="ghost small" id="btnClear">清空缓存</button>
+    </div>
+    <div id="local" class="muted">本机还没有缓存的 ROM</div>
   </div>
 
   <div class="card">
@@ -86,7 +106,6 @@
     <div id="stage"><canvas id="cv" width="256" height="240"></canvas></div>
     <div id="runBar">
       <button id="btnPause" class="ghost">暂停</button>
-      <button id="btnAudio" class="ghost" disabled>音频（下一步）</button>
       <button id="btnBack" class="ghost">← 回清单</button>
       <span class="muted" id="keyHint">Z / J = A，X / K = B，Enter = Start，右 Shift = Select，方向键 = 十字；有手柄接上自动认</span>
     </div>
@@ -104,6 +123,7 @@ function log(s) { $('log').textContent = s; }
     ['crossOriginIsolated', window.crossOriginIsolated],
     ['WebAssembly', typeof WebAssembly === 'object'],
     ['SharedArrayBuffer', typeof SharedArrayBuffer !== 'undefined'],
+    ['IndexedDB', !!window.indexedDB],
     ['Gamepad API', !!navigator.getGamepads],
     ['jsnes 内核', !!window.jsnes]
   ];
@@ -120,27 +140,91 @@ function fmt(n) {
   return (n / 1048576).toFixed(1) + ' MB';
 }
 
-var ROMS = [];
+// ─────────────────────────────────────────────────────────────
+// 【0.1.220】本机库：副屏自己存一份 ROM，第二次点是秒开、不联网
+// 注意：http://内网IP 不是安全上下文，OPFS 用不了，这里落 IndexedDB（Blob 存的是
+// 浏览器内部二进制，不转 base64，读取时直接给内核用）
+// ─────────────────────────────────────────────────────────────
+var DB = 'dp-rom-cache', STORE = 'roms', dbp = null;
 
-// 这一版只接了 NES：靠 mode 字段认（SystemDef 里 NES 是 "nes"），再按扩展名兜底
+function db() {
+  if (dbp) return dbp;
+  dbp = new Promise(function (res, rej) {
+    var q = indexedDB.open(DB, 1);
+    q.onupgradeneeded = function () { q.result.createObjectStore(STORE, { keyPath: 'key' }); };
+    q.onsuccess = function () { res(q.result); };
+    q.onerror = function () { rej(q.error); };
+  });
+  return dbp;
+}
+
+function tx(mode, fn) {
+  return db().then(function (d) {
+    return new Promise(function (res, rej) {
+      var t = d.transaction(STORE, mode), s = t.objectStore(STORE), out;
+      out = fn(s);
+      t.oncomplete = function () { res(out && out.result !== undefined ? out.result : out); };
+      t.onerror = function () { rej(t.error); };
+    });
+  });
+}
+
+function cacheKey(r) { return r.id + ':' + (r.size || 0); }
+
+function cachePut(key, blob, r) {
+  return tx('readwrite', function (s) {
+    s.put({
+      key: key, id: r.id, name: r.name, sys: r.sys || '', size: blob.size,
+      at: Date.now(), blob: blob
+    });
+  });
+}
+
+function cacheAll() {
+  return tx('readonly', function (s) { return s.getAll(); });
+}
+
+function cacheDel(key) {
+  return tx('readwrite', function (s) { s.delete(key); });
+}
+
+function cacheClear() {
+  return tx('readwrite', function (s) { s.clear(); });
+}
+
+// ─────────────────────────────────────────────────────────────
+var ROMS = [], CACHE = {};
+
 function isNes(r) {
   if ((r.mode || '') === 'nes') return true;
   if (/nes/i.test(r.sys || '')) return true;
   return /\.(nes|unf|unif|fds)$/i.test(r.name || '');
 }
 
+// NDS/3DS 这类只能在主机跑，副屏点它就直接跳串流页，别让人等一个 1GB 的下载
+function hostOnly(r) { return /\.(nds|3ds|cia|cci)$/i.test(r.name || ''); }
+
 function load() {
   $('list').textContent = '读取中…';
-  fetch('/api/emu/roms', { cache: 'no-store' })
-    .then(function (r) { return r.json(); })
-    .then(function (d) {
-      ROMS = (d && d.items) || [];
-      render();
-    })
-    .catch(function (e) {
-      $('list').innerHTML = '<span class="bad">读取失败：' + e + '</span>';
-    });
+  Promise.all([
+    fetch('/api/emu/roms', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { ROMS = (d && d.items) || []; })
+      .catch(function (e) { ROMS = []; log('主机库读取失败：' + e); }),
+    cacheAll().then(function (list) {
+      CACHE = {};
+      var bytes = 0;
+      (list || []).forEach(function (it) {
+        CACHE[it.key] = it;
+        bytes += it.size || 0;
+      });
+      var n = Object.keys(CACHE).length;
+      $('cacheMeta').textContent = ' · ' + n + ' 个 / ' + fmt(bytes);
+    }).catch(function (e) { CACHE = {}; log('本机库读取失败：' + e); })
+  ]).then(function () { render(); renderLocal(); });
 }
+
+function sysLabel(s) { return (s || '?').toUpperCase(); }
 
 function render() {
   if (!ROMS.length) {
@@ -149,22 +233,29 @@ function render() {
     return;
   }
   var groups = {};
-  ROMS.forEach(function (r) {
-    (groups[r.sys] = groups[r.sys] || []).push(r);
-  });
+  ROMS.forEach(function (r) { (groups[r.sys] = groups[r.sys] || []).push(r); });
   var html = '';
   Object.keys(groups).forEach(function (sys) {
     var g = groups[sys];
-    html += '<div class="sys">' + (sys || '?').toUpperCase() + '<small>' + g.length + ' 个</small></div>';
+    html += '<div class="sys">' + sysLabel(sys) + '<small>' + g.length + ' 个</small></div>';
     g.forEach(function (r) {
+      var cached = !!CACHE[cacheKey(r)];
       var can = isNes(r) && !r.missing;
-      var tip = r.missing ? '文件不见了' : (can ? '副屏本地运行' : '本步未接');
-      html += '<div class="item">' +
-        '<div class="name">' + r.name + '</div>' +
-        '<div class="meta">' + fmt(r.size) + ' · ' + tip + '</div>' +
-        '<button class="' + (can ? '' : 'ghost') + '" data-id="' + r.id + '"' +
-        (can ? '' : ' disabled') + '>' + (can ? '运行' : '—') + '</button>' +
-        '</div>';
+      var ho = hostOnly(r);
+      var btn = !can ? '—' : (ho ? '去串流' : (cached ? '秒开' : '载入'));
+      var tag = ho ? '<span class="tag host">主机运行</span>'
+        : (cached ? '<span class="tag local">已缓存</span>' : '');
+      var tip = r.missing ? '文件不见了' : (ho ? '需在主机运行' : (can ? (cached ? '本机已存' : '点一下自动传到本机') : '未接内核'));
+      html += '<div class="item" data-k="' + cacheKey(r) + '">' +
+        '<div class="top">' +
+          '<div class="name">' + r.name + '</div>' +
+          '<div class="meta">' + fmt(r.size) + '</div>' + tag +
+          '<button class="' + (can ? '' : 'ghost') + '" data-id="' + r.id + '"' +
+            (can ? '' : ' disabled') + '>' + btn + '</button>' +
+        '</div>' +
+        '<div class="bar"><i></i></div>' +
+        '<div class="meta prog" style="display:none"></div>' +
+      '</div>';
     });
   });
   $('list').innerHTML = html;
@@ -172,7 +263,123 @@ function render() {
     b.addEventListener('click', function () {
       var id = b.getAttribute('data-id');
       var rom = ROMS.filter(function (x) { return x.id === id; })[0];
-      if (rom) openRom(rom);
+      if (!rom) return;
+      if (hostOnly(rom)) { location.href = '/rtc'; return; }
+      play(rom, b.closest('.item'));
+    });
+  });
+}
+
+function renderLocal() {
+  var keys = Object.keys(CACHE);
+  if (!keys.length) {
+    $('local').innerHTML = '本机还没有缓存的 ROM';
+    return;
+  }
+  keys.sort(function (a, b) { return (CACHE[b].at || 0) - (CACHE[a].at || 0); });
+  var html = '';
+  keys.forEach(function (k) {
+    var it = CACHE[k];
+    html += '<div class="item">' +
+      '<div class="top">' +
+        '<div class="name">' + it.name + '</div>' +
+        '<div class="meta">' + fmt(it.size) + '</div>' +
+        '<span class="tag local">本地</span>' +
+        '<button data-play="' + k + '">运行</button>' +
+        '<button class="ghost small" data-del="' + k + '">删</button>' +
+      '</div>' +
+      '<div class="bar"><i></i></div>' +
+      '<div class="meta prog" style="display:none"></div>' +
+    '</div>';
+  });
+  $('local').innerHTML = html;
+  Array.prototype.forEach.call($('local').querySelectorAll('button[data-play]'), function (b) {
+    b.addEventListener('click', function () {
+      var k = b.getAttribute('data-play');
+      var it = CACHE[k];
+      if (it) openFromBlob(it.blob, { name: it.name, size: it.size, id: it.id, sys: it.sys }, b.closest('.item'));
+    });
+  });
+  Array.prototype.forEach.call($('local').querySelectorAll('button[data-del]'), function (b) {
+    b.addEventListener('click', function () {
+      var k = b.getAttribute('data-del');
+      cacheDel(k).then(load);
+    });
+  });
+}
+
+// 一项点击的完整流程：已缓存 → 直开；没缓存 → 边下边显示进度 → 写库 → 开跑
+function play(r, box) {
+  var key = cacheKey(r);
+  var hit = CACHE[key];
+  if (hit && hit.blob) {
+    log('命中本机缓存：' + r.name + '（' + fmt(hit.size) + '），不再联网');
+    return openFromBlob(hit.blob, r, box);
+  }
+  var bar = box && box.querySelector('.bar');
+  var fill = box && box.querySelector('.bar > i');
+  var prog = box && box.querySelector('.prog');
+  var btn = box && box.querySelector('button[data-id]');
+  if (box) { bar.classList.add('on'); bar.classList.remove('indet'); }
+  if (btn) btn.disabled = true;
+  if (prog) { prog.style.display = 'block'; prog.textContent = '载入中 0%'; }
+
+  var t0 = performance.now();
+  download(r, function (got, total) {
+    var pct = total ? Math.min(99, Math.round(got * 100 / total)) : 0;
+    if (total) {
+      fill.style.width = pct + '%';
+      prog.textContent = '载入中 ' + pct + '% · ' + fmt(got) + ' / ' + fmt(total);
+    } else {
+      bar.classList.add('indet');
+      prog.textContent = '载入中 · ' + fmt(got);
+    }
+  }).then(function (blob) {
+    fill.style.width = '100%';
+    bar.classList.remove('indet');
+    if (prog) prog.textContent = '写入本机库…';
+    return cachePut(key, blob, {
+      id: r.id, name: r.name, sys: r.sys, size: blob.size
+    }).then(function () {
+      var ms = Math.max(1, performance.now() - t0);
+      log('已存本机库：' + r.name + ' · ' + fmt(blob.size) +
+        '\n传输 ' + ms.toFixed(0) + ' ms · ' + (blob.size / 1048576 / (ms / 1000)).toFixed(2) + ' MB/s' +
+        '\n下次点同一项直接秒开');
+      if (prog) prog.textContent = '已缓存 · 启动中';
+      openFromBlob(blob, r, box);
+      load();
+    });
+  }).catch(function (e) {
+    if (bar) bar.classList.remove('on', 'indet');
+    if (prog) prog.style.display = 'none';
+    if (btn) btn.disabled = false;
+    log('载入失败：' + (e && e.message ? e.message : e));
+  });
+}
+
+// 流式拉：边收边报进度。SAF 条目服务端可能不给 Content-Length，那就退化成"已收多少"
+function download(r, onProgress) {
+  return fetch('/rom/' + encodeURIComponent(r.id), { cache: 'no-store' }).then(function (res) {
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    var total = Number(res.headers.get('Content-Length') || 0) || (r.size || 0);
+    if (!res.body || !res.body.getReader) {
+      return res.blob().then(function (b) { onProgress(b.size, total); return b; });
+    }
+    var reader = res.body.getReader(), chunks = [], got = 0;
+    return new Promise(function (res2, rej2) {
+      (function pump() {
+        reader.read().then(function (st) {
+          if (st.done) {
+            onProgress(got, total);
+            res2(new Blob(chunks, { type: 'application/octet-stream' }));
+            return;
+          }
+          chunks.push(st.value);
+          got += st.value.length;
+          onProgress(got, total);
+          pump();
+        }).catch(rej2);
+      })();
     });
   });
 }
@@ -212,34 +419,22 @@ function fail(e) {
   if (window.console) console.error(e);
 }
 
-function openRom(r) {
+function openFromBlob(blob, r, box) {
   RUN.stop = true;
   if (RUN.raf) { cancelAnimationFrame(RUN.raf); RUN.raf = 0; }
   RUN.nes = null;
   document.body.classList.add('running');
   initCanvas();
   $('hudRom').textContent = r.name;
-  $('hudFps').textContent = '拉 ROM…';
+  $('hudFps').textContent = '解包…';
   $('hudFrame').textContent = '帧 —';
   $('btnPause').disabled = true;
   $('btnPause').textContent = '暂停';
-  log('开始：' + r.name + '（' + fmt(r.size) + '）');
-
-  var t0 = performance.now();
-  fetch('/rom/' + encodeURIComponent(r.id), { cache: 'no-store' })
-    .then(function (x) {
-      if (!x.ok) throw new Error('HTTP ' + x.status);
-      return x.arrayBuffer();
-    })
-    .then(function (ab) {
-      var ms = Math.max(1, performance.now() - t0);
-      var mb = ab.byteLength / 1048576;
-      log('ROM ' + fmt(ab.byteLength) + '\n下载 ' + ms.toFixed(0) + ' ms\n速率 ' +
-        (mb / (ms / 1000)).toFixed(2) + ' MB/s');
-      start(ab, r);
-      setTimeout(fit, 30);
-    })
-    .catch(fail);
+  blob.arrayBuffer().then(function (ab) {
+    log('内核就绪：jsnes · ' + fmt(ab.byteLength) + (box ? '' : ' · 来自本机库'));
+    start(ab, r);
+    setTimeout(fit, 30);
+  }).catch(fail);
 }
 
 function start(ab, r) {
@@ -358,44 +553,35 @@ function applyMask(w, mask) {
   KEYS.forEach(function (k) { if (mask & MBIT[k]) w[k] = true; });
 }
 
+function padOf(gp, w) {
+  if (!gp) return;
+  var b = gp.buttons || [], ax = gp.axes || [0, 0];
+  if ((b[12] && b[12].pressed) || ax[1] < -0.55) w.UP = true;
+  if ((b[13] && b[13].pressed) || ax[1] > 0.55) w.DOWN = true;
+  if ((b[14] && b[14].pressed) || ax[0] < -0.55) w.LEFT = true;
+  if ((b[15] && b[15].pressed) || ax[0] > 0.55) w.RIGHT = true;
+  if (b[0] && b[0].pressed) w.A = true;
+  if (b[1] && b[1].pressed) w.B = true;
+  if (b[9] && b[9].pressed) w.START = true;
+  if (b[8] && b[8].pressed) w.SELECT = true;
+}
+
 function pollInput() {
   if (!RUN.nes) return;
   var want1 = {}, want2 = {};
   KEYS.forEach(function (k) { want1[k] = !!KBD[k]; });
 
-  // 本地接的手柄：第一只当 1P，第二只当 2P（之前只取第一只，所以电视上插两只也只有一个人能动）
+  // 本地接的手柄：第一只当 1P，第二只当 2P
   var gps = (navigator.getGamepads ? navigator.getGamepads() : []);
-  var gp = null;
+  var gp = null, gp2 = null;
   for (var i = 0; i < gps.length; i++) {
-    if (gps[i] && gps[i].connected) { gp = gps[i]; break; }
+    if (!gps[i] || !gps[i].connected) continue;
+    if (!gp) gp = gps[i]; else if (!gp2) gp2 = gps[i];
   }
-  var gp2 = null;
-  for (var j = 0; j < gps.length; j++) {
-    if (gps[j] && gps[j].connected && gps[j] !== gp) { gp2 = gps[j]; break; }
-  }
-  if (gp) {
-    var b = gp.buttons || [], ax = gp.axes || [0, 0];
-    if ((b[12] && b[12].pressed) || ax[1] < -0.55) want.UP = true;
-    if ((b[13] && b[13].pressed) || ax[1] > 0.55) want.DOWN = true;
-    if ((b[14] && b[14].pressed) || ax[0] < -0.55) want.LEFT = true;
-    if ((b[15] && b[15].pressed) || ax[0] > 0.55) want.RIGHT = true;
-    if (b[0] && b[0].pressed) want.A = true;
-    if (b[1] && b[1].pressed) want.B = true;
-    if (b[9] && b[9].pressed) want.START = true;
-    if (b[8] && b[8].pressed) want.SELECT = true;
-  }
-
-  if (gp2) {
-    var b2 = gp2.buttons || [], a2 = gp2.axes || [0, 0];
-    if ((b2[12] && b2[12].pressed) || a2[1] < -0.55) want2.UP = true;
-    if ((b2[13] && b2[13].pressed) || a2[1] > 0.55) want2.DOWN = true;
-    if ((b2[14] && b2[14].pressed) || a2[0] < -0.55) want2.LEFT = true;
-    if ((b2[15] && b2[15].pressed) || a2[0] > 0.55) want2.RIGHT = true;
-    if (b2[0] && b2[0].pressed) want2.A = true;
-    if (b2[1] && b2[1].pressed) want2.B = true;
-    if (b2[9] && b2[9].pressed) want2.START = true;
-    if (b2[8] && b2[8].pressed) want2.SELECT = true;
-  }
+  // 【0.1.220】修上一版的笔误：这里原来写的是 want.UP（want 根本不存在），
+  // 每帧抛 ReferenceError，导致第一只手柄完全推不动
+  padOf(gp, want1);
+  padOf(gp2, want2);
 
   applyMask(want1, REMOTE[1]);
   applyMask(want2, REMOTE[2]);
@@ -441,6 +627,10 @@ function rangeCheck() {
 
 $('btnReload').addEventListener('click', load);
 $('btnRange').addEventListener('click', rangeCheck);
+$('btnClear').addEventListener('click', function () {
+  if (!Object.keys(CACHE).length) return;
+  cacheClear().then(function () { log('本机缓存已清空'); load(); });
+});
 load();
 </script>
 </body>
