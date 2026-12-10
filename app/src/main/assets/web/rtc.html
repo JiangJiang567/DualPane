@@ -725,13 +725,26 @@
     flushClientLog(true);
   }
 
+  // 【0.1.222】把笼统的"串流中断"拆成三阶段，用户一眼能知道卡在哪一步：
+  //   没载 ROM → 在等主机载 ROM；已载但一帧没收到 → 主机还没出画面；其余才是真断线
+  function waitStage(wait, n) {
+    const sec = Math.round(wait / 1000);
+    if (!romLoaded) return '等主机载入 ROM · 连接保持中（第 ' + n + ' 次检查）';
+    if (rtcStartedAt && rtcFrames === 0 && Date.now() - rtcStartedAt < 12000) {
+      return 'ROM 已载入 · 等主机出第一帧（' + sec + ' 秒后重试，第 ' + n + ' 次）';
+    }
+    return '串流中断，' + sec + ' 秒后重连（第 ' + n + ' 次）';
+  }
+
+  function nowMs() { return performance.now(); }
+
   function scheduleReconnect() {
     if (recTimer || activeProto !== 'mjpeg') return;
     // 【0.1.196】第一次失败 0.8 秒就重试（刚断的时候基本都能立刻接回），
     // 之后再 3→6→12→24→30 秒退避。配合 paint() 里的复位，连上过就重新从 0.8 秒起步。
     const wait = recTry === 0 ? 800 : Math.min(30000, 3000 * Math.pow(2, Math.min(recTry - 1, 4)));
     recTry++;
-    setHud('串流中断，' + Math.round(wait / 1000) + ' 秒后重连（第 ' + recTry + ' 次）');
+    setHud(waitStage(wait, recTry));
     recTimer = setTimeout(function () {
       recTimer = 0;
       if (activeProto !== 'mjpeg') return;
