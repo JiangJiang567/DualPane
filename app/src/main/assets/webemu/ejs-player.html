@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>mGBA · 本机内核</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #ejs { width: 100%; height: 100%; }
+  #wait {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #8aa0b8; font: 13px/1.6 system-ui, sans-serif; background: #000;
+  }
+</style>
+</head>
+<body>
+<div id="ejs"></div>
+<div id="wait">读取本机库…</div>
+<script>
+// 【0.1.221】GBA/GB 用的独立子页：EmulatorJS 运行时 + mGBA 内核（MPL-2.0）。
+// ROM 从父页缓存好的 IndexedDB 里按 key 取，做成 Blob URL 交给 EJS；
+// 关掉这个 iframe 等于整个内核 teardown，不污染父页的 jsnes 全局。
+var q = new URLSearchParams(location.search);
+var KEY = q.get('k'), NAME = q.get('n') || 'ROM';
+
+function fail(msg) {
+  var w = document.getElementById('wait');
+  w.style.color = '#ff9b9b';
+  w.style.whiteSpace = 'pre-wrap';
+  w.style.padding = '16px';
+  w.style.display = 'block';
+  w.textContent = msg;
+}
+
+function getRec(key) {
+  return new Promise(function (res, rej) {
+    var o = indexedDB.open('dp-rom-cache', 1);
+    o.onupgradeneeded = function () { o.result.createObjectStore('roms', { keyPath: 'key' }); };
+    o.onerror = function () { rej(o.error); };
+    o.onsuccess = function () {
+      var db = o.result;
+      var t = db.transaction('roms', 'readonly');
+      var g = t.objectStore('roms').get(key);
+      g.onsuccess = function () { res(g.result); };
+      g.onerror = function () { rej(g.error); };
+    };
+  });
+}
+
+getRec(KEY).then(function (rec) {
+  if (!rec || !rec.blob) return fail('本机库里没有这个 ROM（key=' + KEY + '）');
+  var url = URL.createObjectURL(new Blob([rec.blob], { type: 'application/octet-stream' }));
+  window.EJS_player = '#ejs';
+  window.EJS_core = 'mgba';
+  window.EJS_pathtodata = '/emu/ejs/data/';
+  window.EJS_gameUrl = url;
+  window.EJS_gameName = NAME;
+  window.EJS_language = 'zh-CN';
+  window.EJS_startOnLoaded = true;
+  window.EJS_fullscreenOnLoaded = false;
+  window.EJS_volume = 0.6;
+  window.EJS_disableDatabases = false;
+  window.EJS_threads = false;      // http://内网IP 非安全上下文，没有 SharedArrayBuffer
+  document.getElementById('wait').style.display = 'none';
+  var s = document.createElement('script');
+  s.src = '/emu/ejs/data/loader.js';
+  s.onerror = function () { fail('loader.js 没加载：/emu/ejs/data/ 没打进包？'); };
+  document.body.appendChild(s);
+}).catch(function (e) {
+  fail('读本机库失败：' + (e && e.message ? e.message : e));
+});
+</script>
+</body>
+</html>

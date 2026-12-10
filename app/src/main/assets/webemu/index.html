@@ -46,6 +46,14 @@
   .bar.indet > i { width: 35%; animation: slide 1.1s infinite linear; }
   @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
   body.running > h1, body.running > .sub, body.running > .card { display: none; }
+  #ejsFrame { display: none; position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #000; z-index: 50; }
+  body.gba #ejsFrame { display: block; }
+  #gbaBack {
+    display: none; position: fixed; right: 10px; top: 10px; z-index: 60;
+    background: rgba(20,24,30,.82); color: #cfdcec; border: 1px solid #2c3742;
+    border-radius: 8px; padding: 6px 10px; font-size: 12px;
+  }
+  body.gba #gbaBack { display: block; }
   #run { display: none; position: fixed; inset: 0; background: #000; flex-direction: column; }
   body.running #run { display: flex; }
   #hud {
@@ -95,6 +103,9 @@
     <b>自检输出</b>
     <pre id="log">—</pre>
   </div>
+
+  <iframe id="ejsFrame" title="GBA 内核"></iframe>
+  <button id="gbaBack" class="ghost">← 回清单</button>
 
   <div id="run">
     <div id="hud">
@@ -201,6 +212,13 @@ function isNes(r) {
   return /\.(nes|unf|unif|fds)$/i.test(r.name || '');
 }
 
+// 【0.1.221】GBA/GB/GBC 交给 EmulatorJS + mGBA 内核（MPL-2.0），跑在 iframe 里，
+// 关掉就是干净的 teardown，不会和本页的 jsnes 全局打架
+function isGba(r) {
+  if (/gba|gbc/i.test(r.sys || '')) return true;
+  return /\.(gba|gbc|gb|sgb)$/i.test(r.name || '');
+}
+
 // NDS/3DS 这类只能在主机跑，副屏点它就直接跳串流页，别让人等一个 1GB 的下载
 function hostOnly(r) { return /\.(nds|3ds|cia|cci)$/i.test(r.name || ''); }
 
@@ -240,12 +258,16 @@ function render() {
     html += '<div class="sys">' + sysLabel(sys) + '<small>' + g.length + ' 个</small></div>';
     g.forEach(function (r) {
       var cached = !!CACHE[cacheKey(r)];
-      var can = isNes(r) && !r.missing;
+      var nes = isNes(r), gba = isGba(r);
+      var can = (nes || gba) && !r.missing;
       var ho = hostOnly(r);
       var btn = !can ? '—' : (ho ? '去串流' : (cached ? '秒开' : '载入'));
       var tag = ho ? '<span class="tag host">主机运行</span>'
         : (cached ? '<span class="tag local">已缓存</span>' : '');
-      var tip = r.missing ? '文件不见了' : (ho ? '需在主机运行' : (can ? (cached ? '本机已存' : '点一下自动传到本机') : '未接内核'));
+      var tip = r.missing ? '文件不见了'
+        : (ho ? '需在主机运行'
+        : (can ? (cached ? '本机已存' : (nes ? '点一下自动传到本机 · FC' : '点一下自动传到本机 · GBA'))
+        : '未接内核'));
       html += '<div class="item" data-k="' + cacheKey(r) + '">' +
         '<div class="top">' +
           '<div class="name">' + r.name + '</div>' +
@@ -297,7 +319,10 @@ function renderLocal() {
     b.addEventListener('click', function () {
       var k = b.getAttribute('data-play');
       var it = CACHE[k];
-      if (it) openFromBlob(it.blob, { name: it.name, size: it.size, id: it.id, sys: it.sys }, b.closest('.item'));
+      if (it) {
+        if (isGba({ name: it.name, sys: it.sys })) openEjs(k, it);
+        else openFromBlob(it.blob, { name: it.name, size: it.size, id: it.id, sys: it.sys }, b.closest('.item'));
+      }
     });
   });
   Array.prototype.forEach.call($('local').querySelectorAll('button[data-del]'), function (b) {
@@ -308,12 +333,29 @@ function renderLocal() {
   });
 }
 
+// GBA 走 iframe：EmulatorJS + mGBA 内核，ROM 从本机库按 key 直供（同源的子页自己读 IDB）
+function openEjs(key, r) {
+  document.body.classList.add('gba');
+  $('gbaBack').textContent = '← 回清单 · ' + (r.name || '');
+  $('ejsFrame').src = '/emu/ejs-player.html?k=' + encodeURIComponent(key) +
+    '&n=' + encodeURIComponent(r.name || '');
+  log('GBA 内核：EmulatorJS + mGBA（MPL-2.0）· ROM 由本机库直供，不再走网络');
+}
+
+function closeEjs() {
+  document.body.classList.remove('gba');
+  $('ejsFrame').src = 'about:blank';
+}
+
+$('gbaBack').addEventListener('click', closeEjs);
+
 // 一项点击的完整流程：已缓存 → 直开；没缓存 → 边下边显示进度 → 写库 → 开跑
 function play(r, box) {
   var key = cacheKey(r);
   var hit = CACHE[key];
   if (hit && hit.blob) {
     log('命中本机缓存：' + r.name + '（' + fmt(hit.size) + '），不再联网');
+    if (isGba(r)) return openEjs(key, { name: r.name, size: hit.size, sys: r.sys });
     return openFromBlob(hit.blob, r, box);
   }
   var bar = box && box.querySelector('.bar');
@@ -346,6 +388,7 @@ function play(r, box) {
         '\n传输 ' + ms.toFixed(0) + ' ms · ' + (blob.size / 1048576 / (ms / 1000)).toFixed(2) + ' MB/s' +
         '\n下次点同一项直接秒开');
       if (prog) prog.textContent = '已缓存 · 启动中';
+      if (isGba(r)) { openEjs(key, r); load(); return; }
       openFromBlob(blob, r, box);
       load();
     });
