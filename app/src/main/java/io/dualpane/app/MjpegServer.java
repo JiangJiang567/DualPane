@@ -1917,13 +1917,16 @@ public final class MjpegServer {
     public int sendScale() { return sendScale; }
 
     /**
-     * 摇杆手感 + 画质参数：GET 读、POST 写（form: dz=0..0.4, sm=0..0.95, q=1..4）。
+     * 摇杆手感 + 画质参数：GET 读、POST 写（form: dz=0..0.4, sm=0..0.95, q=1..4, as=-1/0/1）。
      * 【0.1.224】加了 q：3DS 内部渲染倍率，跑着的时候当场下发（Emulator3DS 支持热切），
      * 目的是让「2x / 1x」这类画质 A/B 能远程切、能脚本回归，不用到游戏里点 ▣ 画质。
      * q 只对 3DS 有意义；NDS 的倍率见 EmulatorCore.setQuality（载入前设，未做入口）。
+     * 同批加了 as：音频拉伸人工档（-1 自动 / 0 强制关 / 1 强制开）。as 下档后自动滞回与
+     * 自动降倍率都停，POST as=-1 交回自动。
      */
     private void handleSettings(OutputStream out, byte[] body, boolean write) throws IOException {
         int q3ds = -1;
+        int as = -2;
         if (write) {
             float dz = StickTuning.deadzone();
             float sm = StickTuning.smoothing();
@@ -1937,6 +1940,7 @@ public final class MjpegServer {
                     if (k.equals("dz")) dz = Float.parseFloat(v);
                     else if (k.equals("sm")) sm = Float.parseFloat(v);
                     else if (k.equals("q")) q3ds = Integer.parseInt(v.trim());
+                    else if (k.equals("as")) as = Integer.parseInt(v.trim());
                 } catch (NumberFormatException ignored) {
                 }
             }
@@ -1949,9 +1953,12 @@ public final class MjpegServer {
                     try { onQ3dsChanged.accept(q3ds); } catch (Throwable ignored) {}
                 }
             }
+            if (as != -2) Emulator3DS.setStretchMode(as);
         }
         String json = "{\"dz\":" + StickTuning.deadzone() + ",\"sm\":" + StickTuning.smoothing()
-                + ",\"q\":" + Emulator3DS.quality() + "}";
+                + ",\"q\":" + Emulator3DS.quality()
+                + ",\"as\":" + (Emulator3DS.audioStretch() ? 1 : 0)
+                + ",\"asm\":" + Emulator3DS.stretchMode() + "}";
         respond(out, "application/json", json.getBytes(StandardCharsets.UTF_8));
     }
 

@@ -137,6 +137,22 @@ public final class Emulator3DS implements CoreSource {
     }
 
     /**
+     * 【0.1.224】音频拉伸的人工档：-1 = 交给自动滞回（fps&lt;57.5 开 / &gt;59.3 关），
+     * 0 = 强制关、1 = 强制开。自动逻辑看到非 -1 就整段让路，否则远程关掉会被它一秒后重新打开，
+     * A/B 测不出东西。只在本次运行内有效，不落盘（诊断用）。
+     */
+    public static void setStretchMode(int m) {
+        stretchMode = (m < 0 || m > 1) ? -1 : m;
+        if (stretchMode >= 0) setAudioStretch(stretchMode == 1);
+    }
+
+    public static int stretchMode() {
+        return stretchMode;
+    }
+
+    private static int stretchMode = -1;
+
+    /**
      * 0.1.90 纹理采样：0 = 双三次（倍率>1 时默认，3D 贴图柔和），
      * 1 = 最近邻（菜单/对话框文字明显更锐，代价是 3D 贴图带锯齿）。载入前设，重载生效。
      * 0.1.93 起被 texFilter 取代，仅作兼容保留（texFilter < 0 时才用它）。

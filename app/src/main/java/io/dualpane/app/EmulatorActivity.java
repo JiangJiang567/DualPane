@@ -1047,6 +1047,9 @@ public class EmulatorActivity extends Activity {
         // 【0.1.147】音频拉伸滞回：<57.5fps 开，>59.3fps 关。
         // 降画质和防咔咔是两件事：画质已经 1x、内核也不再超时，但帧率仍差一两点时，
         // 3DS 的 DSP 每秒产出的样本就比实时少 —— 不拉伸就是持续「咔咔」。
+        // 【0.1.224】人工档（/api/settings 的 as=）优先：自动滞回整段让路，
+        // 连后面的自动降档也一起停——诊断期间不许它自己动画质，A/B 才干净。POST as=-1 恢复。
+        if (Emulator3DS.stretchMode() >= 0) return;
         boolean wantStretch = fps10 < 575;
         if (Emulator3DS.audioStretch() != wantStretch) {
             if (wantStretch || fps10 > 593) {
