@@ -620,6 +620,9 @@ public class MainActivity extends Activity {
             // 【0.1.224】/api/settings 的 q：3DS 画质远程切换，落盘到 dp_pref.q3ds（与游戏内 ▣ 画质同一处）
             server.setOnQ3dsChanged(q -> getSharedPreferences("dp_pref", MODE_PRIVATE)
                     .edit().putInt("q3ds", q).apply());
+            // 【0.1.226】/api/settings 的 vk：3DS 渲染后端（1=Vulkan 试验 / 0=OpenGL），重载 ROM 生效
+            server.setOnVk3dsChanged(v -> getSharedPreferences("dp_pref", MODE_PRIVATE)
+                    .edit().putBoolean("vk3ds", v).apply());
 
             // 0.1.193：副屏页里「下载 APK」要发的是自己这份安装包
             try {
@@ -786,6 +789,8 @@ public class MainActivity extends Activity {
 
         // 3DS 内部渲染倍率读回上次设定，同时给按钮刷文案
         Emulator3DS.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("q3ds", 2));
+        // 【0.1.226】3DS 渲染后端（Vulkan 试验）——默认关，开了要重载 ROM 才切过去
+        Emulator3DS.setVulkan(getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("vk3ds", false));
         // 0.1.93：纹理滤镜改成六档直传。老版本只存了 tex3ds 的 0/1（双三次/最近邻），
         // 这里做一次迁移，映射到新枚举 2/0，之后以 tex3dsf 为准。
         android.content.SharedPreferences pref93 = getSharedPreferences("dp_pref", MODE_PRIVATE);

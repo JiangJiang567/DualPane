@@ -1927,6 +1927,7 @@ public final class MjpegServer {
     private void handleSettings(OutputStream out, byte[] body, boolean write) throws IOException {
         int q3ds = -1;
         int as = -2;
+        int vk = -1;
         if (write) {
             float dz = StickTuning.deadzone();
             float sm = StickTuning.smoothing();
@@ -1941,6 +1942,7 @@ public final class MjpegServer {
                     else if (k.equals("sm")) sm = Float.parseFloat(v);
                     else if (k.equals("q")) q3ds = Integer.parseInt(v.trim());
                     else if (k.equals("as")) as = Integer.parseInt(v.trim());
+                    else if (k.equals("vk")) vk = Integer.parseInt(v.trim());
                 } catch (NumberFormatException ignored) {
                 }
             }
@@ -1954,11 +1956,18 @@ public final class MjpegServer {
                 }
             }
             if (as != -2) Emulator3DS.setStretchMode(as);
+            if (vk == 0 || vk == 1) {
+                Emulator3DS.setVulkan(vk == 1);
+                if (onVk3dsChanged != null) {
+                    try { onVk3dsChanged.accept(vk == 1); } catch (Throwable ignored) {}
+                }
+            }
         }
         String json = "{\"dz\":" + StickTuning.deadzone() + ",\"sm\":" + StickTuning.smoothing()
                 + ",\"q\":" + Emulator3DS.quality()
                 + ",\"as\":" + (Emulator3DS.audioStretch() ? 1 : 0)
-                + ",\"asm\":" + Emulator3DS.stretchMode() + "}";
+                + ",\"asm\":" + Emulator3DS.stretchMode()
+                + ",\"vk\":" + (Emulator3DS.vulkan() ? 1 : 0) + "}";
         respond(out, "application/json", json.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -1975,6 +1984,13 @@ public final class MjpegServer {
     }
 
     private java.util.function.IntConsumer onQ3dsChanged;
+
+    /** 【0.1.226】vk 落盘回调（dp_pref.vk3ds）；后端在载入 ROM 时定型，切完要重载。 */
+    public void setOnVk3dsChanged(java.util.function.Consumer<Boolean> c) {
+        this.onVk3dsChanged = c;
+    }
+
+    private java.util.function.Consumer<Boolean> onVk3dsChanged;
 
     /** JSON 字符串转义：内核名和 ROM 文件名都是用户可改的，别忘了引号和反斜杠 */
     private static String jsonEscape(String s) {

@@ -98,6 +98,27 @@ public final class Emulator3DS implements CoreSource {
     /** 内部渲染倍率（1~4）。0.1.144+lib26 起支持运行中改（内核会自己重建纹理缓存）。 */
     private static int quality = 2;
 
+    /**
+     * 【0.1.226 Vulkan 试验】渲染后端：true = Vulkan，false = OpenGL(GLES)。
+     * 后端在载入 ROM 时定型（Sys().Load → CreateRenderer），跑起来换不了 ——
+     * 只能在载入前设，切换后要重载 ROM；Vulkan 起不来内核会自己退回 GLES。
+     */
+    private static boolean vulkan = false;
+
+    public static void setVulkan(boolean on) {
+        vulkan = on;
+        if (libReady) {
+            try {
+                nativeSetVulkan(on);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static boolean vulkan() {
+        return vulkan;
+    }
+
     public static void setQuality(int q) {
         quality = Math.max(1, Math.min(4, q));
         // 载入前只是记着；跑起来之后再调要当场下发，否则自动降档要等重载 ROM 才生效
@@ -552,6 +573,11 @@ public final class Emulator3DS implements CoreSource {
         }
         nativeSetQuality(quality);
         nativeSetAA(aa);
+        try {
+            nativeSetVulkan(vulkan);
+        } catch (Throwable ignored) {
+            // 回退版内核没有 Vulkan 符号：保持默认 GL，不让载入失败
+        }
         nativeSetUiSharp(uiSharp);
         nativeSetTextureFilter(texFilter);
         nativeSetScreenRotate(rotate);
@@ -780,6 +806,9 @@ public final class Emulator3DS implements CoreSource {
 
     /** 内部渲染倍率（1~4），必须在 nativeInit 之前调用，重载 ROM 才生效。 */
     private static native void nativeSetQuality(int scale);
+
+    /** 【0.1.226】渲染后端：true=Vulkan / false=OpenGL。载入 ROM 前设，切换后重载生效。 */
+    private static native void nativeSetVulkan(boolean on);
 
     /** 0.1.114：加速倍率（1=原速，2/3=一次 tick 推进多帧模拟时间）。 */
     private static native void nativeSetSpeed(int speed);
