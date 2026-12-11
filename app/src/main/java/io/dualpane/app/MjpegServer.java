@@ -528,6 +528,17 @@ public final class MjpegServer {
 
     private Thread emuThread;
 
+    /** 屏幕是否在亮（熄屏后进程会被冻结，不能拿「没推帧」当卡死）。 */
+    private static boolean isScreenOn() {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager)
+                    DualPaneApp.context().getSystemService(android.content.Context.POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     /**
      * 看门狗：模拟时钟 3 秒没推进就记一份现场（带 emu-clock 线程的栈）。
      *
@@ -543,6 +554,14 @@ public final class MjpegServer {
                 return;
             }
             long idle = SystemClock.elapsedRealtime() - lastTickAt;
+            // 熄屏时 Android 会把这个进程冻住（App Freezer），emu-clock 与看门狗一起停摆，
+            // 亮屏回来必然读到十几秒的 idle —— 那不是卡死，是进程被冻过。2026-12-11 踩过：
+            // 锁屏十几分钟后误报一条 emu-stall（内核帧号=0 也照报），白记一份崩溃现场。
+            if (!isScreenOn()) {
+                lastTickAt = SystemClock.elapsedRealtime();
+                lastLog = System.currentTimeMillis();
+                continue;
+            }
             if (idle > 3000 && System.currentTimeMillis() - lastLog > 5000) {
                 lastLog = System.currentTimeMillis();
                 Runtime rt = Runtime.getRuntime();

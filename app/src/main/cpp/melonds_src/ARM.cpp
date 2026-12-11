@@ -60,6 +60,30 @@ u32 gDpJitCompile = 0;
 u32 gDpJitRing[32] {};
 u32 gDpJitRingAt = 0;
 
+// 【DualPane 0.1.223】FF3 CG 卡死专项探针（纯计数，不参与任何判断）。
+// 已知事实：ARM9 在 0x0206E5F0 自旋等「音轨环形缓冲空位」，而推进播放进度 [ctx+0xc8]
+// 的只有 0x0206DFA8 那条 4 指令回调。所以真正要回答的是三件事：
+//   1. 0x0206DFA8 到底有没有人执行过（谁的 CPU 上执行）；
+//   2. ARM7 是不是一直在 halt 里睡整天，被什么中断叫醒（VBlank / Timer0 / Timer1）；
+//   3. ARM7 醒来后到底在跑哪些代码块。
+u32 gDpArm7IrqTaken = 0;          // ARM7 真正进 0x18 的次数
+u32 gDpArm7IrqSleep = 0;          // ARM7 整个时间片没等到中断就返回的次数
+u32 gDpArm7IrqBits[16] {};        // ARM7 中断来源直方图（IF&IE 的位）
+u32 gDpArm7IrqRing[16] {};        // 最近 16 次 ARM7 中断进入时的 IF&IE 快照
+u32 gDpArm7IrqRingAt = 0;
+u32 gDpJitRing7[16] {};           // ARM7 的块入口环
+u32 gDpJitRing7At = 0;
+u32 gDpHitSndCb9 = 0;             // ARM9 执行 0x0206DFA8（c8++ 回调）的次数
+u32 gDpHitSndCb7 = 0;             // ARM7 执行 0x0206DFA8 的次数
+u32 gDpHitSpin9 = 0;              // ARM9 执行 0x0206E5F0（自旋）的次数
+// 【0.1.223】进音频等待环（块入口 0x0206E5EC）时「余==0」的统计：区分「偶发撞上」还是「稳态」
+u32 gDpSpinEnter9 = 0;            // 环入口次数
+u32 gDpSpinZero9 = 0;             // 其中 余==0（正好缓冲满 → 必锁死）的次数
+u32 gDpSpinZeroC4 = 0, gDpSpinZeroC8 = 0, gDpSpinZeroCC = 0;
+u32 gDpSpinNonZero9 = 0;          // 其中 余!=0（正常退出）的次数
+u32 gDpSpinNonZeroMin9 = 0xFFFFFFFFu; // 正常进入时余的最小值
+u32 gDpHitSpin7 = 0;              // ARM7 执行 0x0206E5F0 的次数
+
 #ifdef GDBSTUB_ENABLED
 void ARM::GdbCheckA()
 {
@@ -560,6 +584,16 @@ void ARM::TriggerIRQ()
     }
 
     if (Num == 0) gDpArm9IrqTaken++;
+    else
+    {
+        // 【0.1.223】ARM7 中断来源：IF&IE 此刻还能看到是谁把 CPU 叫醒的。
+        u32 src = NDS.IF[1] & NDS.IE[1];
+        gDpArm7IrqTaken++;
+        gDpArm7IrqRing[gDpArm7IrqRingAt & 15] = src;
+        gDpArm7IrqRingAt++;
+        for (u32 i = 0; i < 16; i++)
+            if (src & (1u << i)) gDpArm7IrqBits[i]++;
+    }
 
     u32 oldcpsr = CPSR;
     CPSR &= ~0xFF;
@@ -668,6 +702,33 @@ void ARMv5::Execute()
                 gDpJitDispatch++;   // 【0.1.164】
                 gDpJitRing[gDpJitRingAt & 31] = instrAddr;   // 【0.1.166】块入口环
                 gDpJitRingAt++;
+                // 【0.1.223】两个关键地址：c8++ 回调 / 自旋点
+                if (instrAddr == 0x0206DFA8u) gDpHitSndCb9++;
+                else if (instrAddr == 0x0206E5F0u) gDpHitSpin9++;
+                else if (instrAddr == 0x0206E5ECu)
+                {
+                    // 【0.1.223】音频等待环入口：直接算一遍「余」，看进来时缓冲是不是正好满
+                    gDpHitSpin9++;
+                    gDpSpinEnter9++;
+                    const u32 ctx = R[10];
+                    if (ctx >= 0x02000000u && ctx < 0x03000000u)
+                    {
+                        const u32 c4 = NDS.ARM9Read32(ctx + 0xc4);
+                        const u32 c8 = NDS.ARM9Read32(ctx + 0xc8);
+                        const u32 cc = NDS.ARM9Read32(ctx + 0xcc);
+                        const u32 rem = cc - (c4 - c8);
+                        if (rem == 0)
+                        {
+                            gDpSpinZero9++;
+                            gDpSpinZeroC4 = c4; gDpSpinZeroC8 = c8; gDpSpinZeroCC = cc;
+                        }
+                        else
+                        {
+                            gDpSpinNonZero9++;
+                            if (rem < gDpSpinNonZeroMin9) gDpSpinNonZeroMin9 = rem;
+                        }
+                    }
+                }
                 ARM_Dispatch(this, block);
             }
             else
@@ -794,6 +855,7 @@ void ARMv4::Execute()
             // 这个计数持续增长 = ARM7 真的没被叫醒（死锁方向）；
             // 每帧只涨一点点 = 正常等 VBlank。
             gDpArm7HaltTick++;
+            gDpArm7IrqSleep++;   // 【0.1.223】与 haltTick 同义，单独给冻结现场用
             NDS.ARM7Timestamp = NDS.ARM7Target;
             return;
         }
@@ -817,7 +879,14 @@ void ARMv4::Execute()
             JitBlockEntry block = NDS.JIT.LookUpBlock(1, FastBlockLookup,
                 instrAddr - FastBlockLookupStart, instrAddr);
             if (block)
+            {
+                // 【0.1.223】ARM7 块入口环 + 两个关键地址命中计数
+                gDpJitRing7[gDpJitRing7At & 15] = instrAddr;
+                gDpJitRing7At++;
+                if (instrAddr == 0x0206DFA8u) gDpHitSndCb7++;
+                else if (instrAddr == 0x0206E5F0u) gDpHitSpin7++;
                 ARM_Dispatch(this, block);
+            }
             else
                 NDS.JIT.CompileBlock(this);
 

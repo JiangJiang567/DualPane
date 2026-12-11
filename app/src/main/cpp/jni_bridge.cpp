@@ -28,6 +28,7 @@
 #include <array>
 
 #include "NDS.h"
+#include "ARMJIT.h"   // 【0.1.223-dev】dump JIT 块用
 #include "Platform.h"
 #include "NDSCart.h"
 #include "GPU.h"
@@ -218,7 +219,7 @@ void ApplyFrozen();
 } // namespace
 
 // 【0.1.154】NDS 兼容模式：关掉 JIT 走解释器。必须在 nativeInit 之前调（bootFromData 里生效）。
-static bool gWantJit = true;
+static bool gWantJit = true;   // 【0.1.223-dev】运行时改由 /sdcard/DualPane/dpjit.txt 选变体
 
 // ---- 渲染器选择 -----------------------------------------------------------
 // GL 渲染器是 NDS 侧唯一能吃 RendererSettings（ScaleFactor/HiresCoordinates/
@@ -551,7 +552,8 @@ static int glScreenH() { return 192 * gQuality; }
 // FreeBIOS 覆盖了绝大多数 ROM，但个别中文版（最终幻想3、牧场物语 双子村）会卡在启动握手：
 // 帧率 60、画面全黑、两个核都在入口附近打转。这种 ROM 通常要真 BIOS 提供 SWI 实现。
 // 约定：把 bios9.bin(4KB) / bios7.bin(16KB) / firmware.bin(128KB 或 256KB) 放进
-//   /storage/emulated/0/DualPane/bios/
+//   外部私有目录的 bios/ 子目录（即 Android/data/io.dualpane.app/files/bios/）
+// 注意：不是 /storage/emulated/0/DualPane/bios/ —— 那两个目录容易搞混，2026-12-11 踩过。
 // 有就整组换掉 FreeBIOS，没有就保持现状（不是必需项，不影响其它 ROM）。
 static bool readExactFile(const std::string& path, u8* dst, size_t want)
 {
@@ -583,7 +585,7 @@ static void tryLoadRealBIOS(melonDS::NDS& nds)
     std::string fw = dir + "/firmware.bin";
     if (::access(b9.c_str(), R_OK) != 0 || ::access(b7.c_str(), R_OK) != 0)
     {
-        nstage("BIOS：FreeBIOS（未找到 DualPane/bios/bios9.bin+bios7.bin）");
+        nstage("BIOS：FreeBIOS（未找到 files/bios/bios9.bin+bios7.bin）");
         return;
     }
     std::array<u8, melonDS::ARM9BIOSSize> ab9{};
@@ -703,6 +705,41 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
         if (!gWantJit) {
             gNds->SetJITArgs(std::nullopt);
             nstage(gNds->IsJITEnabled() ? "兼容模式：关 JIT 失败（仍开着）" : "兼容模式：JIT 已关闭，走解释器");
+        } else {
+            // 【0.1.223】NDS 的 JIT 块上限固定为 8（不再用 melonDS 默认的 32）。
+            // 依据（真机实测，FF3 片头 CG，同一 ROM 同一套点按）：
+            //   块上限 32 / 16 / 12 / 10 → 必卡死在 0206E5EC 那个「等空位」自旋（c4 冻在 0x32C）
+            //   块上限 9 / 8            → 片头全程走完、进标题，50~60fps
+            // 卡死机制：ARM9 侧解码把音频环填到「恰好满」（已填 = 容量 210），游戏进等待分支后
+            // 只在寄存器里比大小、不重读内存，于是永不出来（r1=r2=0，而内存余量已 1.2 万块）。
+            // 块粒度放粗会让 ARM9 在同样的模拟时间里跑更多解码、余量从 ~23 块被压到 0；
+            // 块上限收紧到 8 后余量稳定在 20 块以上，不再撞满。
+            // 试验台：读 /storage/emulated/0/DualPane/dpjit.txt 首行，可覆盖成别的变体
+            //   off→解释器 boff→关分支优化 lit→关字面量优化 fmem→关快速内存 maxN→块上限 N
+            melonDS::JITArgs args;
+            args.MaxBlockSize = 8;
+            std::string var = "max8";
+            if (FILE* f = fopen("/storage/emulated/0/DualPane/dpjit.txt", "rb"))
+            {
+                char buf[32] = {0};
+                if (fread(buf, 1, 31, f) > 0) { std::string s(buf); size_t p = s.find_first_of("\r\n"); if (p != std::string::npos) s.resize(p); var = s; }
+                fclose(f);
+            }
+            if (var == "off") { gNds->SetJITArgs(std::nullopt); }
+            else
+            {
+                if (var == "boff") args.BranchOptimizations = false;
+                else if (var == "lit") args.LiteralOptimizations = false;
+                else if (var == "fmem") args.FastMemory = false;
+                else if (var == "full" || var == "max32") args.MaxBlockSize = 32;
+                else if (var.size() > 3 && var.compare(0, 3, "max") == 0)
+                {
+                    int n = atoi(var.c_str() + 3);
+                    if (n >= 1 && n <= 64) args.MaxBlockSize = (unsigned)n;
+                }
+                gNds->SetJITArgs(args);
+            }
+            nstage((std::string("JIT 变体: ") + var + (gNds->IsJITEnabled() ? "（JIT 开，块上限 8）" : "（JIT 关）")).c_str());
         }
         tryLoadRealBIOS(*gNds);
 
@@ -1267,6 +1304,14 @@ extern u32 gDpArm9IrqTaken; extern u32 gDpArm9IrqMasked;
 // 【0.1.164】JIT 块派发计数（同在 ARM.cpp）
 extern u32 gDpJitDispatch; extern u32 gDpJitCompile;
 extern u32 gDpJitRing[32]; extern u32 gDpJitRingAt;
+// 【0.1.223】FF3 CG 专项：ARM7 中断来源 / 块入口环 / 两个关键地址命中
+extern u32 gDpArm7IrqTaken; extern u32 gDpArm7IrqSleep;
+extern u32 gDpArm7IrqBits[16]; extern u32 gDpArm7IrqRing[16]; extern u32 gDpArm7IrqRingAt;
+extern u32 gDpJitRing7[16]; extern u32 gDpJitRing7At;
+extern u32 gDpHitSndCb9; extern u32 gDpHitSndCb7;
+extern u32 gDpHitSpin9; extern u32 gDpHitSpin7;
+extern u32 gDpSpinEnter9; extern u32 gDpSpinZero9; extern u32 gDpSpinNonZero9; extern u32 gDpSpinNonZeroMin9;
+extern u32 gDpSpinZeroC4; extern u32 gDpSpinZeroC8; extern u32 gDpSpinZeroCC;
 }
 
 /**
@@ -1299,6 +1344,93 @@ static void dpFreezeWatch(const jint* top, u32 frame)
         h = (h ^ (u32)top[i]) * 16777619u;
     if (h == lastHash) sameFrames++; else { lastHash = h; sameFrames = 0; }
 
+    // 【0.1.223】心跳：每 600 帧一条累计读数，放在所有 early return 之前，不受冻结判据约束。
+    // 冻结现场4 只有「画面静止 + PC 不动」同时成立才打，而 FF3 这次自旋时 PC 仍在动
+    // （dPc>40），所以必须有一条不看判据的常驻读数：
+    //   c8回调 累计长期停在同一个数 → 回调从装机起就没被执行过；
+    //   自旋9 不涨而游戏在跑 → 自旋不是热路径，只在缓冲写满时进；
+    //   块环只有 0x00001xxx → ARM7 醒着也只跑 BIOS 的 halt/idle 环，没进 SND 库。
+    {
+        static u32 nextHb = 0;
+        static u32 hbCalls = 0;
+        hbCalls++;
+        if (nextHb == 0) nextHb = frame + 600;
+        // 双条件：帧号到了（正常运行）或调用次数到了（帧号卡住 = 已经冻死，靠这条才采得到现场）。
+        if (frame >= nextHb || hbCalls >= 300)
+        {
+            nextHb = frame + 300;
+            hbCalls = 0;
+            char r7h[200]; int k7h = 0; r7h[0] = 0;
+            for (int i = 7; i >= 0 && k7h <= (int)sizeof(r7h) - 12; i--)
+                k7h += std::snprintf(r7h + k7h, sizeof(r7h) - k7h, "%08X ",
+                    (unsigned)melonDS::gDpJitRing7[(melonDS::gDpJitRing7At + i) & 15]);
+            char bh[900];
+            const u32 r10h = (u32)gNds->ARM9.R[10];
+            u32 hc4 = 0, hc8 = 0, hcc = 0;
+            if (r10h >= 0x02000000u && r10h < 0x03000000u)
+            {
+                hc4 = (u32)gNds->ARM9Read32(r10h + 0xc4);
+                hc8 = (u32)gNds->ARM9Read32(r10h + 0xc8);
+                hcc = (u32)gNds->ARM9Read32(r10h + 0xcc);
+            }
+            std::snprintf(bh, sizeof(bh),
+                          "探针7 心跳 帧=%u 静止=%u帧 PC变化=%u c8回调 9=%u 7=%u 自旋9=%u 7=%u "
+                          "ARM7中断=%u 睡整片=%u IE7=%04X IF7=%04X pc7=%08X pc9=%08X "
+                          "r10=%08X c4=%08X c8=%08X cc=%08X 余=%08X r1=%08X r2=%08X 块环=%s",
+                          (unsigned)frame, (unsigned)sameFrames, (unsigned)gPc9Changes.load(),
+                          (unsigned)melonDS::gDpHitSndCb9, (unsigned)melonDS::gDpHitSndCb7,
+                          (unsigned)melonDS::gDpHitSpin9, (unsigned)melonDS::gDpHitSpin7,
+                          (unsigned)melonDS::gDpArm7IrqTaken, (unsigned)melonDS::gDpArm7IrqSleep,
+                          (unsigned)(gNds->IE[1] & 0xFFFF), (unsigned)(gNds->IF[1] & 0xFFFF),
+                          (unsigned)gNds->ARM7.R[15], (unsigned)gNds->ARM9.R[15],
+                          (unsigned)r10h, (unsigned)hc4, (unsigned)hc8, (unsigned)hcc,
+                          (unsigned)(hcc - (hc4 - hc8)),
+                          (unsigned)gNds->ARM9.R[1], (unsigned)gNds->ARM9.R[2], r7h);
+            nstage(bh);
+            {
+                char sh2[220];
+                std::snprintf(sh2, sizeof(sh2),
+                              "音频环统计 进环=%u 余0=%u 非0=%u 非0最小余=%08X 末次余0:c4=%08X c8=%08X cc=%08X",
+                              (unsigned)melonDS::gDpSpinEnter9, (unsigned)melonDS::gDpSpinZero9,
+                              (unsigned)melonDS::gDpSpinNonZero9, (unsigned)melonDS::gDpSpinNonZeroMin9,
+                              (unsigned)melonDS::gDpSpinZeroC4, (unsigned)melonDS::gDpSpinZeroC8,
+                              (unsigned)melonDS::gDpSpinZeroCC);
+                nstage(sh2);
+            }
+
+            // 【0.1.223-dev】一次性把 FF3 自旋附近的 JIT 块（native 代码）落盘，供离线反汇编定位编错的那条
+            {
+                static bool jitDumped = false;
+                const u32 pc9h = (u32)gNds->ARM9.R[15];
+                if (!jitDumped && pc9h >= 0x0206E000u && pc9h < 0x0206E800u)
+                {
+                    jitDumped = true;
+                    if (FILE* f = fopen("/storage/emulated/0/DualPane/jitblock.bin", "wb"))
+                    {
+                        for (auto& kv : gNds->JIT.JitBlocks9)
+                        {
+                            if (kv.first < 0x0206E500u || kv.first > 0x0206E700u) continue;
+                            melonDS::JitBlock* b = kv.second;
+                            if (!b) continue;
+                            const unsigned char* code = (const unsigned char*)b->EntryPoint;
+                            // 头：guest起始地址 / 指令条数 / 长度 / 入口地址
+                            u32 hdr[4] = { (u32)kv.first, (u32)b->Num, 512u, (u32)(uintptr_t)b->EntryPoint };
+                            fwrite(hdr, 4, 4, f);
+                            fwrite(code, 1, 512, f);
+                            char lh[160];
+                            std::snprintf(lh, sizeof(lh), "JIT块 起始=%08X 指令=%u 入口=%08X 前8字节=%02X%02X%02X%02X %02X%02X%02X%02X",
+                                          (unsigned)kv.first, (unsigned)b->Num, (unsigned)(uintptr_t)b->EntryPoint,
+                                          code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7]);
+                            nstage(lh);
+                        }
+                        fclose(f);
+                        nstage("JIT块 dump 完成 → /sdcard/DualPane/jitblock.bin");
+                    }
+                }
+            }
+        }
+    }
+
     const u32 pcChanges = gPc9Changes.load();
     if (frame - winFrame < 120) return;
     const u32 dPc = pcChanges - winPc;
@@ -1306,7 +1438,9 @@ static void dpFreezeWatch(const jint* top, u32 frame)
     winFrame = frame;
     winPc = pcChanges;
 
-    if (sameFrames < 120 || dPc > 40) return;         // 画面还在动 / 代码在跑，不算卡
+    if (sameFrames < 120) return;                     // 画面还在动，不算卡
+    // 【0.1.223】FF3 的自旋会让 ARM9 的 PC 在同一块里小幅摆动（dPc 常 >40），
+    // 老判据「dPc<=40」会把这种真卡死漏掉，所以停卡只看「画面静止」，PC 变化只记不判。
     if (frame - lastDumpFrame < 3000) return;         // 同一个卡点只抓一次
 
     int lit = 0;
@@ -1402,6 +1536,49 @@ static void dpFreezeWatch(const jint* top, u32 frame)
         lastJitDispatch = jitDisp;
         lastJitCompile = jitComp;
     }
+
+    // 【0.1.223】第四行：直接回答「c8++ 回调有没有人跑过」「ARM7 被谁叫醒」「醒着在跑什么」。
+    // 判读口径：
+    //   c8回调命中 长期 +0（两个 CPU 都没有）→ 回调从来没执行 → 缓冲必然写满；
+    //   自旋命中 9 猛涨 → 确认 ARM9 就在这个自旋里打转；
+    //   ARM7 中断+ 每帧 ≈1~2 且来源掩码含 bit0 → VBlank 正常；中断+0 而睡整片猛涨 → 没被叫醒；
+    //   ARM7 块环 只有 BIOS 0x00001xxx 的几块 → 它醒着也只跑 halt 循环，没进 SND 库。
+    {
+        static u32 lastSnd9 = 0, lastSnd7 = 0, lastSpin9 = 0, lastSpin7 = 0;
+        static u32 lastIrq7 = 0, lastSleep7 = 0;
+        static u32 lastBits[16] {};
+
+        const u32 s9 = melonDS::gDpHitSndCb9, s7 = melonDS::gDpHitSndCb7;
+        const u32 p9 = melonDS::gDpHitSpin9, p7 = melonDS::gDpHitSpin7;
+        const u32 irq7 = melonDS::gDpArm7IrqTaken, slp7 = melonDS::gDpArm7IrqSleep;
+        u32 mask = 0;
+        for (int i = 0; i < 16; i++)
+        {
+            if (melonDS::gDpArm7IrqBits[i] - lastBits[i]) mask |= (1u << i);
+            lastBits[i] = melonDS::gDpArm7IrqBits[i];
+        }
+        char rb[420]; int k = 0; rb[0] = 0;
+        for (int i = 15; i >= 0 && k <= (int)sizeof(rb) - 12; i--)
+            k += std::snprintf(rb + k, sizeof(rb) - k, "%04X ",
+                (unsigned)(melonDS::gDpArm7IrqRing[(melonDS::gDpArm7IrqRingAt + i) & 15] & 0xFFFF));
+        char r7[320]; int k7 = 0; r7[0] = 0;
+        for (int i = 15; i >= 0 && k7 <= (int)sizeof(r7) - 12; i--)
+            k7 += std::snprintf(r7 + k7, sizeof(r7) - k7, "%08X ",
+                (unsigned)melonDS::gDpJitRing7[(melonDS::gDpJitRing7At + i) & 15]);
+
+        char b4[900];
+        std::snprintf(b4, sizeof(b4),
+                      "冻结现场4 c8回调 9+%u 7+%u | 自旋 9+%u 7+%u | ARM7中断+%u 睡整片+%u 来源掩码=%04X "
+                      "| ARM7 IF&IE环=%s| ARM7 块环=%s",
+                      (unsigned)(s9 - lastSnd9), (unsigned)(s7 - lastSnd7),
+                      (unsigned)(p9 - lastSpin9), (unsigned)(p7 - lastSpin7),
+                      (unsigned)(irq7 - lastIrq7), (unsigned)(slp7 - lastSleep7), (unsigned)mask,
+                      rb, r7);
+        nstage(b4);
+        lastSnd9 = s9; lastSnd7 = s7; lastSpin9 = p9; lastSpin7 = p7;
+        lastIrq7 = irq7; lastSleep7 = slp7;
+    }
+
     lastDumpFrame = frame;
 }
 
@@ -1454,6 +1631,28 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
             gPc9Min.store(minPc); gPc9Max.store(maxPc);
             gPc9Ring[gPc9RingAt & 7] = pc;
             gPc9RingAt++;
+        }
+        // 【0.1.223-dbg】逐帧音频环轨迹：从开机一直记到卡死，看「已填」是慢慢爬满
+        // 还是一次越界。每 4 帧一行，只记前 900 帧（约 15 秒，覆盖片头 CG）。
+        if (gFrame + (u32)i < 900 && ((gFrame + (u32)i) % 4) == 0)
+        {
+            const u32 ctx = (u32)gNds->ARM9.R[10];
+            if (ctx >= 0x02000000u && ctx < 0x03000000u)
+            {
+                const u32 c4 = gNds->ARM9Read32(ctx + 0xc4);
+                const u32 c8 = gNds->ARM9Read32(ctx + 0xc8);
+                const u32 cc = gNds->ARM9Read32(ctx + 0xcc);
+                char bl[128];
+                static uint64_t prevT9 = 0, prevT7 = 0;
+                const uint64_t t9 = (uint64_t)gNds->ARM9Timestamp;
+                const uint64_t t7 = (uint64_t)gNds->ARM7Timestamp;
+                std::snprintf(bl, sizeof(bl), "环轨迹 帧=%u 写入=%u 播放=%u 容量=%u 已填=%d 周期9=%llu 周期7=%llu",
+                              (unsigned)(gFrame + (u32)i), (unsigned)c4, (unsigned)c8,
+                              (unsigned)cc, (int)(c4 - c8),
+                              (unsigned long long)(t9 - prevT9), (unsigned long long)(t7 - prevT7));
+                prevT9 = t9; prevT7 = t7;
+                nstage(bl);
+            }
         }
         // 【0.1.154】载入后头 8 帧逐帧留痕：黑屏 ROM 到底「一动没动」还是
         // 「跑了几步才停」只能在最开始这几帧看出来（等到帧 300 已经都一样了）。
