@@ -41,7 +41,13 @@ final class PadPreset {
     /** 读：没存过就回落到该内核的默认档 */
     static int get(Context c, String sys) {
         SharedPreferences p = c.getSharedPreferences(PREF, Context.MODE_PRIVATE);
-        int v = p.getInt(BASE + key(sys), -1);
+        String k = key(sys);
+        // 【0.1.233】SFC 出厂默认固定「标准」：早期在 SFC 里点过「简易」的机器（简易缺 X/Y/L/R，
+        // SFC 根本玩不了）会被老值卡住，这里一次性拉回标准；之后用户再手动切简易就照记，不再干预。
+        if ("snes".equals(k) && !p.getBoolean("migSnesStd", false)) {
+            p.edit().putInt(BASE + k, STANDARD).putBoolean("migSnesStd", true).apply();
+        }
+        int v = p.getInt(BASE + k, -1);
         return (v == STANDARD || v == SIMPLE) ? v : defaultFor(sys);
     }
 
