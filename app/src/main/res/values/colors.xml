@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 【0.1.234】图标/启动画面的底色：取自「一大屏 + 一小屏联动」原图的暗色背景 -->
+    <color name="brand_bg">#FF0D0D1B</color>
+    <color name="ic_launcher_bg">#FF0D0D1B</color>
+</resources>

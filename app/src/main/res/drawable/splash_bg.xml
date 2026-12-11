@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 【0.1.234】启动背景：暗底铺满，中间是「一大屏 + 一小屏联动」原图（2560×1440，fill 会把比例误差吃掉） -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/brand_bg" />
+    <item>
+        <bitmap android:gravity="fill" android:src="@drawable/splash_art" />
+    </item>
+</layer-list>

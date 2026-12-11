@@ -733,6 +733,10 @@ public class MainActivity extends Activity {
         refreshPadUi();
         setContentView(host);
 
+        // 【0.1.234】冷启动开屏：把「一大屏 + 一小屏联动」那张图铺满，停 0.5s 淡出。
+        // 图跟桌面图标同一张；热启动（从后台切回、旋转）不重复闪。
+        if (savedInstanceState == null) splashFlash(host);
+
         // 默认显示下屏（菜单），上屏在后台跑
         bottomScreen.setTranslationZ(2f);
         topScreen.setTranslationZ(1f);
@@ -1347,6 +1351,35 @@ public class MainActivity extends Activity {
         refreshPadUi();
         if (showingTop) switchScreen();
         KeyPadLayout.shortToast(this, "手柄模式已关闭 · 回到菜单");
+    }
+
+    /**
+     * 【0.1.234】冷启动开屏：整屏铺「一大屏 + 一小屏联动」那张图（与桌面图标同一张），
+     * 停 500ms 后 400ms 淡出并移除。只在冷启动调（热启动不重复闪）。
+     */
+    private void splashFlash(android.widget.FrameLayout host) {
+        final android.widget.ImageView iv = new android.widget.ImageView(this);
+        iv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        iv.setBackgroundColor(Color.rgb(13, 13, 27));
+        try {
+            iv.setImageResource(R.drawable.splash_art);
+        } catch (Throwable t) {
+            return;
+        }
+        host.addView(iv, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        iv.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                iv.animate().alpha(0f).setDuration(400).withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        try { host.removeView(iv); } catch (Throwable ignored) { }
+                    }
+                }).start();
+            }
+        }, 500);
     }
 
     private void refreshPadUi() {
