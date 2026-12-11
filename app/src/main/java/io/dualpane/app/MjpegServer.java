@@ -156,6 +156,17 @@ public final class MjpegServer {
     private static final long HEARTBEAT_MS = 1000L;
     final AtomicLong diagSkip = new AtomicLong();
     final AtomicLong diagSent = new AtomicLong();
+    /**
+     * 【0.1.224】编码节流：内核没产出新帧就不重复压图。
+     *
+     * 3DS 投屏「越玩越卡」的真凶是推流线程按固定 fps 压图，不管内核这一拍有没有新画面：
+     * 60 次/秒（30fps×两块屏）全尺寸 JPEG，实测量子 48% 单核，而客户端真正看到的只有内核
+     * 产出的那些帧。改成「内核帧号变了才压」，推流帧率自动跟着内核走，画面质量一点没降。
+     */
+    private volatile int lastEncodedFrame = -1;
+    private volatile long lastEncodedAt = 0;
+    /** 因「内核没有新帧」而整批跳过的次数（诊断用） */
+    final AtomicLong diagNoNewFrame = new AtomicLong();
     private final AtomicLong frameIndex = new AtomicLong();
     private final AtomicInteger clients = new AtomicInteger();
 
@@ -272,6 +283,8 @@ public final class MjpegServer {
                 .append(diagReaped.get()).append(" 次\n");
         sb.append("去重：跳过=").append(s == null ? 0 : s.diagSkip.get())
                 .append(" 拍  真正发=").append(s == null ? 0 : s.diagSent.get()).append(" 拍\n");
+        sb.append("节流：内核无新帧跳过=").append(s == null ? 0 : s.diagNoNewFrame.get())
+                .append(" 批（0.1.224 起推送帧率跟随内核）\n");
         if (s != null) {
             sb.append("连接：clients=").append(s.clients.get()).append("  conns=")
                     .append(s.conns.size()).append('\n');
@@ -708,6 +721,12 @@ public final class MjpegServer {
     public float lastTouchY() { return lastTouchY; }
 
     private void produceFrames() {
+        // 【0.1.224】推流压图是纯 CPU 活，绝不能让它的时间片优先于模拟器（emu-clock 是 DISPLAY 级）。
+        // 以前用默认优先级，投屏一开就等于和模拟器平起平坐地抢核，3DS 被压到 0.3 倍速。
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LESS_FAVORABLE);
+        } catch (Throwable ignored) {
+        }
         long next = System.currentTimeMillis();
         while (running) {
             // 【0.1.216】没有副屏在看就完全不编码。
@@ -766,7 +785,24 @@ public final class MjpegServer {
             long tEnc = SystemClock.elapsedRealtime();
             diagEncGapMs = diagLastEncAt == 0 ? 0 : tEnc - diagLastEncAt;
             diagLastEncAt = tEnc;
+            // 【0.1.224】内核这一拍没出新帧就整批不压：客户端看到的只可能是上一帧，
+            // 压一次是把完全相同的像素重新跑一遍 JPEG（实测每批 8–12ms，30 批/秒就是半个核）。
+            // 静默超过 KEEPALIVE_MS 才强制重压一次，保证连接上还有「真编码」后的新鲜帧。
+            boolean noNewFrame = frame == lastEncodedFrame
+                    && tEnc - lastEncodedAt < KEEPALIVE_MS;
+            // 只压真正有人在看的那几块屏：副屏页一次只订一块（上屏或下屏），
+            // 以前两屏都压，等于每条流多付一倍 CPU。
+            java.util.Set<String> wanted = subscribedSids();
+            if (!wanted.isEmpty()) {
+                // 订阅的屏当前不存在（比如页面还记着上一款内核的 sid）→ 退回「全都压」，绝不把流饿死
+                wanted.retainAll(java.util.Arrays.asList(c.sids()));
+                if (wanted.isEmpty()) wanted = Collections.emptySet();
+            }
+            if (noNewFrame) {
+                diagNoNewFrame.incrementAndGet();
+            } else {
             for (String sid : c.sids()) {
+                if (!wanted.isEmpty() && !wanted.contains(sid)) continue;
                 // 第一次出帧前内核可能还没产出位图（nativeFrameCopy 返回 0 时 stepFrame 直接返回），
                 // 这里不能直接 compress：Bitmap 为 null 时会抛 NPE，把整个推流线程打死（0.1.39 真机就是这么死的）。
                 android.graphics.Bitmap bmp = c.frame(sid);
@@ -820,6 +856,9 @@ public final class MjpegServer {
                     diagSent.incrementAndGet();
                 }
             }
+            lastEncodedFrame = frame;
+            lastEncodedAt = tEnc;
+            }
             long costEnc = SystemClock.elapsedRealtime() - tEnc;
             diagEncMs = costEnc;
             if (costEnc > diagEncMaxMs) diagEncMaxMs = costEnc;
@@ -836,6 +875,23 @@ public final class MjpegServer {
         byte[] test = pattern.nextFrame(frameIndex.get(), quality());
         latestBySid.put("nds.top", test);
         latestBySid.put("nds.bottom", test);
+    }
+
+    /**
+     * 【0.1.224】当前有哪几块屏真的有人订：返回空集 = 都要压（老客户端没带 sid / 订了 both）。
+     */
+    private java.util.Set<String> subscribedSids() {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        try {
+            for (Conn c : conns) {
+                String sd = c.sid;
+                if (sd == null || sd.isEmpty() || "both".equals(sd)) return Collections.emptySet();
+                out.add(sd);
+            }
+        } catch (Throwable ignored) {
+            return Collections.emptySet();
+        }
+        return out;
     }
 
     private byte[] compress(android.graphics.Bitmap bmp) {
