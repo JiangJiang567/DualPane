@@ -2277,3 +2277,32 @@ JNIEXPORT void JNICALL Java_io_dualpane_app_Emulator3DS_nativeSetQuality(JNIEnv*
 
 重链：`ninja dualpane3ds -j3`（本次 5 步，约 1 分钟）→ `llvm-strip --strip-unneeded` →
 36,200,560 字节 → `app/src/main/jniLibs/arm64-v8a/libdualpane3ds.so`。
+
+## 0.1.223：马里奥 3D 大陆标题卡死（链式命令列表被 0.1.189 的越界保护误杀）
+
+真机现场：`superland3d.cia` 从新游戏开始 → 约 5 秒到标题 → 画面逐像素静止、60fps、帧号持续涨、
+全键无反应；`IPC累计 2405` 与 `GPU命令/提交/绘制` 全部冻结；主线程 tid1 每秒只做一次 vsync 仲裁。
+
+`PICA 越界：地址=20A902E0 长度=12 索引=13 已处理=6 回退=1` —— `current_index > length` 在
+`while (current_index < length)` 里不可能出现，只可能是循环途中 `length` 被换过。查上游：
+`pica_core.cpp` 的 `HandleSpecialReg` 在命令写 `pipeline.command_buffer.trigger[0/1]` 时会
+`cmd_list.Reset(addr, head, size)` **原地换段**（SM3DL 的「链式列表」，返回偏移硬编码在列表里）。
+0.1.189 的保护拿的是**进入时**的 `list_entries` 快照，换段后必然误判 → `break` 掉整条列表 →
+末尾 `irq_request` 没执行 → P3D 中断没发 → 渲染线程等一个永不到来的中断。
+
+**改上游副本（E:/Refs/azahar）：**
+- `src/video_core/pica/pica_core.cpp`：`list_entries` 去掉 const；新增 `snap_addr` / `seg_count`；
+  循环每轮比对 `cmd_list.addr`，换段即同步 `list_entries`/`head_words` 并打
+  `PICA 链式换段：地址=A → B 新段长度=N 段=k`（每段最多 4 行）；越界判断只针对当前段。
+- `src/core/hle/service/hid/hid.cpp`：HID 探针（`UpdatePadCallback` 里统计 更新/非零/变化 + 末态 + 触屏），
+  每秒由 `jni_3ds.cpp` 打一行；变化时立刻落 `HID 按键变化 XXXXXXXX → XXXXXXXX`。
+- `src/core/hle/kernel/svc.cpp`：`DpSvcProbe` 从「只记 tid1」放开到全线程 16 槽，输出加 `/t%u`。
+- `src/dualpane_agent/jni_3ds.cpp`：每秒新增 `IPC最近：…`（`IpcTail(6)`，服务名+命令+返回值一行读完）、
+  `HID探针：…`。
+- `src/dualpane_agent/dualpane_stage.h`：新增 `IpcTail(int)`、`HidProbeDumpAndReset()` 声明。
+
+重链：`ninja dualpane3ds -j3`（pica 改动后 3 步，≈20s）→ `llvm-strip --strip-unneeded` →
+36,259,808 字节 → `app/src/main/jniLibs/arm64-v8a/libdualpane3ds.so` → `assembleRelease`（12s）。
+
+真机回归：标题不定格，按 A 进开场 CG（雪夜城堡）→ Bowser 抓公主过场；
+`PICA 越界` 归零、`链式换段` 正常刷、`IPC累计` 与 `GPU绘制` 持续增长；重场景 38~60fps（内核 13~26ms）。

@@ -739,7 +739,11 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
                 }
                 gNds->SetJITArgs(args);
             }
-            nstage((std::string("JIT 变体: ") + var + (gNds->IsJITEnabled() ? "（JIT 开，块上限 8）" : "（JIT 关）")).c_str());
+            // 日志里的块上限要打实际值：写死「块上限 8」时，dpjit.txt 填 full 也会显示 8，看日志会误判变体
+            unsigned bs = gNds->IsJITEnabled() ? 8 : 0;
+            if (var == "full" || var == "max32") bs = 32;
+            else if (var.size() > 3 && var.compare(0, 3, "max") == 0) { int n = atoi(var.c_str() + 3); if (n >= 1 && n <= 64) bs = (unsigned)n; }
+            nstage((std::string("JIT 变体: ") + var + (gNds->IsJITEnabled() ? "（JIT 开，块上限 " + std::to_string(bs) + "）" : "（JIT 关）")).c_str());
         }
         tryLoadRealBIOS(*gNds);
 
