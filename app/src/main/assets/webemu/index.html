@@ -65,6 +65,8 @@
   #hudRom { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #cfdcec; }
   #stage { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; }
   #cv { image-rendering: pixelated; image-rendering: crisp-edges; background: #000; display: block; }
+  /* 平滑档：交给浏览器做双线性，像素会糊一点，但小窗口下不闪 */
+  #cv.smooth { image-rendering: auto; }
   #runBar {
     display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
     padding: 8px 10px 10px; background: #0b0d10; border-top: 1px solid #1b2230;
@@ -117,6 +119,8 @@
     <div id="stage"><canvas id="cv" width="256" height="240"></canvas></div>
     <div id="runBar">
       <button id="btnPause" class="ghost">暂停</button>
+      <button id="btnSound" class="ghost">声音：开</button>
+      <button id="btnScale" class="ghost">画面：像素</button>
       <button id="btnBack" class="ghost">← 回清单</button>
       <span class="muted" id="keyHint">Z / J = A，X / K = B，Enter = Start，右 Shift = Select，方向键 = 十字；有手柄接上自动认</span>
     </div>
@@ -442,17 +446,104 @@ function initCanvas() {
   RUN.u32 = new Uint32Array(RUN.img.data.buffer);
 }
 
-// 整数倍放大：像素画布放大后不糊，也不做任何插值运算
+// 显示比例：真机是 4:3（256×240 那套是「像素方形化」的近似，直接铺会瘦 25%）。
+// 这里按 4:3 把 stage 铺满；缩放档只决定插值（像素=最近邻 / 平滑=双线性），不改比例。
 function fit() {
   var stage = $('stage');
   if (!stage.clientWidth || !stage.clientHeight) return;
-  var s = Math.min(stage.clientWidth / 256, stage.clientHeight / 240);
-  if (s >= 1) s = Math.floor(s);
+  var k = Math.min(stage.clientWidth / 320, stage.clientHeight / 240);
+  if (k <= 1) {
+    k = Math.floor(k * 8) / 8;            // 小窗口按 1/8 步进，减少像素宽度抖动
+  } else {
+    k = Math.floor(k * 4) / 4;
+  }
+  if (k <= 0) k = 1 / 8;
   var cv = $('cv');
-  cv.style.width = Math.max(1, Math.round(256 * s)) + 'px';
-  cv.style.height = Math.max(1, Math.round(240 * s)) + 'px';
+  cv.style.height = Math.max(1, Math.round(240 * k)) + 'px';
+  cv.style.width = Math.max(1, Math.round(320 * k)) + 'px';
 }
 window.addEventListener('resize', fit);
+
+// ── 画面缩放档（像素 / 平滑），两个内核共用一份偏好 ──
+var SCALE_KEY = 'dp_emu_scale';
+function scaleMode() {
+  try { return localStorage.getItem(SCALE_KEY) === 'smooth' ? 'smooth' : 'pixel'; } catch (e) { return 'pixel'; }
+}
+function setScaleMode(m) {
+  try { localStorage.setItem(SCALE_KEY, m); } catch (e) {}
+  applyScaleMode();
+}
+function applyScaleMode() {
+  var m = scaleMode();
+  var cv = $('cv');
+  if (m === 'smooth') cv.classList.add('smooth'); else cv.classList.remove('smooth');
+  var b = $('btnScale');
+  if (b) b.textContent = m === 'pixel' ? '画面：像素' : '画面：平滑';
+}
+applyScaleMode();
+
+// ─────────────────────────────────────────────────────────────
+// FC 音频
+// jsnes 3.x 的 APU 每帧按 sampleRate 回调 onAudioSample(l, r)（浮点 −1..1）。
+// 内网 http 不是安全上下文，没有 AudioWorklet，所以走「攒块 + AudioBufferSourceNode 定时排」：
+//   每 1024 个样本（≈23ms）攒一块 → 按 ctx.currentTime 推算下一块的播放时刻 → start(t)
+//   欠载（播放头已经追上来）就往后挪 60ms 重对齐，宁可空一小段也不要越拖越远；
+//   积压超过 350ms 说明画面比声音慢，直接丢掉重排，避免延迟一直涨。
+var AUD = { ctx: null, on: true, rate: 44100, n: 0, L: null, R: null, nextT: 0, chunk: 1024 };
+
+function audioEnsure() {
+  if (AUD.ctx) {
+    if (AUD.ctx.state === 'suspended') { try { AUD.ctx.resume(); } catch (e) {} }
+    return true;
+  }
+  var AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return false;
+  try { AUD.ctx = new AC({ latencyHint: 'interactive' }); }
+  catch (e) { try { AUD.ctx = new AC(); } catch (e2) { AUD.ctx = null; return false; } }
+  AUD.L = new Float32Array(AUD.chunk);
+  AUD.R = new Float32Array(AUD.chunk);
+  AUD.n = 0;
+  AUD.nextT = 0;
+  try { AUD.ctx.resume(); } catch (e) {}
+  return true;
+}
+
+function audioFlush() {
+  if (!AUD.ctx || AUD.n <= 0) return;
+  // 自动播放策略把上下文卡在 suspended 时，别往队列里堆 —— 一旦 resume 会一次性倾泻出来
+  if (AUD.ctx.state !== 'running') { AUD.n = 0; AUD.nextT = 0; return; }
+  var frames = AUD.n;
+  var buf = AUD.ctx.createBuffer(2, frames, AUD.rate);
+  buf.getChannelData(0).set(AUD.L.subarray(0, frames));
+  buf.getChannelData(1).set(AUD.R.subarray(0, frames));
+  var src = AUD.ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(AUD.ctx.destination);
+  var now = AUD.ctx.currentTime;
+  if (AUD.nextT < now + 0.02 || AUD.nextT > now + 0.35) AUD.nextT = now + 0.06;
+  src.start(AUD.nextT);
+  AUD.nextT += frames / AUD.rate;
+  AUD.n = 0;
+}
+
+function audioSample(l, r) {
+  if (!AUD.ctx || !AUD.on) return;
+  AUD.L[AUD.n] = l;
+  AUD.R[AUD.n] = r;
+  AUD.n++;
+  if (AUD.n >= AUD.chunk) audioFlush();
+}
+
+function audioStop() {
+  AUD.n = 0;
+  AUD.nextT = 0;
+  if (AUD.ctx) { try { AUD.ctx.suspend(); } catch (e) {} }
+}
+
+function applySoundBtn() {
+  var b = $('btnSound');
+  if (b) b.textContent = AUD.on ? '声音：开' : '声音：关';
+}
 
 function fail(e) {
   var msg = (e && e.message) ? e.message : String(e);
@@ -483,11 +574,14 @@ function openFromBlob(blob, r, box) {
 function start(ab, r) {
   try {
     if (!window.jsnes) throw new Error('jsnes 没加载：/emu/jsnes.min.js');
+    // 音频要在用户手势里建上下文；这里已经在点击「运行」的调用链上，允许失败
+    if (AUD.on) audioEnsure();
     var nes = new jsnes.NES({
       // 只留最后一帧，一次 rAF 里跑了多帧也只画一次
       onFrame: function (fb) { RUN.fb = fb; RUN.dirty = true; },
-      // APU 照跑（保 DMC 中断语义），但不发声
-      onAudioSample: function () {},
+      // APU 按 44100 出样；audioSample 内部自己判断有没有上下文，没建起来就丢样本
+      onAudioSample: audioSample,
+      sampleRate: AUD.rate,
       onStatusUpdate: function () {}
     });
     nes.loadROM(ab);
@@ -642,6 +736,7 @@ function back() {
   if (RUN.raf) { cancelAnimationFrame(RUN.raf); RUN.raf = 0; }
   RUN.nes = null; RUN.paused = false; RUN.last = 0; RUN.acc = 0;
   KBD = {};
+  audioStop();
   document.body.classList.remove('running');
 }
 
@@ -652,6 +747,17 @@ $('btnPause').addEventListener('click', function () {
   RUN.last = 0;
   $('btnPause').textContent = RUN.paused ? '继续' : '暂停';
 });
+// 【0.1.227】声音开关：关掉只是不再喂样本（APU 照跑，DMC 语义不变），
+// 打开时如果上下文因自动播放策略停在 suspended，这一下点击正好把它 resume。
+$('btnSound').addEventListener('click', function () {
+  AUD.on = !AUD.on;
+  if (AUD.on) audioEnsure();   // 正好借这一下手势把 suspended 的上下文唤醒
+  applySoundBtn();
+});
+$('btnScale').addEventListener('click', function () {
+  setScaleMode(scaleMode() === 'pixel' ? 'smooth' : 'pixel');
+});
+applySoundBtn();
 
 // Range 自检：必须是 206 + Content-Range，否则 wasm 内核分段拉会退化成整份
 function rangeCheck() {

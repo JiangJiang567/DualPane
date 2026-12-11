@@ -623,6 +623,8 @@ public class MainActivity extends Activity {
             // 【0.1.226】/api/settings 的 vk：3DS 渲染后端（1=Vulkan 试验 / 0=OpenGL），重载 ROM 生效
             server.setOnVk3dsChanged(v -> getSharedPreferences("dp_pref", MODE_PRIVATE)
                     .edit().putBoolean("vk3ds", v).apply());
+            // 【0.1.227】副屏探针落盘：换设备时翻 files/probe.log 就能对比
+            server.setOnProbe(s -> appendProbeLog(s));
 
             // 0.1.193：副屏页里「下载 APK」要发的是自己这份安装包
             try {
@@ -5551,6 +5553,33 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "3DS 画质：" + q + "x（抓帧 " + capW + "×" + (240 * q)
                         + "，屏宽 " + screenW + "，" + ratio + "）",
                 Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * 【0.1.227】副屏探针落盘。每台副屏上报一行，带时间戳 —— 换电视/车机时
+     * 翻 files/probe.log 就能横向对比，不用记状态栏那行数字。
+     * 超过 60KB 轮转成 probe.1.log（只留一代，够看最近两台机器的对比）。
+     */
+    private void appendProbeLog(String sum) {
+        if (sum == null || sum.isEmpty()) return;
+        try {
+            java.io.File dir = getFilesDir();
+            java.io.File f = new java.io.File(dir, "probe.log");
+            if (f.length() > 60L * 1024) {
+                java.io.File old = new java.io.File(dir, "probe.1.log");
+                if (old.exists()) old.delete();
+                f.renameTo(old);
+            }
+            String stamp = new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+                    .format(new java.util.Date());
+            java.io.FileOutputStream out = new java.io.FileOutputStream(f, true);
+            try {
+                out.write((stamp + "  " + sum + "\n").getBytes("UTF-8"));
+            } finally {
+                out.close();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 0.1.90：3DS 纹理采样 —— 双三次（柔和）/ 最近邻（菜单文字更锐）。重载 ROM 生效。 */

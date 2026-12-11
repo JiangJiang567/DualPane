@@ -1356,6 +1356,11 @@ public final class MjpegServer {
                         + "基准 " + (canvas == null ? "?" : canvas) + " 次+"
                         + (js == null ? "?" : js) + "Mops";
                 diag("副屏探针上报 " + probeSum);
+                // 【0.1.227】再落一份到主机文件（服务端不持 Context，交给 Activity 写）：
+                // 换电视/车机时，撕开机器就能翻 probe.log 对比，不用记状态栏那行。
+                if (onProbe != null) {
+                    try { onProbe.accept(probeSum); } catch (Throwable ignored) {}
+                }
                 respond(out, "application/json; charset=utf-8",
                         "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/api/state")) {
@@ -1991,6 +1996,13 @@ public final class MjpegServer {
     }
 
     private java.util.function.Consumer<Boolean> onVk3dsChanged;
+
+    /** 【0.1.227】副屏探针落盘回调：Activity 拿到摘要文本追加到 files/probe.log。 */
+    public void setOnProbe(java.util.function.Consumer<String> c) {
+        this.onProbe = c;
+    }
+
+    private java.util.function.Consumer<String> onProbe;
 
     /** JSON 字符串转义：内核名和 ROM 文件名都是用户可改的，别忘了引号和反斜杠 */
     private static String jsonEscape(String s) {

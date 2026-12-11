@@ -11,11 +11,20 @@
     position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
     color: #8aa0b8; font: 13px/1.6 system-ui, sans-serif; background: #000;
   }
+  /* 【0.1.227】一次性提示：告诉玩家画面档在 EJS 自己的菜单里，几秒后自动消失 */
+  #hint {
+    position: fixed; left: 50%; top: 10px; transform: translateX(-50%);
+    max-width: 92%; padding: 6px 12px; border-radius: 8px;
+    background: rgba(8, 14, 22, .82); color: #cfe3f6;
+    font: 12px/1.5 system-ui, sans-serif; pointer-events: none;
+    transition: opacity .6s; z-index: 9;
+  }
 </style>
 </head>
 <body>
 <div id="ejs"></div>
 <div id="wait">读取本机库…</div>
+<div id="hint" style="opacity:0">画面想更糊/更锐：点右上角菜单 → 图形设置（Graphics Settings）→ Shaders（关=像素，bicubic=平滑）</div>
 <script>
 // 【0.1.221】GBA/GB 用的独立子页：EmulatorJS 运行时 + mGBA 内核（MPL-2.0）。
 // ROM 从父页缓存好的 IndexedDB 里按 key 取，做成 Blob URL 交给 EJS；
@@ -61,7 +70,17 @@ getRec(KEY).then(function (rec) {
   window.EJS_volume = 0.6;
   window.EJS_disableDatabases = false;
   window.EJS_threads = false;      // http://内网IP 非安全上下文，没有 SharedArrayBuffer
+  // 【0.1.227】跟随父页的「画面」档：平滑 = bicubic，像素 = EJS 默认（disabled）。
+  // 只对平滑设默认值：万一某版 EJS 不认这个键，退回像素档就干净了。
+  try {
+    if (localStorage.getItem('dp_emu_scale') === 'smooth') {
+      window.EJS_defaultOptions = { shader: 'bicubic' };
+    }
+  } catch (e) {}
   document.getElementById('wait').style.display = 'none';
+  var hint = document.getElementById('hint');
+  hint.style.opacity = '1';
+  setTimeout(function () { hint.style.opacity = '0'; }, 6000);
   var s = document.createElement('script');
   s.src = '/emu/ejs/data/loader.js';
   s.onerror = function () { fail('loader.js 没加载：/emu/ejs/data/ 没打进包？'); };
