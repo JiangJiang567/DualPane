@@ -73,6 +73,12 @@
   #drawer label { display: block; margin: 8px 0 2px; color: #8fa3b2; }
   #drawer input[type=range] { width: 100%; }
   #drawer .tip { color: #71828f; font-size: 11px; line-height: 1.5; margin-top: 4px; }
+  /* 【0.1.232】可折叠区块：手感 / 工具默认收起，点标题展开（抽屉一屏能看完） */
+  #drawer .sec.fold > .t { cursor: pointer; margin-bottom: 0; }
+  #drawer .sec.fold > .foldBody { display: none; }
+  #drawer .sec.fold.open > .foldBody { display: block; margin-top: 6px; }
+  #drawer .sec.fold.open > .t { margin-bottom: 6px; }
+  #drawer .foldMark { color: #71828f; font-weight: 400; font-size: 11px; }
 
   #hud { position: absolute; left: 10px; top: 8px; z-index: 9; color: #7CFF9B;
     font: 12px/1.5 monospace; opacity: .62; pointer-events: none; }
@@ -147,51 +153,52 @@
     </div>
   </div>
 
-  <div class="sec">
-    <div class="t">手感</div>
-    <label>死区 <span class="v" id="dzVal">0.10</span></label>
-    <input type="range" id="dz" min="0" max="0.4" step="0.01" value="0.10">
-    <label>平滑 <span class="v" id="smVal">0.35</span></label>
-    <input type="range" id="sm" min="0" max="0.95" step="0.05" value="0.35">
-    <label>音频延迟 <span class="v" id="adVal">0</span> ms</label>
-    <input type="range" id="ad" min="0" max="250" step="10" value="0">
+  <div class="sec fold" id="secHand">
+    <div class="t">手感 <span class="foldMark">展开</span></div>
+    <div class="foldBody">
+      <label>死区 <span class="v" id="dzVal">0.10</span></label>
+      <input type="range" id="dz" min="0" max="0.4" step="0.01" value="0.10">
+      <label>平滑 <span class="v" id="smVal">0.35</span></label>
+      <input type="range" id="sm" min="0" max="0.95" step="0.05" value="0.35">
+      <label>音频延迟 <span class="v" id="adVal">0</span> ms</label>
+      <input type="range" id="ad" min="0" max="250" step="10" value="0">
+    </div>
   </div>
 
   <div class="sec">
-    <div class="t">推流</div>
-    <label>帧率 <span class="v" id="fpsVal">30</span></label>
-    <input type="range" id="fps" min="10" max="60" step="5" value="30">
-    <label>画质 <span class="v" id="qVal">70</span></label>
-    <input type="range" id="q" min="30" max="95" step="5" value="70">
+    <div class="t">推流 <span class="v" id="perfNow">30 帧 · 均衡</span></div>
+    <label>画质</label>
+    <div class="row" id="qRow">
+      <button data-q="55">省流</button>
+      <button data-q="70">均衡</button>
+      <button data-q="85">清晰</button>
+    </div>
+    <label>帧率</label>
+    <div class="row" id="fpsRow">
+      <button data-fps="30">30 帧</button>
+      <button data-fps="60">60 帧</button>
+    </div>
+    <div class="tip">画质高档 = 单帧更清晰、码率更高；网络差就降档，卡顿先降帧率</div>
   </div>
 
-  <div class="sec">
-    <div class="t">工具</div>
-    <div class="row">
-      <button id="latBtn">测延迟</button>
-      <button id="fsBtn">全屏</button>
-      <button id="landBtn">锁横屏</button>
+  <div class="sec fold" id="secTools">
+    <div class="t">工具 <span class="foldMark">展开</span></div>
+    <div class="foldBody">
+      <div class="row">
+        <button id="latBtn">测延迟</button>
+        <button id="fsBtn">全屏</button>
+        <button id="landBtn">锁横屏</button>
+      </div>
+      <div class="row">
+        <button id="padModeBtn">独立手柄页</button>
+        <button id="reBtn">重新连接</button>
+      </div>
+      <div class="row">
+        <button id="miniBtn">本地小游戏</button>
+        <button id="emuBtn">复古内核</button>
+      </div>
+      <div class="tip">复古内核：FC / GBA / SFC 在副屏本地跑（EmulatorJS），ROM 从主机库直传，不用记地址</div>
     </div>
-    <div class="row">
-      <button id="padModeBtn">独立手柄页</button>
-      <button id="reBtn">重新连接</button>
-    </div>
-    <div class="row">
-      <button id="miniBtn">本地小游戏</button>
-      <button id="emuBtn">复古内核</button>
-    </div>
-    <div class="tip">气贯长蛇在副屏本地跑：不占推流配额、没有网络延迟，用来量跨屏操作的手感</div>
-    <div class="tip">复古内核：FC / GBA / SFC 在副屏本地跑（EmulatorJS），ROM 从主机库直传，不用记地址</div>
-  </div>
-
-  <div class="sec">
-    <div class="t">主机布局</div>
-    <div class="row">
-      <button id="adjMirror">镜像</button>
-      <button id="adjMain">主屏上下</button>
-      <button id="adjKeys">按键显隐</button>
-    </div>
-    <div class="tip">改的是主机那边的摆法，副屏这里只负责看</div>
   </div>
 
   <div class="sec">
@@ -580,7 +587,8 @@
 
   cv.addEventListener('pointerdown', function (ev) {
     ev.preventDefault();
-    wakeUi();
+    // 【0.1.232】按键模式下摸画面不唤回工具条（GBA/NDS 用虚拟键时这儿也会被点到）
+    if (!pad.classList.contains('on')) wakeUi();
     const h = hitSlot(ev.clientX, ev.clientY);
     if (!h || h.s.sid !== TOUCH_SID) return;
     try { cv.setPointerCapture(ev.pointerId); } catch (_) {}
@@ -618,8 +626,10 @@
     if (vpHint.w > 0) u += '&w=' + vpHint.w + '&h=' + vpHint.h;
     // 【0.1.200】把抽屉里设的帧率一并报给主机（服务端 /stream 支持 max_fps 协商），
     // 弱设备自己压帧率，比在服务端硬扛 30fps 稳得多。
-    const fpsEl = document.getElementById('fps');
-    const mf = fpsEl ? parseInt(fpsEl.value, 10) : 0;
+    // 【0.1.232】帧率改成 30/60 两档按钮，直接读当前点亮的那颗（不依赖变量声明时序）
+    let mf = 30;
+    const onFps = document.querySelector('#fpsRow [data-fps].on');
+    if (onFps) mf = parseInt(onFps.dataset.fps, 10) || 30;
     if (mf > 0) u += '&max_fps=' + mf;
     return u;
   }
@@ -1015,11 +1025,30 @@
   const sm = document.getElementById('sm');
   const dzVal = document.getElementById('dzVal');
   const smVal = document.getElementById('smVal');
-  const fpsEl = document.getElementById('fps');
-  const qEl = document.getElementById('q');
-  const fpsVal = document.getElementById('fpsVal');
-  const qVal = document.getElementById('qVal');
+  // 【0.1.232】推流不再用滑动条：画质三档（省流 55 / 均衡 70 / 清晰 85）+ 帧率两档（30 / 60）
+  const perfNow = document.getElementById('perfNow');
+  const PERF_Q = [55, 70, 85];
+  let perfFps = 30, perfQ = 70;
   let tuneTimer = 0, perfTimer = 0;
+
+  function nearQ(q) {
+    let best = PERF_Q[0];
+    for (let i = 1; i < PERF_Q.length; i++) {
+      if (Math.abs(PERF_Q[i] - q) < Math.abs(best - q)) best = PERF_Q[i];
+    }
+    return best;
+  }
+  function qName(q) {
+    return q >= 85 ? '清晰' : (q >= 70 ? '均衡' : '省流');
+  }
+  function paintPerf() {
+    const q = nearQ(perfQ);
+    const rows = document.querySelectorAll('#drawer #qRow [data-q]');
+    for (let i = 0; i < rows.length; i++) rows[i].classList.toggle('on', +rows[i].dataset.q === q);
+    const frows = document.querySelectorAll('#drawer #fpsRow [data-fps]');
+    for (let i = 0; i < frows.length; i++) frows[i].classList.toggle('on', +frows[i].dataset.fps === perfFps);
+    if (perfNow) perfNow.textContent = perfFps + ' 帧 · ' + qName(q);
+  }
 
   function pushTune() {
     dzVal.textContent = (+dz.value).toFixed(2);
@@ -1030,17 +1059,41 @@
     }, 250);
   }
   function pushPerf() {
-    fpsVal.textContent = fpsEl.value;
-    qVal.textContent = qEl.value;
+    paintPerf();
     clearTimeout(perfTimer);
     perfTimer = setTimeout(function () {
-      post('/api/perf', 'fps=' + fpsEl.value + '&q=' + qEl.value);
+      post('/api/perf', 'fps=' + perfFps + '&q=' + perfQ);
     }, 250);
   }
   dz.addEventListener('input', pushTune);
   sm.addEventListener('input', pushTune);
-  fpsEl.addEventListener('input', pushPerf);
-  qEl.addEventListener('input', pushPerf);
+  const qRow = document.getElementById('qRow');
+  if (qRow) qRow.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-q]');
+    if (!b) return;
+    e.stopPropagation();
+    perfQ = +b.dataset.q;
+    pushPerf();
+  });
+  const fpsRow = document.getElementById('fpsRow');
+  if (fpsRow) fpsRow.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-fps]');
+    if (!b) return;
+    e.stopPropagation();
+    perfFps = +b.dataset.fps;
+    pushPerf();
+  });
+
+  // 【0.1.232】折叠区块（手感 / 工具）：默认收起，点标题那一行展开
+  document.querySelectorAll('#drawer .sec.fold > .t').forEach(function (t) {
+    t.addEventListener('click', function (e) {
+      e.stopPropagation();
+      const sec = t.parentNode;
+      sec.classList.toggle('open');
+      const mk = t.querySelector('.foldMark');
+      if (mk) mk.textContent = sec.classList.contains('open') ? '收起' : '展开';
+    });
+  });
 
   async function loadTune() {
     try {
@@ -1052,9 +1105,10 @@
   async function loadPerf() {
     try {
       const p = await (await fetch('/api/perf')).json();
-      if (typeof p.fps === 'number') { fpsEl.value = p.fps; fpsVal.textContent = p.fps; }
-      if (typeof p.q === 'number') { qEl.value = p.q; qVal.textContent = p.q; }
+      if (typeof p.fps === 'number') perfFps = p.fps >= 45 ? 60 : 30;
+      if (typeof p.q === 'number') perfQ = nearQ(p.q);
     } catch (_) {}
+    paintPerf();
   }
 
   // ---------- 状态 ----------
@@ -1327,30 +1381,8 @@
       body: body
     }).then(function (r) { return r.json(); }).then(function (j) { adjState = j; paintAdj(); }).catch(function () {});
   }
-  function paintAdj() {
-    if (!adjState) return;
-    const m = document.getElementById('adjMirror');
-    const k = document.getElementById('adjKeys');
-    const b = document.getElementById('adjMain');
-    m.classList.toggle('on', !!adjState.mirror);
-    k.classList.toggle('on', !!adjState.keys);
-    b.classList.toggle('on', !!adjState.main_bottom);
-  }
-  document.getElementById('adjMirror').addEventListener('click', function (e) {
-    e.stopPropagation();
-    const v = adjState && adjState.mirror ? 0 : 1;
-    postRemote('mirror=' + v + '&src=remote');
-  });
-  document.getElementById('adjMain').addEventListener('click', function (e) {
-    e.stopPropagation();
-    const v = adjState && adjState.main_bottom ? 0 : 1;
-    postRemote('main_bottom=' + v + '&src=remote');
-  });
-  document.getElementById('adjKeys').addEventListener('click', function (e) {
-    e.stopPropagation();
-    const v = adjState && adjState.keys ? 0 : 1;
-    postRemote('keys=' + v + '&src=remote');
-  });
+  // 【0.1.232】抽屉里的「主机布局」（镜像/主屏上下/按键显隐）已删：
+  // 镜像和这三颗开关是早期调试用的，主页快捷菜单那边已能改摆法，副屏不再重复一份。
 
   // ---------- 副屏客户端（APK 分发）----------
   async function loadApkInfo() {
@@ -1870,7 +1902,7 @@
       });
       adjState = await res.json();
     } catch (_) {}
-    paintAdj();
+    // 【0.1.232】「主机布局」整块从抽屉删了，这里只留 adjState 给下面的 startMode 用
     let startMode = mode;
     if (params.get('mode') || params.get('sid')) {
       startMode = params.get('mode') || params.get('sid');
@@ -1913,7 +1945,15 @@
   })();
 
   // 任意点击都唤回快捷条（避免自动淡出之后点不到）
-  document.addEventListener('pointerdown', wakeUi, true);
+  // 【0.1.232】按键模式例外：方向键/ABXY 的落点本来就在画面上，一碰就把工具条弹出来盖住按键
+  // 和画面（用户报的就是这个）。所以按键模式下一律不唤回，只认右缘那颗 ☰（#quickTab）。
+  // 另外这层是捕获阶段，按键自己 handler 里的 stopPropagation 拦不住它，必须在这里判。
+  document.addEventListener('pointerdown', function (e) {
+    if (pad.classList.contains('on')) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('#pad, #quick, #drawer, #quickTab')) return;
+    wakeUi();
+  }, true);
 
   boot();
 })();

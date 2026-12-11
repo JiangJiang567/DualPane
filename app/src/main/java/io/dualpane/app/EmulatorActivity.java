@@ -436,8 +436,16 @@ public class EmulatorActivity extends Activity {
 
         // 缩放方式：铺满（双线性）/ 像素精确（最近邻铺满）/ 整数倍（最近邻 + 等像素）
         SharedPreferences pref = getSharedPreferences("dp_pref", MODE_PRIVATE);
-        pixelPerfect = pref.getBoolean("pixelPerfect", true);
-        integerScale = pref.getBoolean("integerScale", false);
+        // 【0.1.232】单屏复古（FC/GBA/SFC）单独一套画质键：默认「整数倍 + 等像素」，
+        // 不改 NDS/3DS 的既有偏好（那两块屏放大倍数不是整数，整数倍反而缩幅）。
+        boolean retro = "retro".equals(lookTag());
+        if (retro) {
+            pixelPerfect = pref.getBoolean("pixelPerfect_retro", true);
+            integerScale = pref.getBoolean("integerScale_retro", true);
+        } else {
+            pixelPerfect = pref.getBoolean("pixelPerfect", true);
+            integerScale = pref.getBoolean("integerScale", false);
+        }
         topView.setPixelPerfect(pixelPerfect);
         bottomView.setPixelPerfect(pixelPerfect);
         topView.setIntegerScale(integerScale);
@@ -451,9 +459,9 @@ public class EmulatorActivity extends Activity {
         // smoothstep(0.04, 0.15)（见 AGSL_EDGE），"区间太宽"的前提不成立了；
         // 默认留在「关」的结果是 3.9 倍纯双线性，用户观感就是"画质比之前差"。
         // 0.1.142：默认回到「保边」，并把 0.1.131 那次强制清成 OFF 的老 prefs 一次性拉回来。
-        currentFilter = pref.getInt(is3ds ? "filter3ds" : "filternds",
+        currentFilter = pref.getInt("filter" + lookTag(),
                 is3ds ? ScreenView.FILTER_SHARP : ScreenView.FILTER_EDGE);
-        if (!is3ds) {
+        if (!is3ds && !retro) {
             android.content.SharedPreferences.Editor ed = pref.edit();
             boolean dirty = false;
             if (!pref.getBoolean("filterV131", false)) {
@@ -477,8 +485,8 @@ public class EmulatorActivity extends Activity {
         topView.setFilterMode(currentFilter);
         bottomView.setFilterMode(currentFilter);
 
-        // 0.1.93：色彩档默认关，按内核各记一份
-        currentTint = normalize(pref.getInt(is3ds ? "tint3ds" : "tintnds", 0),
+        // 0.1.93：色彩档按内核各记一份；【0.1.232】单屏复古默认「NDS LCD 淡色」（原机屏偏淡，最像掌机）
+        currentTint = normalize(pref.getInt("tint" + lookTag(), retro ? ScreenView.TINT_LCD : 0),
                 tintCycle(is3ds));
         topView.setTintMode(currentTint);
         bottomView.setTintMode(currentTint);
@@ -505,8 +513,8 @@ public class EmulatorActivity extends Activity {
                 integerScale = false;
             }
             applyScaleMode();
-            pref.edit().putBoolean("pixelPerfect", pixelPerfect)
-                    .putBoolean("integerScale", integerScale).apply();
+            pref.edit().putBoolean("pixelPerfect" + scaleSuffix(), pixelPerfect)
+                    .putBoolean("integerScale" + scaleSuffix(), integerScale).apply();
         });
         FrameLayout.LayoutParams modeLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
@@ -1938,6 +1946,18 @@ public class EmulatorActivity extends Activity {
         return sb.toString();
     }
 
+    /** 【0.1.232】画质偏好的内核分档：3ds / retro（FC·GBA·SFC 单屏）/ nds */
+    private String lookTag() {
+        if (core instanceof Emulator3DS) return "3ds";
+        if (core instanceof NesCore || core instanceof GbaCore || core instanceof SnesCore) return "retro";
+        return "nds";
+    }
+
+    /** 【0.1.232】缩放偏好的存储键后缀：只有单屏复古单独记，NDS/3DS 沿用老键 */
+    private String scaleSuffix() {
+        return "retro".equals(lookTag()) ? "_retro" : "";
+    }
+
     /** 每个内核只给自己合适的档：NDS 是 2D 位图（保边/像素画），3DS 是 3D 渲染（锐利/锐利+） */
     private static int[] filterCycle(boolean is3ds) {
         return is3ds
@@ -1970,9 +1990,9 @@ public class EmulatorActivity extends Activity {
         currentFilter = m;
         topView.setFilterMode(m);
         bottomView.setFilterMode(m);
-        // 按内核分别记，NDS 与 3DS 的最佳档位不一样
+        // 按内核分别记，NDS 与 3DS 的最佳档位不一样；【0.1.232】单屏复古单独一份
         getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
-                .putInt(core instanceof Emulator3DS ? "filter3ds" : "filternds", m).apply();
+                .putInt("filter" + lookTag(), m).apply();
     }
 
     private void setTint(int m) {
@@ -1980,7 +2000,7 @@ public class EmulatorActivity extends Activity {
         topView.setTintMode(m);
         bottomView.setTintMode(m);
         getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
-                .putInt(core instanceof Emulator3DS ? "tint3ds" : "tintnds", m).apply();
+                .putInt("tint" + lookTag(), m).apply();
     }
 
     private void setKey(int bit, boolean down) {
