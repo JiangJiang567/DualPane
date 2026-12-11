@@ -17,28 +17,21 @@
   #srcbox { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: hidden; opacity: .01; pointer-events: none; }
   #srcbox img { width: 1px; height: 1px; }
 
-  /* 【0.1.235】快捷按钮改成左右两栏竖排：左=屏 / 按键，右=菜单 / 复古；
-     中间的横条让开画面，旋转收进抽屉「工具」。--safeB 让开浏览器底部工具栏 */
-  #quick { position: absolute; inset: 0; z-index: 14; pointer-events: none; transition: opacity .25s; }
-  #quick.hide, #quick.dim { opacity: 0; pointer-events: none; }
-  #quick .qcol { position: absolute; top: 50%; transform: translateY(-50%);
-    display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 12px;
-    background: rgba(10,12,14,.55); pointer-events: auto; }
-  #quick #qL { left: 6px; }
-  #quick #qR { right: 6px; }
-  /* 【0.1.224】按键模式下按钮不压按键区：整栏收起，只在右缘留一颗 ☰，点它临时唤回 */
-  #quickTab { position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
-    z-index: 15; display: none; width: 42px; height: 42px; padding: 0;
-    border-radius: 11px; border: 1px solid #3a4652;
-    background: rgba(10,12,14,.75); color: #9BE8B4; font: 17px/1 system-ui, sans-serif; }
-  #quickTab.show { display: block; }
-  #quick button { flex: 0 0 auto; white-space: nowrap; min-width: 56px; padding: 9px 11px;
-    border-radius: 9px; border: 1px solid #3a4652;
-    background: rgba(22,26,30,.9); color: #9BE8B4; font: 13px/1 system-ui, sans-serif; }
-  #quick button.on { border-color: #7CFF9B; color: #7CFF9B; background: rgba(124,255,155,.12); }
-  #menuBtn { min-width: 44px !important; font-size: 18px !important; }
-  /* 竖版（竖屏未旋转、或旋转成竖构图）：按钮收窄一点，仍贴左右缘竖排 */
-  body.vert #quick button { min-width: 46px; font-size: 12px; padding: 8px 9px; }
+  /* 【0.1.237】常驻按钮只留两颗：顶部中间的「布局」键 + 右缘中部的「菜单球」。
+     其余入口（协议/画面/画质/手感/推流/工具/存档）全在菜单球展开的抽屉里。
+     外观照搬模拟器内虚拟键（KeyPadSkin）：深蓝灰底 #B31B2129 + 浅蓝描边 #8FA6B8 + 白字。 */
+  #quick { position: absolute; inset: 0; z-index: 14; pointer-events: none; }
+  /* 布局键：显示当前档（上屏 / 下屏 / 横排 / 上下排），点一下循环下一档 */
+  #modeBtn { position: absolute; left: 50%; top: calc(1.4vmin + var(--safeT, 0px));
+    transform: translateX(-50%); min-width: 15vmin; height: 7vmin; padding: 0 2.2vmin;
+    border-radius: 3.5vmin; border: 1px solid #8FA6B8; background: #B31B2129;
+    color: #fff; font: calc(2.9vmin)/1 system-ui, sans-serif; pointer-events: auto; touch-action: none; }
+  /* 菜单球：圆形入口，点开展开抽屉；再点抽屉遮罩收起 */
+  #menuBtn { position: absolute; right: 1.8vmin; top: 50%; transform: translateY(-50%);
+    width: 9.4vmin; height: 9.4vmin; padding: 0; border-radius: 50%; border: 1px solid #8FA6B8;
+    background: #B31B2129; color: #fff; font: calc(4.4vmin)/1 system-ui, sans-serif;
+    pointer-events: auto; z-index: 16; touch-action: none; }
+  #quick button.on { border-color: #7CFF9B; color: #7CFF9B; }
 
   /* 遮罩：点空白收抽屉 */
   #mask { position: absolute; inset: 0; z-index: 18; display: none; background: rgba(0,0,0,.45); }
@@ -87,25 +80,30 @@
   #dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
     border: 2px solid #FFD24C; pointer-events: none; display: none; z-index: 10; }
 
-  /* 手柄层：按 vmin 排，横竖屏都不会叠在一起 */
-  #pad { position: absolute; inset: 0; display: none; pointer-events: none; z-index: 8; --k: 9.2vmin; }
+  /* 【0.1.237】按键层照搬模拟器内虚拟键（KeyPadSkin）：深蓝灰七成底 + 浅蓝描边 + 白字，
+     左下十字、右下 ABXY 菱形、上缘 L/R（3DS 另带 ZL/ZR）、下缘 Select/Start；
+     尺寸按 vmin 排，横竖屏都不会叠在一起，也不压到底部导航 */
+  #pad { position: absolute; inset: 0; display: none; pointer-events: none; z-index: 8; --k: 9.4vmin; }
   #pad.on { display: block; }
-  #pad .col { position: absolute; bottom: 2.4vmin; display: grid; gap: 1.2vmin; pointer-events: auto; }
-  #pad button { width: var(--k); height: var(--k); border-radius: 50%; border: 1px solid #556;
-    background: rgba(28,28,32,.72); color: #CFE; font: calc(var(--k) * 0.26) monospace; touch-action: none; }
-  #pad button.pressed { background: rgba(124,255,155,.35); border-color: #7CFF9B; color: #041; }
-  #pad .pill { width: calc(var(--k) * 1.5); height: calc(var(--k) * 0.7);
-    border-radius: calc(var(--k) * 0.35); font-size: calc(var(--k) * 0.22); }
-  #pad #dpad { left: 1.6vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
-  #pad #abxy { right: 1.6vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
-  #pad #shoulders { position: absolute; top: 1.6vmin; left: 0; right: 0; padding: 0 1.6vmin;
-    display: flex; justify-content: space-between; pointer-events: auto; }
+  #pad .col { position: absolute; bottom: calc(2.4vmin + var(--safeB));
+    display: grid; gap: 0.8vmin; pointer-events: auto; }
+  #pad button { width: var(--k); height: var(--k); border-radius: 50%; border: 1px solid #8FA6B8;
+    background: #B31B2129; color: #fff; font: calc(var(--k) * 0.28)/1 system-ui, sans-serif;
+    touch-action: none; -webkit-user-select: none; user-select: none; }
+  #pad button.pressed { background: #C33E6B4A; border-color: #7CFF9B; }
+  #pad .pill { width: calc(var(--k) * 1.55); height: calc(var(--k) * 0.72);
+    border-radius: calc(var(--k) * 0.36); font-size: calc(var(--k) * 0.20); }
+  #pad #dpad { left: 1.8vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
+  #pad #abxy { right: 1.8vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
+  #pad #shoulders { position: absolute; top: calc(1.4vmin + var(--safeT, 0px)); left: 0; right: 0;
+    padding: 0 1.8vmin; display: flex; justify-content: space-between; pointer-events: auto; }
   #pad #shoulders div { display: flex; gap: 1.4vmin; }
-  #pad #mid { position: absolute; left: 50%; transform: translateX(-50%); bottom: 2vmin;
-    display: flex; gap: 1.6vmin; pointer-events: auto; }
-  #stick { position: absolute; left: 3.4vmin; bottom: 33.5vmin; width: 18vmin; height: 18vmin;
-    border-radius: 50%; border: 1px solid #445; background: rgba(20,20,26,.7);
-    pointer-events: auto; touch-action: none; }
+  #pad #mid { position: absolute; left: 50%; transform: translateX(-50%);
+    bottom: calc(2vmin + var(--safeB)); display: flex; gap: 1.6vmin; pointer-events: auto; }
+  /* 摇杆：3DS 专属，压在十字上方（与主机端左列 [L]→摇杆→十字 同序） */
+  #stick { position: absolute; left: 3.4vmin; bottom: calc(34vmin + var(--safeB));
+    width: 18vmin; height: 18vmin; border-radius: 50%; border: 1px solid #8FA6B8;
+    background: rgba(27,33,41,.70); pointer-events: auto; touch-action: none; }
   #knob { position: absolute; left: 50%; top: 50%; width: 8vmin; height: 8vmin;
     margin: -4vmin 0 0 -4vmin; border-radius: 50%; border: 1px solid #7CFF9B;
     background: rgba(124,255,155,.28); }
@@ -117,16 +115,9 @@
 <div id="srcbox"><img id="i0" alt=""><img id="i1" alt=""></div>
 
 <div id="quick">
-  <div class="qcol" id="qL">
-    <button class="q" id="modeBtn">上屏</button>
-    <button class="q" id="padBtn">按键</button>
-  </div>
-  <div class="qcol" id="qR">
-    <button id="menuBtn">☰</button>
-    <button class="q" id="emuBtn">复古</button>
-  </div>
+  <button id="modeBtn" aria-label="切换屏幕布局">上屏</button>
+  <button id="menuBtn" aria-label="展开菜单">☰</button>
 </div>
-<button id="quickTab" aria-label="展开工具条">☰</button>
 
 <div id="mask"></div>
 
@@ -197,13 +188,14 @@
         <button id="rotBtn">旋转屏幕</button>
       </div>
       <div class="row">
-        <button id="padModeBtn">独立手柄页</button>
+        <button id="padBtn">按键：显示</button>
+        <button id="emuBtn">复古内核</button>
         <button id="reBtn">重新连接</button>
       </div>
       <div class="row">
         <button id="miniBtn">本地小游戏</button>
       </div>
-      <div class="tip">复古内核在右缘「复古」按钮上（FC / GBA / SFC 在副屏本地跑，ROM 从主机库直传）；旋转屏幕转 90° 后点按坐标自动换算。</div>
+      <div class="tip">按键层 = 标准手柄（十字 + ABXY + L/R + Select/Start），顶部「上屏/下屏/横排/上下排」循环切布局；复古内核（FC / GBA / SFC）在副屏本地跑，ROM 从主机库直传。</div>
     </div>
   </div>
 
@@ -294,7 +286,6 @@
   const pad = document.getElementById('pad');
   const menuBtn = document.getElementById('menuBtn');
   const padBtn = document.getElementById('padBtn');
-  const quickTab = document.getElementById('quickTab');
   const screenEl = document.getElementById('screen');
   const mask = document.getElementById('mask');
   const drawerClose = document.getElementById('drawerClose');
@@ -860,23 +851,23 @@
   }
 
   function paintQuick() {
-    modeBtn.textContent = mode === 'local' ? '小游戏'
+    // 【0.1.237】布局键只报四档：上屏 / 下屏 / 横排 / 上下排（小游戏回了菜单球里）
+    modeBtn.textContent = mode === 'local' ? '回上屏'
       : mode === 'bottom' ? '下屏'
-      : mode === 'both' ? '上下' : mode === 'land' ? '左右' : '上屏';
-    // 【0.1.204】没载 ROM 时这颗按钮是灰的
-    modeBtn.style.opacity = romLoaded ? '' : '0.45';
-    padBtn.classList.toggle('on', pad.classList.contains('on'));
+      : mode === 'both' ? '上下排' : mode === 'land' ? '横排' : '上屏';
+    // 【0.1.204】没载 ROM 时这颗按钮是灰的（小游戏除外，那是本地兜底）
+    modeBtn.style.opacity = (romLoaded || mode === 'local') ? '' : '0.45';
   }
 
-  // 单颗「屏」循环：上 → 下 → 左右 → 上下 → 小游戏 → 上；单屏机种自动跳过双屏档
-  // 【0.1.235】把小游戏也编进这一颗按钮，副屏不用翻抽屉才能回本地游戏
+  // 【0.1.237】布局单键循环：上屏 → 下屏 → 横排 → 上下排 → 上屏（与主机端一致）
+  // 单屏机种自动跳过双屏档；当前若停在小游戏，点一下先回上屏
   function nextMode() {
-    const order = ['top', 'bottom', 'land', 'both', 'local'];
+    const order = ['top', 'bottom', 'land', 'both'];
     let i = order.indexOf(mode);
-    if (i < 0) i = 0;
+    if (i < 0) i = 0;                         // local / 未知 → 回上屏
     for (let k = 1; k <= order.length; k++) {
       const m = order[(i + k) % order.length];
-      if (m === 'local') return m;               // 小游戏永远可达，不受屏数限制
+      if (m === mode) continue;
       if (m === 'bottom' && !TOUCH_SID) continue;
       if ((m === 'both' || m === 'land') && SCREEN_COUNT < 2) continue;
       return m;
@@ -916,13 +907,12 @@
   }
   modeBtn.addEventListener('click', async function (e) {
     e.stopPropagation();
-    // 【0.1.235】先算下一档：轮到的若是小游戏，没载 ROM 也能过去（小游戏本来就是本地兜底）
-    const n0 = nextMode();
-    // 【0.1.204】没载 ROM 就不许切空流；但允许回小游戏
-    if (n0 !== 'local' && !romLoaded) { setHud('未载入 ROM · 先在本地小游戏里玩'); wakeUi(); return; }
+    // 【0.1.237】布局键只切四档；本地小游戏走菜单球里的入口
+    // 【0.1.204】没载 ROM 就不许切空流
+    if (mode !== 'local' && !romLoaded) { setHud('未载入 ROM · 先在菜单里打开本地小游戏'); wakeUi(); return; }
     // 【0.1.213】用户手点的时候现查一次屏幕清单：省得开机时缓存的那份（可能还是占位屏、
     // 也可能是换内核之前的旧 sid）一直生效，导致"主机只有一块屏"或触摸打在空 sid 上。
-    if (n0 !== 'local' && (SCREEN_COUNT < 2 || !TOUCH_SID)) await loadScreens();
+    if (SCREEN_COUNT < 2 || !TOUCH_SID) await loadScreens();
     const n = nextMode();
     if (n === mode) { setHud('主机只有一块屏'); wakeUi(); return; }
     setMode(n, true);
@@ -1227,12 +1217,6 @@
     connect();
   });
 
-  document.getElementById('padModeBtn').addEventListener('click', function (e) {
-    e.stopPropagation();
-    location.href = '/pad-page?player=' + (localStorage.getItem('dp_slot') || '1')
-      + '&stick=' + (is3ds ? '1' : '0');
-  });
-
   document.getElementById('miniBtn').addEventListener('click', function (e) {
     e.stopPropagation();
     // 【0.1.198】本地小游戏：逻辑/渲染/按键全在副屏本地，不占推流配额
@@ -1436,29 +1420,20 @@
   });
 
   // ---------- 手柄 ----------
-  // 【0.1.224】按键模式工具条让位：收起成右缘一颗 ☰，避免压住下屏按键与画面
-  function parkQuick(v) {
-    quick.classList.toggle('hide', v);
-    quickTab.classList.toggle('show', v);
-    if (!v) quick.classList.remove('dim');
-  }
-  quickTab.addEventListener('click', function (e) {
-    e.stopPropagation();
-    parkQuick(false);
-    wakeUi();
-  });
+  // 【0.1.237】按键层默认就开（副屏就是拿来玩的），显隐开关挪进菜单球「工具」；
+  // 旧的 parkQuick / quickTab 那套右缘 ☰ 让位机制删掉——常驻只剩布局键与菜单球，本来就不压按键。
   function paintPad() {
     const on = pad.classList.contains('on');
+    padBtn.textContent = '按键：' + (on ? '显示' : '隐藏');
     padBtn.classList.toggle('on', on);
     localStorage.setItem(K.pad, on ? '1' : '0');
-    if (on && !drawer.classList.contains('open')) parkQuick(true);
   }
   padBtn.addEventListener('click', function (e) {
     e.stopPropagation();
     pad.classList.toggle('on');
     paintPad();
   });
-  if (localStorage.getItem(K.pad) === '1') { pad.classList.add('on'); }
+  if (localStorage.getItem(K.pad) !== '0') pad.classList.add('on');
   paintPad();
 
   let keyMask = 0;
@@ -1576,24 +1551,17 @@
   }, 3000);
 
   // ---------- 界面自动淡出（横屏满屏时别挡画面）----------
+  // 【0.1.237】常驻只有布局键 + 菜单球两颗、都贴边不压按键，所以不再自动淡出/收起：
+  // 玩的时候也能随手切上下排或翻开菜单。
   let uiTimer = 0;
   function wakeUi() {
     clearTimeout(uiTimer);
     quick.classList.remove('hide', 'dim');
-    quickTab.classList.remove('show');
-    uiTimer = setTimeout(function () {
-      if (drawer.classList.contains('open')) return;
-      // 【0.1.224】按键模式 → 整条收起（不压按键区）；横屏满屏 → 隐藏；其它 → 淡出
-      if (pad.classList.contains('on')) parkQuick(true);
-      else if (document.body.classList.contains('horz')) quick.classList.add('hide');
-      else quick.classList.add('dim');
-    }, 3500);
   }
   ['pointerdown', 'touchstart'].forEach(function (t) {
     window.addEventListener(t, function () {
       if (drawer.classList.contains('open')) return;
-      // 按键模式下只有右缘 ☰ 能唤回，免得每碰一下画面就闪一次工具条
-      if (pad.classList.contains('on')) return;
+      if (pad.classList.contains('on')) return;   // 按键模式不回闪工具条
       wakeUi();
     }, { passive: true });
   });

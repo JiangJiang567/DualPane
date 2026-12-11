@@ -24,12 +24,36 @@ public final class Emulator3DS implements CoreSource {
      */
     private static boolean libReady;
     private static String libError = "";
+    /** 【0.1.237】实际装进来的是哪一版内核库（dualpane3ds / dualpane3ds_vk），日志与自检用 */
+    private static String loadedLib = "";
 
+    /**
+     * 【0.1.237】两版内核一起进包，按 vk3ds 偏好二选一：
+     *   libdualpane3ds    = GLES 版（36MB，默认，启动快、省内存）
+     *   libdualpane3ds_vk = GLES + Vulkan 版（45MB，要在设置里开 Vulkan 才装）
+     * 两条库导出的 Java_... 符号完全同名，同一进程只能装一份（先装的会抢符号），
+     * 所以这里不做「两个都 load」，而是按偏好挑一个；Vulkan 版装不上就退回 GLES 版。
+     * 换库只能靠重启 App：进程内卸不掉 so。
+     */
     static synchronized boolean ensureLibrary() {
         if (libReady) return true;
         if (!libError.isEmpty()) return false;
+        if (vulkan) {
+            try {
+                System.loadLibrary("dualpane3ds_vk");
+                loadedLib = "dualpane3ds_vk";
+                libReady = true;
+                return true;
+            } catch (Throwable e) {
+                // 回退：库没打进包 / ABI 不匹配 / 设备缺 libvulkan，都别让整个 3DS 起不来
+                CrashLog.note("load-libdualpane3ds_vk", e);
+                vulkan = false;
+                libError = "";
+            }
+        }
         try {
             System.loadLibrary("dualpane3ds");
+            loadedLib = "dualpane3ds";
             libReady = true;
             return true;
         } catch (Throwable e) {
@@ -41,6 +65,11 @@ public final class Emulator3DS implements CoreSource {
 
     static String libraryError() {
         return libError;
+    }
+
+    /** 【0.1.237】当前内核库版本：dualpane3ds_vk / dualpane3ds / 空（还没装） */
+    static String loadedLibrary() {
+        return loadedLib;
     }
 
     /** 【0.1.171】当前活着的 3DS 内核实例，供看门狗取卡死探针（没有实例就是 null）。 */
@@ -111,6 +140,11 @@ public final class Emulator3DS implements CoreSource {
             try {
                 nativeSetVulkan(on);
             } catch (Throwable ignored) {
+            }
+            // 【0.1.237】装的若是 GLES 版库，这里等于空转：换库必须重启 App，界面上要说清楚
+            if (on && !"dualpane3ds_vk".equals(loadedLib)) {
+                CrashLog.note("vulkan-need-relaunch",
+                        new IllegalStateException("当前内核库 " + loadedLib + "，Vulkan 要重启换库"));
             }
         }
     }

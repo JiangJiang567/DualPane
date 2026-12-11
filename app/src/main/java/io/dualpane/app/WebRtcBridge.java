@@ -25,6 +25,7 @@ import org.webrtc.VideoCapturer;
 import org.webrtc.VideoFrame;
 import org.webrtc.VideoSource;
 import org.webrtc.VideoTrack;
+import org.webrtc.YuvHelper;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -422,78 +423,95 @@ final class WebRtcBridge {
      *  【0.1.218】原来是每帧 new int[w*h] + JavaI420Buffer.allocate 再逐个像素写，
      *  3DS 2x 超采样时一帧就是 1.2MB 的临时大对象：双屏 60fps 下每秒两百多 MB 垃圾，
      *  GC 和页分配一路追着跑，最后把内核线程饿到 stepFrame 921ms。
-     *  现在：像素数组按尺寸复用；3DS 超采样帧先按 2:1 抽稀成 320×240 再转（副屏本来要放大）。
+     *  【0.1.237】转换交给 libyuv（YuvHelper.ABGRToI420，SIMD），只做一次 copyPixelsToBuffer，
+     *  省掉每帧 w*h 的 Java 循环与色度平均；直连缓冲按尺寸复用。
+     *  抽稀规则也改了：只有宽度 ≥1280 才减半，800×480 的 2x 抓帧原样推——
+     *  以前 w≥512 无条件减半，把大屏副屏的清晰度又砍回 400×240。
      */
     private static final class BitmapCapturer implements VideoCapturer {
+        private static final int HALF_ABOVE = 1280;  // 只有比这更宽才抽稀（3x/4x 抓帧才会到这里）
         private final String sid;
         private CapturerObserver observer;
         // 复用缓冲（width/height 变了才重开）
-        private int[] argb;
-        private int aw, ah;
+        private ByteBuffer rgba;     // 直连：Bitmap 内存字节序 R,G,B,A 正是 libyuv 的 ABGR
+        private int bw, bh;
 
         BitmapCapturer(String sid) { this.sid = sid; }
 
         void push(Bitmap bmp, long timestampNs) {
             if (observer == null || bmp == null) return;
-            int w = bmp.getWidth();
-            int h = bmp.getHeight();
-            if (w <= 0 || h <= 0) return;
-            if (argb == null || aw != w || ah != h) {
-                argb = new int[w * h];
-                aw = w;
-                ah = h;
+            Bitmap src = bmp;
+            if (src.getConfig() != Bitmap.Config.ARGB_8888) {
+                src = src.copy(Bitmap.Config.ARGB_8888, false);
+                if (src == null) return;
             }
-            bmp.getPixels(argb, 0, w, 0, 0, w, h);
+            int w = src.getWidth();
+            int h = src.getHeight();
+            if (w <= 0 || h <= 0) return;
+            if (w > HALF_ABOVE) {
+                w = (w / 2) & ~1;               // 色度 2×2 取样，宽高都保持偶数
+                h = (h / 2) & ~1;
+                if (w < 2 || h < 2) return;
+                src = Bitmap.createScaledBitmap(src, w, h, false);
+            }
 
-            // 3DS 内部 2x 超采样：640×480 直接抽稀成 320×240，像素少 4 倍
-            boolean half = w >= 512 && h >= 384;
-            int ow = half ? w / 2 : w;
-            int oh = half ? h / 2 : h;
+            int stride = w * 4;
+            if (rgba == null || bw != w || bh != h) {
+                rgba = ByteBuffer.allocateDirect(stride * h);
+                bw = w;
+                bh = h;
+            }
+            rgba.clear();
+            src.copyPixelsToBuffer(rgba);
+            rgba.rewind();
 
-            JavaI420Buffer buffer = JavaI420Buffer.allocate(ow, oh);
+            JavaI420Buffer buffer = JavaI420Buffer.allocate(w, h);
             ByteBuffer yBuf = buffer.getDataY();
             ByteBuffer uBuf = buffer.getDataU();
             ByteBuffer vBuf = buffer.getDataV();
-            int yStride = buffer.getStrideY();
-            int uStride = buffer.getStrideU();
-            int vStride = buffer.getStrideV();
-
-            int step = half ? 2 : 1;
-            for (int j = 0; j < oh; j++) {
-                int row = (j * step) * w;
-                int yBase = j * yStride;
-                for (int i = 0; i < ow; i++) {
-                    int c = argb[row + i * step];
-                    int r = (c >> 16) & 0xFF;
-                    int g = (c >> 8) & 0xFF;
-                    int b = c & 0xFF;
-                    yBuf.put(yBase + i, (byte) ((299 * r + 587 * g + 114 * b) / 1000));
-                }
-            }
-            // 色度按 2×2 平均取：字口和细线不留红/蓝边
-            for (int j = 0; j < oh / 2; j++) {
-                int r0 = (j * 2 * step) * w;
-                int r1 = ((j * 2 + 1) * step) * w;
-                int uBase = j * uStride;
-                int vBase = j * vStride;
-                for (int i = 0; i < ow / 2; i++) {
-                    int x0 = (i * 2) * step;
-                    int x1 = (i * 2 + 1) * step;
-                    int c0 = argb[r0 + x0];
-                    int c1 = argb[r0 + x1];
-                    int c2 = argb[r1 + x0];
-                    int c3 = argb[r1 + x1];
-                    int r = (((c0 >> 16) & 0xFF) + ((c1 >> 16) & 0xFF)
-                            + ((c2 >> 16) & 0xFF) + ((c3 >> 16) & 0xFF) + 2) >> 2;
-                    int g = (((c0 >> 8) & 0xFF) + ((c1 >> 8) & 0xFF)
-                            + ((c2 >> 8) & 0xFF) + ((c3 >> 8) & 0xFF) + 2) >> 2;
-                    int b = ((c0 & 0xFF) + (c1 & 0xFF) + (c2 & 0xFF) + (c3 & 0xFF) + 2) >> 2;
-                    uBuf.put(uBase + i, (byte) (((-169 * r - 331 * g + 500 * b + 128000) / 1000)));
-                    vBuf.put(vBase + i, (byte) (((500 * r - 419 * g - 81 * b + 128000) / 1000)));
-                }
+            try {
+                YuvHelper.ABGRToI420(rgba, stride,
+                        yBuf, buffer.getStrideY(),
+                        uBuf, buffer.getStrideU(),
+                        vBuf, buffer.getStrideV(),
+                        w, h);
+            } catch (Throwable t) {
+                // libyuv 不可用（库没打进包 / ABI 不匹配）时退回纯 Java 路径，别整条流一起哑
+                fallbackToI420(rgba, stride, w, h, yBuf, uBuf, vBuf,
+                        buffer.getStrideY(), buffer.getStrideU(), buffer.getStrideV());
             }
 
             observer.onFrameCaptured(new VideoFrame(buffer, 0, timestampNs));
+        }
+
+        /** 兜底：逐像素写 I420（只在 libyuv 调用失败时走，正常路径不会到这里）。 */
+        private static void fallbackToI420(ByteBuffer src, int stride, int w, int h,
+                                           ByteBuffer yBuf, ByteBuffer uBuf, ByteBuffer vBuf,
+                                           int yStride, int uStride, int vStride) {
+            for (int j = 0; j < h; j++) {
+                int row = j * stride;
+                for (int i = 0; i < w; i++) {
+                    int p = row + i * 4;
+                    int r = src.get(p) & 0xFF, g = src.get(p + 1) & 0xFF, b = src.get(p + 2) & 0xFF;
+                    yBuf.put(j * yStride + i, (byte) ((299 * r + 587 * g + 114 * b) / 1000));
+                }
+            }
+            for (int j = 0; j < h / 2; j++) {
+                for (int i = 0; i < w / 2; i++) {
+                    int p0 = (j * 2) * stride + (i * 2) * 4;
+                    int p1 = p0 + 4;
+                    int p2 = p0 + stride;
+                    int p3 = p2 + 4;
+                    int r = ((src.get(p0) & 0xFF) + (src.get(p1) & 0xFF)
+                            + (src.get(p2) & 0xFF) + (src.get(p3) & 0xFF) + 2) >> 2;
+                    int g = ((src.get(p0 + 1) & 0xFF) + (src.get(p1 + 1) & 0xFF)
+                            + (src.get(p2 + 1) & 0xFF) + (src.get(p3 + 1) & 0xFF) + 2) >> 2;
+                    int b = ((src.get(p0 + 2) & 0xFF) + (src.get(p1 + 2) & 0xFF)
+                            + (src.get(p2 + 2) & 0xFF) + (src.get(p3 + 2) & 0xFF) + 2) >> 2;
+                    uBuf.put(j * uStride + i, (byte) ((-169 * r - 331 * g + 500 * b + 128000) / 1000));
+                    vBuf.put(j * vStride + i, (byte) ((500 * r - 419 * g - 81 * b + 128000) / 1000));
+                }
+            }
         }
 
         @Override public void initialize(SurfaceTextureHelper helper, Context context, CapturerObserver capturerObserver) {
