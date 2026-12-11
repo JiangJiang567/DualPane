@@ -2318,7 +2318,7 @@ public class EmulatorActivity extends Activity {
             qualityBtn = quickItem("▣", "画质", Emulator3DS.quality() + "x");
             qualityBtn.setOnClickListener(v -> {
                 int q = Emulator3DS.quality();
-                q = q >= 3 ? 1 : q + 1;
+                q = q >= 2 ? 1 : q + 1;
                 Emulator3DS.setQuality(q);
                 getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("q3ds", q).apply();
                 setQuickText(qualityBtn, "▣", "画质", q + "x");

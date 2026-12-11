@@ -786,7 +786,7 @@ public class MainActivity extends Activity {
         if (!dpFix.getBoolean("fix111f", false)) {
             dpFix.edit()
                     .putInt("qnds", 2)
-                    .putInt("q3ds", 2)
+                    .putInt("q3ds", 1)
                     .putInt("aa3ds", 0)
                     .putInt("filternds", 0)     // 关滤镜：先保帧率，想要锐利再手动开
                     .putBoolean("fix111f", true)
@@ -794,7 +794,8 @@ public class MainActivity extends Activity {
         }
 
         // 3DS 内部渲染倍率读回上次设定，同时给按钮刷文案
-        Emulator3DS.setQuality(getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("q3ds", 2));
+        int q3 = getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("q3ds", 1);
+        Emulator3DS.setQuality(q3);
         // 【0.1.226】3DS 渲染后端（Vulkan 试验）——默认关，开了要重载 ROM 才切过去
         Emulator3DS.setVulkan(getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("vk3ds", false));
         // 0.1.93：纹理滤镜改成六档直传。老版本只存了 tex3ds 的 0/1（双三次/最近邻），
@@ -802,8 +803,17 @@ public class MainActivity extends Activity {
         android.content.SharedPreferences pref93 = getSharedPreferences("dp_pref", MODE_PRIVATE);
         int tf93 = pref93.getInt("tex3dsf", -2);
         if (tf93 == -2) {
-            tf93 = pref93.getInt("tex3ds", 0) == 1 ? 0 : 2;
+            // 【0.1.236】默认落到「最近邻(0)」：双三次会把点阵字一起软化，是「倍率上去反而糊」的主因。
+            tf93 = 0;
             pref93.edit().putInt("tex3dsf", tf93).apply();
+        }
+        // 【0.1.236】老默认迁移把所有人写成了双三次(2)，一次性改回最近邻；之后用户自己选的滤镜不再覆盖
+        if (!pref93.getBoolean("tf236", false)) {
+            if (tf93 == 2) {
+                tf93 = 0;
+                pref93.edit().putInt("tex3dsf", 0).apply();
+            }
+            pref93.edit().putBoolean("tf236", true).apply();
         }
         Emulator3DS.setTextureFilter(tf93);
         Emulator3DS.setUiSharp(0);
@@ -5651,12 +5661,12 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 3DS 画质：3DS 内部按 N 倍分辨率渲染再缩到屏幕，1=原生硬边，2/3=细节更多、更耗电。
-     * 0.1.91：补 4x，并在提示里报「抓帧像素 vs 屏宽」——等于屏幕宽度的档位就是 1:1，再高只是超采样。
+     * 3DS 画质：1=原生 400×240（最近邻，最锐、最省电）；2=2x 超采样，抓帧 800×480。
+     * 0.1.236：档位收敛为 1x/2x —— 3x/4x 只是更多超采样，肉眼相对 2x 几乎无差别，
+     * 在副屏大屏上还因为「放大再缩回」显糊，已去掉。
      */
     private void cycle3dsQuality() {
-        int q = Emulator3DS.quality() + 1;
-        if (q > 4) q = 1;
+        int q = Emulator3DS.quality() >= 2 ? 1 : 2;
         Emulator3DS.setQuality(q);
         getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("q3ds", q).apply();
         updateQualityBtn();
@@ -5754,7 +5764,7 @@ public class MainActivity extends Activity {
     private void updateQualityBtn() {
         if (qualityBtn == null) return;
         int q = Emulator3DS.quality();
-        qualityBtn.setText(q == 1 ? "3DS 画质：1x 原生" : "3DS 画质：" + q + "x（重载生效）");
+        qualityBtn.setText(q == 1 ? "3DS 画质：1x 原生" : "3DS 画质：2x 超采样（抓帧 800×480）");
         if (texBtn != null) {
             texBtn.setText("纹理：" + texFilterName(Emulator3DS.textureFilter()));
         }

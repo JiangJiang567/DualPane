@@ -12,8 +12,8 @@ android {
         applicationId "io.dualpane.app"
         minSdk 24
         targetSdk 34
-        versionCode 267
-        versionName "0.1.235"
+        versionCode 268
+        versionName "0.1.236"
 
         ndk {
             abiFilters 'arm64-v8a'

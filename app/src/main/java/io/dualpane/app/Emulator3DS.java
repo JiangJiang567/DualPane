@@ -95,8 +95,8 @@ public final class Emulator3DS implements CoreSource {
         return aa;
     }
 
-    /** 内部渲染倍率（1~4）。0.1.144+lib26 起支持运行中改（内核会自己重建纹理缓存）。 */
-    private static int quality = 2;
+    /** 内部渲染倍率（1~2）。1=原生硬边最锐（默认），2=2x 超采样 + 抓帧 800×480，适合大屏/3D 游戏。 */
+    private static int quality = 1;
 
     /**
      * 【0.1.226 Vulkan 试验】渲染后端：true = Vulkan，false = OpenGL(GLES)。
@@ -120,7 +120,7 @@ public final class Emulator3DS implements CoreSource {
     }
 
     public static void setQuality(int q) {
-        quality = Math.max(1, Math.min(4, q));
+        quality = Math.max(1, Math.min(2, q));
         // 载入前只是记着；跑起来之后再调要当场下发，否则自动降档要等重载 ROM 才生效
         if (libReady) {
             try {
