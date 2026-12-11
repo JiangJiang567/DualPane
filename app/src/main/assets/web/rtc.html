@@ -17,13 +17,16 @@
   #srcbox { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: hidden; opacity: .01; pointer-events: none; }
   #srcbox img { width: 1px; height: 1px; }
 
-  /* 底部四颗：屏 / 按键 / 转 / 菜单。--safeB 让开浏览器底部工具栏 */
-  #quick { position: absolute; left: 50%; transform: translateX(-50%);
-    bottom: calc(8px + var(--safeB)); z-index: 14;
-    display: flex; gap: 6px; padding: 6px; border-radius: 12px;
-    background: rgba(10,12,14,.55); transition: opacity .25s; max-width: calc(100% - 16px); }
+  /* 【0.1.235】快捷按钮改成左右两栏竖排：左=屏 / 按键，右=菜单 / 复古；
+     中间的横条让开画面，旋转收进抽屉「工具」。--safeB 让开浏览器底部工具栏 */
+  #quick { position: absolute; inset: 0; z-index: 14; pointer-events: none; transition: opacity .25s; }
   #quick.hide, #quick.dim { opacity: 0; pointer-events: none; }
-  /* 【0.1.224】按键模式下工具条不压画面：整条收起，只在右缘留一颗 ☰，点它临时唤回 */
+  #quick .qcol { position: absolute; top: 50%; transform: translateY(-50%);
+    display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 12px;
+    background: rgba(10,12,14,.55); pointer-events: auto; }
+  #quick #qL { left: 6px; }
+  #quick #qR { right: 6px; }
+  /* 【0.1.224】按键模式下按钮不压按键区：整栏收起，只在右缘留一颗 ☰，点它临时唤回 */
   #quickTab { position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
     z-index: 15; display: none; width: 42px; height: 42px; padding: 0;
     border-radius: 11px; border: 1px solid #3a4652;
@@ -34,8 +37,7 @@
     background: rgba(22,26,30,.9); color: #9BE8B4; font: 13px/1 system-ui, sans-serif; }
   #quick button.on { border-color: #7CFF9B; color: #7CFF9B; background: rgba(124,255,155,.12); }
   #menuBtn { min-width: 44px !important; font-size: 18px !important; }
-  /* 竖版（竖屏未旋转、或旋转成竖构图）：贴底铺开，放不下就换行，绝不横向溢出 */
-  body.vert #quick { left: 8px; right: 8px; transform: none; justify-content: center; flex-wrap: wrap; }
+  /* 竖版（竖屏未旋转、或旋转成竖构图）：按钮收窄一点，仍贴左右缘竖排 */
   body.vert #quick button { min-width: 46px; font-size: 12px; padding: 8px 9px; }
 
   /* 遮罩：点空白收抽屉 */
@@ -115,10 +117,14 @@
 <div id="srcbox"><img id="i0" alt=""><img id="i1" alt=""></div>
 
 <div id="quick">
-  <button class="q" id="modeBtn">上屏</button>
-  <button class="q" id="padBtn">按键</button>
-  <button class="q" id="rotBtn">转</button>
-  <button id="menuBtn">☰</button>
+  <div class="qcol" id="qL">
+    <button class="q" id="modeBtn">上屏</button>
+    <button class="q" id="padBtn">按键</button>
+  </div>
+  <div class="qcol" id="qR">
+    <button id="menuBtn">☰</button>
+    <button class="q" id="emuBtn">复古</button>
+  </div>
 </div>
 <button id="quickTab" aria-label="展开工具条">☰</button>
 
@@ -188,6 +194,7 @@
         <button id="latBtn">测延迟</button>
         <button id="fsBtn">全屏</button>
         <button id="landBtn">锁横屏</button>
+        <button id="rotBtn">旋转屏幕</button>
       </div>
       <div class="row">
         <button id="padModeBtn">独立手柄页</button>
@@ -195,9 +202,8 @@
       </div>
       <div class="row">
         <button id="miniBtn">本地小游戏</button>
-        <button id="emuBtn">复古内核</button>
       </div>
-      <div class="tip">复古内核：FC / GBA / SFC 在副屏本地跑（EmulatorJS），ROM 从主机库直传，不用记地址</div>
+      <div class="tip">复古内核在右缘「复古」按钮上（FC / GBA / SFC 在副屏本地跑，ROM 从主机库直传）；旋转屏幕转 90° 后点按坐标自动换算。</div>
     </div>
   </div>
 
@@ -862,13 +868,15 @@
     padBtn.classList.toggle('on', pad.classList.contains('on'));
   }
 
-  // 单颗「屏」循环：上 → 下 → 左右 → 上下 → 上；单屏机种自动跳过双屏档
+  // 单颗「屏」循环：上 → 下 → 左右 → 上下 → 小游戏 → 上；单屏机种自动跳过双屏档
+  // 【0.1.235】把小游戏也编进这一颗按钮，副屏不用翻抽屉才能回本地游戏
   function nextMode() {
-    const order = ['top', 'bottom', 'land', 'both'];
+    const order = ['top', 'bottom', 'land', 'both', 'local'];
     let i = order.indexOf(mode);
     if (i < 0) i = 0;
     for (let k = 1; k <= order.length; k++) {
       const m = order[(i + k) % order.length];
+      if (m === 'local') return m;               // 小游戏永远可达，不受屏数限制
       if (m === 'bottom' && !TOUCH_SID) continue;
       if ((m === 'both' || m === 'land') && SCREEN_COUNT < 2) continue;
       return m;
@@ -880,8 +888,11 @@
     if (next === 'local') {
       mode = 'local';
       localStorage.setItem(K.mode, 'local');
+      emuHideIfOpen();          // 复古内核那层让开
       paintQuick();
       layoutSlots();
+      enterLocal();             // 把小游戏 iframe 挂回画面里（以前只认整页跳转）
+      miniShow();
       connect();
       reportViewport(200);
       return;
@@ -891,6 +902,7 @@
     if ((next === 'both' || next === 'land') && SCREEN_COUNT < 2) next = 'top';
     mode = next;
     localStorage.setItem(K.mode, mode);
+    miniHide();                 // 【0.1.235】离开小游戏要把那层 iframe 收掉
     paintQuick();
     stopStreams();
     layoutSlots();
@@ -904,11 +916,13 @@
   }
   modeBtn.addEventListener('click', async function (e) {
     e.stopPropagation();
-    // 【0.1.204】没载 ROM 就不许切屏：只显示小游戏，别切到空流
-    if (!romLoaded) { setHud('未载入 ROM · 先在本地小游戏里玩'); wakeUi(); return; }
+    // 【0.1.235】先算下一档：轮到的若是小游戏，没载 ROM 也能过去（小游戏本来就是本地兜底）
+    const n0 = nextMode();
+    // 【0.1.204】没载 ROM 就不许切空流；但允许回小游戏
+    if (n0 !== 'local' && !romLoaded) { setHud('未载入 ROM · 先在本地小游戏里玩'); wakeUi(); return; }
     // 【0.1.213】用户手点的时候现查一次屏幕清单：省得开机时缓存的那份（可能还是占位屏、
     // 也可能是换内核之前的旧 sid）一直生效，导致"主机只有一块屏"或触摸打在空 sid 上。
-    if (SCREEN_COUNT < 2 || !TOUCH_SID) await loadScreens();
+    if (n0 !== 'local' && (SCREEN_COUNT < 2 || !TOUCH_SID)) await loadScreens();
     const n = nextMode();
     if (n === mode) { setHud('主机只有一块屏'); wakeUi(); return; }
     setMode(n, true);
@@ -1171,6 +1185,19 @@
     } catch (_) { return false; }
   }
 
+  // 【0.1.235】副屏浏览器一进来就自动全屏：浏览器只认用户手势，所以挂在第一次触摸/点击上，
+  // 一次生效，之后即便退出全屏也不会反复弹（要再进就用抽屉「全屏」）。
+  let fsAsked = false;
+  function autoFull() {
+    if (fsAsked || document.fullscreenElement) return;
+    fsAsked = true;
+    goFullscreen().then(function (ok) { if (ok) { setHud('已全屏 · 手势从画面边缘滑出可退出'); setTimeout(resize, 250); } });
+  }
+  ['pointerdown', 'touchend', 'click'].forEach(function (t) {
+    window.addEventListener(t, autoFull, { passive: true });
+  });
+  document.addEventListener('fullscreenchange', function () { if (document.fullscreenElement) fsAsked = true; });
+
   async function lockLandscape() {
     await goFullscreen();
     try {
@@ -1209,12 +1236,16 @@
   document.getElementById('miniBtn').addEventListener('click', function (e) {
     e.stopPropagation();
     // 【0.1.198】本地小游戏：逻辑/渲染/按键全在副屏本地，不占推流配额
-    // 【0.1.201】改成 iframe 内嵌，这里同时兼作「退出」：在 local 模式下点就回上一个视图
-    if (mode === 'local') location.href = '?mode=' + (localStorage.getItem('dp.lastMode') || 'top');
-    else {
+    // 【0.1.235】不再整页跳转：直接切 mode，连接和抽屉状态都留着（跳转以前会把本地缓存/会话全丢）
+    if (mode === 'local') {
+      const last = localStorage.getItem('dp.lastMode') || 'top';
+      if (!romLoaded) { setHud('未载入 ROM · 只有本地小游戏可玩'); wakeUi(); return; }
+      setMode(last === 'local' ? 'top' : last, true);
+    } else {
       localStorage.setItem('dp.lastMode', mode);
-      location.href = '?mode=local';
+      setMode('local', true);
     }
+    wakeUi();
   });
 
   // ---------- 延迟标尺 ----------
