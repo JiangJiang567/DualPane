@@ -372,7 +372,7 @@ final class Library {
         int n = 0;
         for (RomEntry e : map.values()) {
             SystemDef d = e.def();
-            if (d != null && d.runnable() && !e.missing) n++;
+            if (d != null && d.playable() && !e.missing) n++;
         }
         return n;
     }

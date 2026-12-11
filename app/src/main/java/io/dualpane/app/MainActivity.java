@@ -4250,7 +4250,7 @@ public class MainActivity extends Activity {
 
         TextView tag = new TextView(this);
         tag.setText(count + " 款 · " + d.modeText());
-        tag.setTextColor(Color.parseColor(d.runnable() ? "#7FCF7F" : "#8AFFFFFF"));
+        tag.setTextColor(Color.parseColor(d.playable() ? "#7FCF7F" : "#8AFFFFFF"));
         tag.setTextSize(11f);
         head.addView(tag);
         return head;
@@ -4324,6 +4324,48 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** 【0.1.229】带机种筛选的副屏本地地址；没连 WiFi 返回 null。 */
+    private String emuUrl(String sys) {
+        String ip = localIp();
+        if ("设备IP".equals(ip) || ip == null || ip.isEmpty()) return null;
+        String ver = "0";
+        try {
+            ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable ignored) {
+        }
+        String u = "http://" + ip + ":" + MjpegServer.PORT + "/emu/?v=" + ver;
+        return sys == null || sys.isEmpty() ? u : u + "&sys=" + sys;
+    }
+
+    /**
+     * 【0.1.229】副屏本地跑（B 通道）的入口：GBA/GB/GBC/SFC 这类单屏复古机种，
+     * 内核和画面都在副屏，主机只做 ROM 索引与供给 —— 这条路线不占主机 CPU，也不走投屏。
+     */
+    private void showWebPlayEntry(RomEntry e, SystemDef d) {
+        String url = emuUrl(d.id);
+        new AlertDialog.Builder(this)
+                .setTitle(d.label + " · 副屏本地运行")
+                .setMessage(url == null
+                        ? "（未连 WiFi，先连上局域网）\n\n" + d.note
+                        : url + "\n\n副屏用浏览器打开这个地址，ROM 直接在副屏本地跑（" + d.note + "）：\n"
+                        + "· 内核 " + ("snes".equals(d.id) ? "Snes9x" : "mGBA") + " 跑在副屏，主机不渲染、不投屏\n"
+                        + "· 清单来自主机库（/api/emu/roms），首次会把 ROM 拉进副屏本地缓存\n"
+                        + "· 文件：" + e.name + "\n\n"
+                        + "想走投屏（主机跑、副屏显示）要等主机 native 内核，这是另一条路线。")
+                .setPositiveButton("复制地址", (dlg, w) -> {
+                    if (url != null) {
+                        android.content.ClipboardManager cm =
+                                (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("emu-url", url));
+                        }
+                        Toast.makeText(this, "已复制，去副屏浏览器打开", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("关", null)
+                .show();
+    }
+
     /** B 通道入口：副屏浏览器打开 /emu/ 就能拿到 ROM 清单（内核接入在 T1-3）。 */
     private void showEmuUrl() {
         String ip = localIp();
@@ -4337,12 +4379,13 @@ public class MainActivity extends Activity {
                 : "http://" + ip + ":" + MjpegServer.PORT + "/emu/?v=" + ver;
         new AlertDialog.Builder(this)
                 .setTitle("浏览器通道（B 通道）")
-                .setMessage(url + "\n\n副屏用浏览器打开这个地址，NES 直接在副屏本地跑：\n"
+                .setMessage(url + "\n\n副屏用浏览器打开这个地址，复古单屏游戏直接在副屏本地跑：\n"
                         + "· ROM 清单来自主机库（/api/emu/roms）\n"
-                        + "· NES/FC 条目点「运行」→ 拉 ROM → jsnes 内核算画面，主机不渲染\n"
+                        + "· FC/NES → jsnes；GBA/GB/GBC → EmulatorJS mGBA；SFC/SNES → EmulatorJS Snes9x\n"
+                        + "· 内核与画面都在副屏，主机不渲染、不投屏\n"
                         + "· 「Range 自检」应为 206；SAF 条目会显示不支持分段\n\n"
-                        + "GBA / SFC / 街机本步未接，按钮是灰的。\n"
-                        + "能力行里 crossOriginIsolated 是 ✗ 属正常——那是 T2-1 的 HTTPS 才解决的。")
+                        + "街机（.zip）还没接，按钮是灰的。\n"
+                        + "能力行里 crossOriginIsolated 是 ✗ 属正常——那是 HTTPS 才解决的。")
                 .setPositiveButton("复制地址", (d, w) -> {
                     android.content.ClipboardManager cm =
                             (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -4411,10 +4454,47 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "认不出这个文件的机种", Toast.LENGTH_SHORT).show();
             return;
         }
+        // 【0.1.230】GBA / GB / GBC / SFC 有两条路线，先让用户选，不替他决定
+        if (d.nativeRetro()) {
+            showRouteChoice(e, d);
+            return;
+        }
         if (!d.runnable()) {
+            if (d.webPlayable()) {
+                showWebPlayEntry(e, d);
+                return;
+            }
             Toast.makeText(this, d.label + "：走浏览器通道，" + d.note, Toast.LENGTH_LONG).show();
             return;
         }
+        proceedNative(e, d);
+    }
+
+    /**
+     * 【0.1.230】双路线选择：主机 native 投屏（帧率最好、按键走主机）或副屏本地（主机不出画面）。
+     * 选完各自走自己的路径，别做成「先试 native 失败再降级」——降级会让人以为是 bug。
+     */
+    private void showRouteChoice(RomEntry e, SystemDef d) {
+        String[] items = new String[]{
+                "投屏运行（主机 " + (SystemDef.MODE_RETRO.equals(d.mode) ? coreNameFor(d) : "内核") + "）",
+                "副屏本地运行（浏览器内核）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(d.label + " · 选运行路线")
+                .setItems(items, (dlg, w) -> {
+                    if (w == 0) proceedNative(e, d);
+                    else showWebPlayEntry(e, d);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private String coreNameFor(SystemDef d) {
+        return "snes".equals(d.id) ? "Snes9x" : "mGBA";
+    }
+
+    /** 主机 native 路径（0.1.230 起 NES / GBA / GB / GBC / SFC 共用）。 */
+    private void proceedNative(RomEntry e, SystemDef d) {
         library.markPlayed(e);
         // 记住身份：存档槽按 (机种, romId) 分目录，和副屏走的是同一套
         curSys = d.id;
@@ -5728,8 +5808,10 @@ public class MainActivity extends Activity {
         // 机种守卫：认得出来但还没接入的（GBA/街机等），直接给明确提示，
         // 别让它掉进 NDS 分支报一个「NDS 载入失败」。
         SystemDef sd = SystemDef.detect(label);
-        if (sd != null && !sd.runnable()) {
-            Toast.makeText(this, sd.label + "：走浏览器通道，" + sd.note, Toast.LENGTH_LONG).show();
+        if (sd != null && !sd.runnable() && !sd.nativeRetro()) {
+            Toast.makeText(this, sd.label + "：" + (sd.webPlayable()
+                    ? "只能在副屏本地跑，请到游戏库里点它（会给你副屏地址）"
+                    : "走浏览器通道，" + sd.note), Toast.LENGTH_LONG).show();
             return;
         }
         // 立刻掐掉库扫描：NDS 软渲染对 CPU 抢占极敏感，哈希线程必须让路
@@ -5739,6 +5821,11 @@ public class MainActivity extends Activity {
         try {
             if (isNesName(label)) {
                 prepareNes(uri, label);
+                return;
+            }
+            // 【0.1.230】GBA / GB / GBC / SFC：拷进内部目录后走 libretro 内核
+            if (sd != null && sd.nativeRetro() && !"nes".equals(sd.id)) {
+                prepareRetro(uri, label, sd.id);
                 return;
             }
             if (RomStore.is3dsName(label)) {
@@ -5812,6 +5899,26 @@ public class MainActivity extends Activity {
         }, "nes-copy").start();
     }
 
+    /** 【0.1.230】GBA / GB / GBC / SFC 同样要真实路径，先拷进 <sys>-roms 再载入。 */
+    private void prepareRetro(Uri uri, String name, String sysId) {
+        final String label = name == null || name.isEmpty() ? ("game." + sysId) : name;
+        final String safe = label.replaceAll("[\\\\/:*?\"<>|]", "_");
+        new Thread(() -> {
+            File dir = new File(getFilesDir(), sysId + "-roms");
+            if (!dir.exists() && !dir.mkdirs()) {
+                runOnUiThread(() -> Toast.makeText(this, "建不了 " + sysId + "-roms 目录",
+                        Toast.LENGTH_LONG).show());
+                return;
+            }
+            File target = new File(dir, safe);
+            boolean ok = copyUriToFile(uri, target, percent -> { });
+            runOnUiThread(() -> {
+                if (ok && target.length() > 0) loadRomFile(target);
+                else Toast.makeText(this, "ROM 拷贝失败，检查文件是否可读", Toast.LENGTH_LONG).show();
+            });
+        }, sysId + "-copy").start();
+    }
+
     private boolean loadRomFile(File file) {
         // 【0.1.156】上一个游戏的内核卡死时，native 的 gNdsLock 被跑帧线程占着，
         // 这里再载入新 ROM 只会一起卡死在 nativeInit，UI 直接冻住 → 必须先请用户结束应用。
@@ -5846,6 +5953,24 @@ public class MainActivity extends Activity {
                 }
                 refreshRomText();
                 return nes.isReady();
+            }
+            if (sd != null && sd.nativeRetro() && !"nes".equals(sd.id)) {
+                // 【0.1.230】GBA / GB / GBC / SFC：libretro 前端，单屏 4:3，声音走整机音频
+                File saveDir = new File(getFilesDir(), sd.id);
+                if (!saveDir.exists()) saveDir.mkdirs();
+                CoreSource rc = "snes".equals(sd.id)
+                        ? new SnesCore(file.getAbsolutePath(), saveDir.getAbsolutePath())
+                        : new GbaCore(file.getAbsolutePath(), saveDir.getAbsolutePath());
+                BootTrace.stage(this, "load:" + sd.id + " native-load 返回 " + rc.isReady());
+                if (rc.isReady()) {
+                    attach(rc, file.getName());
+                } else {
+                    Toast.makeText(this, sd.label + " 载入失败：内核拒绝了这款 ROM（看 logcat 的 Dp"
+                            + ("snes".equals(sd.id) ? "Snes" : "Gba") + "）", Toast.LENGTH_LONG).show();
+                    rc.release();
+                }
+                refreshRomText();
+                return rc.isReady();
             }
             if (RomStore.is3dsName(file.getName())) {
                 // 【0.1.168】首次载入先装一份到内部存储，再从内部跑：

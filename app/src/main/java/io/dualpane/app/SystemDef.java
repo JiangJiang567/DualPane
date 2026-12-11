@@ -20,6 +20,8 @@ final class SystemDef {
     static final String MODE_NDS = "nds";
     static final String MODE_NES = "nes";
     static final String MODE_WEB = "web";
+    /** 【0.1.230】主机 native 内核 + 副屏本地双实现（GBA / GB / GBC / SFC） */
+    static final String MODE_RETRO = "retro";
     static final String MODE_TODO = "todo";
 
     /** 排序即库里的分组顺序：先能玩的，再浏览器档，最后未实现。 */
@@ -37,21 +39,21 @@ final class SystemDef {
             new String[]{".nes", ".unf", ".unif", ".fds"},
             "主机 native + 浏览器双实现", false));
 
-    static final SystemDef GBA = add(new SystemDef("gba", "GBA", "GBA", MODE_TODO, false,
+    static final SystemDef GBA = add(new SystemDef("gba", "GBA", "GBA", MODE_RETRO, true,
             new String[]{".gba"},
-            "计划双实现：native + 浏览器", false));
+            "主机 mGBA 投屏 / 副屏本地 EmulatorJS", false));
 
-    static final SystemDef GB = add(new SystemDef("gb", "GB", "GB", MODE_WEB, false,
+    static final SystemDef GB = add(new SystemDef("gb", "GB", "GB", MODE_RETRO, true,
             new String[]{".gb"},
-            "浏览器通道（T8-2）", false));
+            "主机 mGBA 投屏 / 副屏本地 EmulatorJS", false));
 
-    static final SystemDef GBC = add(new SystemDef("gbc", "GBC", "GBC", MODE_WEB, false,
+    static final SystemDef GBC = add(new SystemDef("gbc", "GBC", "GBC", MODE_RETRO, true,
             new String[]{".gbc"},
-            "浏览器通道（T8-2）", false));
+            "主机 mGBA 投屏 / 副屏本地 EmulatorJS", false));
 
-    static final SystemDef SNES = add(new SystemDef("snes", "SFC / SNES", "SNES", MODE_WEB, false,
+    static final SystemDef SNES = add(new SystemDef("snes", "SFC / SNES", "SNES", MODE_RETRO, true,
             new String[]{".smc", ".sfc", ".fig", ".swc"},
-            "浏览器通道（T8-2）", false));
+            "主机 Snes9x 投屏 / 副屏本地 EmulatorJS", false));
 
     static final SystemDef MD = add(new SystemDef("md", "MD / Genesis", "MD", MODE_WEB, false,
             new String[]{".md", ".gen", ".smd", ".32x", ".bin"},
@@ -118,9 +120,19 @@ final class SystemDef {
         return null;
     }
 
-    /** 是否已能真正跑起来（库里用来决定点下去是开游戏还是给提示）。 */
+    /** 是否能在主机上直接跑（native 内核）。 */
     boolean runnable() {
-        return available && !MODE_TODO.equals(mode);
+        return available && !MODE_TODO.equals(mode) && !MODE_WEB.equals(mode);
+    }
+
+    /** 这条 ROM 有没有一条能玩的路（主机 native 或副屏本地）。 */
+    boolean playable() {
+        return runnable() || webPlayable();
+    }
+
+    /** 【0.1.230】有没有主机 native 内核可走（投屏路线）。 */
+    boolean nativeRetro() {
+        return MODE_RETRO.equals(mode);
     }
 
     /** 运行方式的中文说明，用在条目副标题与详情弹窗里。 */
@@ -128,7 +140,14 @@ final class SystemDef {
         if (MODE_3DS.equals(mode)) return "主机 native（Azahar）";
         if (MODE_NDS.equals(mode)) return "主机 native（melonDS）";
         if (MODE_NES.equals(mode)) return "主机 native（FCEUmm）";
-        if (MODE_WEB.equals(mode)) return "浏览器通道（未接入）";
+        if (MODE_RETRO.equals(mode)) return "主机 native + 副屏本地双路线";
+        if (MODE_WEB.equals(mode)) return available ? "副屏本地（浏览器内核）" : "浏览器通道（未接入）";
         return "未接入";
     }
+
+    /** 【0.1.229】能不能在副屏本地跑（webemu 页 + EmulatorJS）。 */
+    boolean webPlayable() {
+        return available && (MODE_WEB.equals(mode) || MODE_RETRO.equals(mode));
+    }
 }
+

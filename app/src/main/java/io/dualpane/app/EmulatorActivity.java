@@ -596,9 +596,11 @@ public class EmulatorActivity extends Activity {
             topSid = c.sids()[0];
             bottomSid = c.touchSid();
             // 0.1.138：NES 这类单屏内核只占一块屏，下屏直接收起，别留一块黑
-            singleScreen = c instanceof NesCore;
+            // 0.1.230：GBA / GB / GBC / SFC 同样走 libretro 单屏
+            singleScreen = c instanceof NesCore || c instanceof GbaCore || c instanceof SnesCore;
             if (singleScreen) {
-                topView.setDefaultAspect(256f / 240f);
+                topView.setDefaultAspect(c instanceof GbaCore ? 240f / 160f
+                        : (c instanceof SnesCore ? 256f / 224f : 256f / 240f));
             }
             Bitmap t = c.snapshotLive(topSid);
             Bitmap b = c.snapshotLive(bottomSid);
@@ -3194,6 +3196,8 @@ public class EmulatorActivity extends Activity {
     /** 当前内核的档位 key（与 PadPreset.defaultFor 对应）：FC/NES 简易，其余标准 */
     private String padSysKey() {
         if (core instanceof NesCore) return "nes";
+        if (core instanceof GbaCore) return "gba";      // 0.1.230：与 SFC 分开记档，按键布局各自独立
+        if (core instanceof SnesCore) return "snes";
         if (core instanceof Emulator3DS) return "3ds";
         return "nds";
     }

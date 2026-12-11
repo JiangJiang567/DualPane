@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>mGBA · 本机内核</title>
+<title>本机内核 · EmulatorJS</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   #ejs { width: 100%; height: 100%; }
@@ -31,6 +31,9 @@
 // 关掉这个 iframe 等于整个内核 teardown，不污染父页的 jsnes 全局。
 var q = new URLSearchParams(location.search);
 var KEY = q.get('k'), NAME = q.get('n') || 'ROM';
+// 【0.1.229】子页同时服务两个内核：c=mgba（GBA/GB/GBC）/ c=snes9x（SFC/SNES）。
+// 认不出的值一律回 mgba，宁可跑错内核也别白屏。
+var CORE = q.get('c') === 'snes9x' ? 'snes9x' : 'mgba';
 
 function fail(msg) {
   var w = document.getElementById('wait');
@@ -60,7 +63,7 @@ getRec(KEY).then(function (rec) {
   if (!rec || !rec.blob) return fail('本机库里没有这个 ROM（key=' + KEY + '）');
   var url = URL.createObjectURL(new Blob([rec.blob], { type: 'application/octet-stream' }));
   window.EJS_player = '#ejs';
-  window.EJS_core = 'mgba';
+  window.EJS_core = CORE;          // mgba / snes9x，核心资产都在 /emu/ejs/data/cores/
   window.EJS_pathtodata = '/emu/ejs/data/';
   window.EJS_gameUrl = url;
   window.EJS_gameName = NAME;
@@ -78,6 +81,7 @@ getRec(KEY).then(function (rec) {
     }
   } catch (e) {}
   document.getElementById('wait').style.display = 'none';
+  document.title = (CORE === 'snes9x' ? 'Snes9x' : 'mGBA') + ' · 本机内核';
   var hint = document.getElementById('hint');
   hint.style.opacity = '1';
   setTimeout(function () { hint.style.opacity = '0'; }, 6000);

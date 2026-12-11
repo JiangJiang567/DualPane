@@ -218,9 +218,18 @@ function isNes(r) {
 
 // 【0.1.221】GBA/GB/GBC 交给 EmulatorJS + mGBA 内核（MPL-2.0），跑在 iframe 里，
 // 关掉就是干净的 teardown，不会和本页的 jsnes 全局打架
+// 【0.1.229】SFC/SNES 也走同一个 iframe，换 Snes9x 内核（子页按 c= 参数选 .data）
 function isGba(r) {
-  if (/gba|gbc/i.test(r.sys || '')) return true;
-  return /\.(gba|gbc|gb|sgb)$/i.test(r.name || '');
+  if (/gba|gbc|snes|sfc/i.test(r.sys || '')) return true;
+  return /\.(gba|gbc|gb|sgb|smc|sfc|fig|swc)$/i.test(r.name || '');
+}
+
+// ROM → EmulatorJS 核心名；认不出来返回空，子页就报错而不是白屏
+function ejsCoreOf(r) {
+  var n = (r && r.name || '').toLowerCase(), s = (r && r.sys || '').toLowerCase();
+  if (/snes|sfc/.test(s) || /\.(smc|sfc|fig|swc)$/.test(n)) return 'snes9x';
+  if (/gba|gbc|gb/.test(s) || /\.(gba|gbc|gb|sgb)$/.test(n)) return 'mgba';
+  return '';
 }
 
 // NDS/3DS 这类只能在主机跑，副屏点它就直接跳串流页，别让人等一个 1GB 的下载
@@ -248,6 +257,9 @@ function load() {
 
 function sysLabel(s) { return (s || '?').toUpperCase(); }
 
+// 【0.1.229】主机点 GBA/SFC 条目会带 ?sys=gba 过来：只显示这一组，省得在几十个机种里翻
+var SYS_FILTER = (new URLSearchParams(location.search).get('sys') || '').toLowerCase();
+
 function render() {
   if (!ROMS.length) {
     $('list').innerHTML = '<span class="bad">主机库是空的</span>：先在主机「游戏库」扫描一次，' +
@@ -256,8 +268,18 @@ function render() {
   }
   var groups = {};
   ROMS.forEach(function (r) { (groups[r.sys] = groups[r.sys] || []).push(r); });
+  var keys = Object.keys(groups);
+  if (SYS_FILTER) {
+    keys = keys.filter(function (k) { return (k || '').toLowerCase() === SYS_FILTER; });
+    if (!keys.length) {
+      $('list').innerHTML = '<span class="bad">主机库里没有 ' + SYS_FILTER.toUpperCase() +
+        ' 的 ROM</span>：把文件放进 <code>/内部存储/DualPane/roms/' + SYS_FILTER + '/</code> 再回主机扫描。' +
+        ' <a href="/emu/">看全部机种</a>';
+      return;
+    }
+  }
   var html = '';
-  Object.keys(groups).forEach(function (sys) {
+  keys.forEach(function (sys) {
     var g = groups[sys];
     html += '<div class="sys">' + sysLabel(sys) + '<small>' + g.length + ' 个</small></div>';
     g.forEach(function (r) {
@@ -268,9 +290,10 @@ function render() {
       var btn = !can ? '—' : (ho ? '去串流' : (cached ? '秒开' : '载入'));
       var tag = ho ? '<span class="tag host">主机运行</span>'
         : (cached ? '<span class="tag local">已缓存</span>' : '');
+      var core = nes ? 'jsnes · FC' : (ejsCoreOf(r) === 'snes9x' ? 'Snes9x · SFC' : 'mGBA · GBA');
       var tip = r.missing ? '文件不见了'
         : (ho ? '需在主机运行'
-        : (can ? (cached ? '本机已存' : (nes ? '点一下自动传到本机 · FC' : '点一下自动传到本机 · GBA'))
+        : (can ? (cached ? '本机已存' : ('点一下自动传到本机 · ' + core))
         : '未接内核'));
       html += '<div class="item" data-k="' + cacheKey(r) + '">' +
         '<div class="top">' +
@@ -337,13 +360,16 @@ function renderLocal() {
   });
 }
 
-// GBA 走 iframe：EmulatorJS + mGBA 内核，ROM 从本机库按 key 直供（同源的子页自己读 IDB）
+// GBA/SFC 走 iframe：EmulatorJS + mGBA / Snes9x 内核，ROM 从本机库按 key 直供（同源的子页自己读 IDB）
 function openEjs(key, r) {
+  var core = ejsCoreOf(r);
   document.body.classList.add('gba');
   $('gbaBack').textContent = '← 回清单 · ' + (r.name || '');
   $('ejsFrame').src = '/emu/ejs-player.html?k=' + encodeURIComponent(key) +
-    '&n=' + encodeURIComponent(r.name || '');
-  log('GBA 内核：EmulatorJS + mGBA（MPL-2.0）· ROM 由本机库直供，不再走网络');
+    '&n=' + encodeURIComponent(r.name || '') +
+    '&c=' + encodeURIComponent(core);
+  log((core === 'snes9x' ? 'SFC 内核：EmulatorJS + Snes9x' : 'GBA 内核：EmulatorJS + mGBA') +
+      '（ROM 由本机库直供，不再走网络）');
 }
 
 function closeEjs() {
