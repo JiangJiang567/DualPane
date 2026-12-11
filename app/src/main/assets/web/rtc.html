@@ -178,8 +178,10 @@
     </div>
     <div class="row">
       <button id="miniBtn">本地小游戏</button>
+      <button id="emuBtn">复古内核</button>
     </div>
     <div class="tip">气贯长蛇在副屏本地跑：不占推流配额、没有网络延迟，用来量跨屏操作的手感</div>
+    <div class="tip">复古内核：FC / GBA / SFC 在副屏本地跑（EmulatorJS），ROM 从主机库直传，不用记地址</div>
   </div>
 
   <div class="sec">
@@ -1569,6 +1571,95 @@
     if (f) f.style.display = '';
   }
 
+  // ---------- 【0.1.231】复古内核入口（副屏本地跑 FC / GBA / SFC） ----------
+  /** 主机当前 ROM 的扩展名 → /emu 页的 sys 过滤；认不出就不带参数，让页面列全部机种 */
+  function emuSysFromRom(name) {
+    var n = String(name || '').toLowerCase();
+    if (/\.(nes|unf|unif|fds)$/.test(n)) return 'nes';
+    if (/\.(gba|gb|gbc|sgb)$/.test(n)) return 'gba';
+    if (/\.(smc|sfc|fig|swc)$/.test(n)) return 'snes';
+    return '';
+  }
+
+  function emuIsOpen() {
+    const f = document.getElementById('emuFrame');
+    return !!(f && f.style.display !== 'none');
+  }
+
+  /**
+   * 把 /emu 页塞进 #screen 的 iframe（和小游戏同一套做法），不整页跳走：
+   * 抽屉、快捷按钮、旋转状态都还在，随时能退回来接着投屏。
+   * ROM 不用手填地址：页面会列出主机库，点一下自己传过去。
+   */
+  async function emuOpen() {
+    const scr = document.getElementById('screen');
+    if (!scr) return;
+    let f = document.getElementById('emuFrame');
+    if (!f) {
+      f = document.createElement('iframe');
+      f.id = 'emuFrame';
+      f.setAttribute('allow', 'fullscreen; autoplay');
+      f.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;'
+        + 'border:0;background:#0b0d10;z-index:6;';
+      scr.appendChild(f);
+    }
+    let rom = '';
+    try { const st = await readState(); rom = (st && st.rom) || ''; } catch (_) {}
+    const sys = emuSysFromRom(rom);
+    f.src = '/emu/' + (sys ? ('?sys=' + sys) : '');
+    f.style.display = '';
+    // 退出键压在 iframe 上面：/emu 页没有自己的返回键，别让人只能刷页
+    let x = document.getElementById('emuExit');
+    if (!x) {
+      x = document.createElement('button');
+      x.id = 'emuExit';
+      x.textContent = '← 退出';
+      x.style.cssText = 'position:fixed;right:10px;top:10px;z-index:60;'
+        + 'padding:7px 12px;border-radius:9px;border:1px solid #3a4652;'
+        + 'background:rgba(20,24,30,.86);color:#cfdcec;font:600 13px/1.2 system-ui,sans-serif;';
+      x.addEventListener('click', function (ev) { ev.stopPropagation(); emuClose(); });
+      document.body.appendChild(x);
+    }
+    x.style.display = '';
+    miniHide();                       // 小游戏那层让开，两层 iframe 不叠着
+    // 没走 resize()，这里自己判一次竖/横，否则竖屏下快捷条会用横版样式
+    const swap = rot % 180 === 90;
+    const w = swap ? window.innerHeight : window.innerWidth;
+    const h = swap ? window.innerWidth : window.innerHeight;
+    document.body.classList.toggle('vert', h > w * 1.02);
+    setHud('复古内核 · 副屏本地' + (sys ? ('（' + sys.toUpperCase() + '）') : ''));
+    wakeUi();
+  }
+
+  function emuClose() {
+    const f = document.getElementById('emuFrame');
+    if (!f) return;
+    f.style.display = 'none';
+    const x = document.getElementById('emuExit');
+    if (x) x.style.display = 'none';
+    if (mode === 'local') miniShow();  // 原来在玩小游戏就放回去
+    setHud('已退出复古内核');
+  }
+
+  /** 切到投屏 / 切回小游戏时把复古内核那层收掉，别让它盖住画面 */
+  function emuHideIfOpen() {
+    const f = document.getElementById('emuFrame');
+    if (f && f.style.display !== 'none') {
+      f.style.display = 'none';
+      const x = document.getElementById('emuExit');
+      if (x) x.style.display = 'none';
+    }
+  }
+
+  const emuBtn = document.getElementById('emuBtn');
+  if (emuBtn) {
+    emuBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      openDrawer(false);
+      if (emuIsOpen()) emuClose(); else emuOpen();
+    });
+  }
+
   /**
    * 【0.1.204】默认态：本地小游戏 + 后台两条预热流。
    * 预热用和正式投屏完全相同的 /stream 地址（同 max_fps、同 cid），
@@ -1592,6 +1683,7 @@
   /** 热切上屏：slots 不重建、img 不改 src，连接不动，只是画哪一条变了 */
   function hotToTop() {
     mode = 'top';
+    emuHideIfOpen();   // 【0.1.231】回投屏时收起复古内核
     localStorage.setItem(K.mode, 'top');
     if (slots.length > 1) slots = [slots[0]];
     if (slots[0]) slots[0].rect = { x: 0, y: 0, w: cv.width, h: cv.height };
@@ -1660,6 +1752,7 @@
   function enterLocal() {
     const scr = document.getElementById('screen');
     if (!scr) return;
+    emuHideIfOpen();   // 【0.1.231】复古内核那层先收掉，别叠在小游戏上面
     let f = document.getElementById('miniFrame');
     if (!f) {
       f = document.createElement('iframe');

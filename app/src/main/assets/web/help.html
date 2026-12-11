@@ -153,18 +153,19 @@
 </section>
 
 <section id="retro">
-  <h2>⑥ 复古单屏（FC/NES + GBA）</h2>
-  <p>电视/副屏可以在浏览器里本地跑 FC/NES，画面完全不经网络：</p>
+  <h2>⑥ 复古单屏（FC/NES、GBA/GB/GBC、SFC/SFC）</h2>
+  <p>电视/副屏可以在浏览器里本地跑复古内核，画面完全不经网络：</p>
   <ol>
-    <li>主机「游戏库」扫描一次，让 <code>/api/emu/roms</code> 里能看到要玩的东西（FC/NES 与 GBA 都能本地跑）。</li>
-    <li>电视/副屏浏览器打开 <code>http://主机IP:8080/emu</code>：页面上分<b>主机库</b>（主机上的 ROM）与<b>本机库</b>（已传到这台设备的）。</li>
-    <li>点主机库里的 ROM：按钮先是「载入」，出现进度条（<code>载入中 34% · 11.2/32MB</code>），传完自动开跑；下次点同一项变成「秒开」，不再联网。</li>
+    <li>主机「游戏库」扫描一次，让 <code>/api/emu/roms</code> 里能看到要玩的东西（FC、GBA/GB/GBC、SFC 都能本地跑）。</li>
+    <li>最省事：副屏页面打开菜单（☰）→「复古内核」，它会在画面里直接挂上 <code>/emu</code> 页，并按主机当前 ROM 自动带上机种过滤；右上角「← 退出」就回投屏。
+      也可以直接开浏览器地址 <code>http://主机IP:8080/emu</code>（加 <code>?sys=nes|gba|snes</code> 只看某一机种）。</li>
+    <li>页面上分<b>主机库</b>（主机上的 ROM）与<b>本机库</b>（已传到这台设备的）。点主机库里的 ROM：按钮先是「载入」，出现进度条（<code>载入中 34% · 11.2/32MB</code>），传完自动开跑；下次点同一项变成「秒开」，不再联网。</li>
     <li>用主机或手机当手柄：<code>/pad-page?player=2</code> 是 2P；电视上直接接蓝牙手柄也认，第一只 1P、第二只 2P。</li>
-  </ul>
+  </ol>
   <div class="box">这样跑起来后，主机其实只是“介绍人 + 按键中转”。画面在电视本地渲染，主机不必再推 30fps 整幅画面，省带宽也省主机发热。</div>
   <h3>已知限制</h3>
   <ul>
-    <li>浏览器端现在能跑 FC/NES（jsnes）与 GBA/GB/GBC（EmulatorJS + mGBA）。SFC/街机还没接。</li>
+    <li>浏览器端现在能跑 FC/NES（jsnes）、GBA/GB/GBC（EmulatorJS + mGBA）与 SFC（EmulatorJS + Snes9x）。街机还没接。</li>
     <li>.nds / .3ds / .cia 只在主机跑：列表里标「主机运行」，按钮是「去串流」，点了直接跳副屏页，不会去传一个大文件。</li>
     <li>ROM 缓存在副屏浏览器的 IndexedDB 里，容量随浏览器配额；「本机库」可单条删、也能一键清空。</li>
     <li>GBA 是单线程内核（网页版在 http://内网IP 拿不到多线程所需的安全上下文）；GBA 满帧没问题。</li>
