@@ -1916,8 +1916,14 @@ public final class MjpegServer {
 
     public int sendScale() { return sendScale; }
 
-    /** 摇杆手感参数：GET 读、POST 写（form: dz=0..0.4, sm=0..0.95）。 */
+    /**
+     * 摇杆手感 + 画质参数：GET 读、POST 写（form: dz=0..0.4, sm=0..0.95, q=1..4）。
+     * 【0.1.224】加了 q：3DS 内部渲染倍率，跑着的时候当场下发（Emulator3DS 支持热切），
+     * 目的是让「2x / 1x」这类画质 A/B 能远程切、能脚本回归，不用到游戏里点 ▣ 画质。
+     * q 只对 3DS 有意义；NDS 的倍率见 EmulatorCore.setQuality（载入前设，未做入口）。
+     */
     private void handleSettings(OutputStream out, byte[] body, boolean write) throws IOException {
+        int q3ds = -1;
         if (write) {
             float dz = StickTuning.deadzone();
             float sm = StickTuning.smoothing();
@@ -1930,14 +1936,22 @@ public final class MjpegServer {
                 try {
                     if (k.equals("dz")) dz = Float.parseFloat(v);
                     else if (k.equals("sm")) sm = Float.parseFloat(v);
+                    else if (k.equals("q")) q3ds = Integer.parseInt(v.trim());
                 } catch (NumberFormatException ignored) {
                 }
             }
             StickTuning.set(dz, sm);
             StickTuning.reset();
             if (onSettingsChanged != null) onSettingsChanged.run();
+            if (q3ds >= 1 && q3ds <= 4) {
+                Emulator3DS.setQuality(q3ds);
+                if (onQ3dsChanged != null) {
+                    try { onQ3dsChanged.accept(q3ds); } catch (Throwable ignored) {}
+                }
+            }
         }
-        String json = "{\"dz\":" + StickTuning.deadzone() + ",\"sm\":" + StickTuning.smoothing() + "}";
+        String json = "{\"dz\":" + StickTuning.deadzone() + ",\"sm\":" + StickTuning.smoothing()
+                + ",\"q\":" + Emulator3DS.quality() + "}";
         respond(out, "application/json", json.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -1947,6 +1961,13 @@ public final class MjpegServer {
     }
 
     private Runnable onSettingsChanged;
+
+    /** 【0.1.224】q 落盘回调（服务端不持 Context，交给 MainActivity 写 dp_pref 的 q3ds）。 */
+    public void setOnQ3dsChanged(java.util.function.IntConsumer c) {
+        this.onQ3dsChanged = c;
+    }
+
+    private java.util.function.IntConsumer onQ3dsChanged;
 
     /** JSON 字符串转义：内核名和 ROM 文件名都是用户可改的，别忘了引号和反斜杠 */
     private static String jsonEscape(String s) {

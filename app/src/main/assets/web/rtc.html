@@ -23,6 +23,12 @@
     display: flex; gap: 6px; padding: 6px; border-radius: 12px;
     background: rgba(10,12,14,.55); transition: opacity .25s; max-width: calc(100% - 16px); }
   #quick.hide, #quick.dim { opacity: 0; pointer-events: none; }
+  /* 【0.1.224】按键模式下工具条不压画面：整条收起，只在右缘留一颗 ☰，点它临时唤回 */
+  #quickTab { position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    z-index: 15; display: none; width: 42px; height: 42px; padding: 0;
+    border-radius: 11px; border: 1px solid #3a4652;
+    background: rgba(10,12,14,.75); color: #9BE8B4; font: 17px/1 system-ui, sans-serif; }
+  #quickTab.show { display: block; }
   #quick button { flex: 0 0 auto; white-space: nowrap; min-width: 56px; padding: 9px 11px;
     border-radius: 9px; border: 1px solid #3a4652;
     background: rgba(22,26,30,.9); color: #9BE8B4; font: 13px/1 system-ui, sans-serif; }
@@ -108,6 +114,7 @@
   <button class="q" id="rotBtn">转</button>
   <button id="menuBtn">☰</button>
 </div>
+<button id="quickTab" aria-label="展开工具条">☰</button>
 
 <div id="mask"></div>
 
@@ -272,6 +279,7 @@
   const pad = document.getElementById('pad');
   const menuBtn = document.getElementById('menuBtn');
   const padBtn = document.getElementById('padBtn');
+  const quickTab = document.getElementById('quickTab');
   const screenEl = document.getElementById('screen');
   const mask = document.getElementById('mask');
   const drawerClose = document.getElementById('drawerClose');
@@ -1363,10 +1371,22 @@
   });
 
   // ---------- 手柄 ----------
+  // 【0.1.224】按键模式工具条让位：收起成右缘一颗 ☰，避免压住下屏按键与画面
+  function parkQuick(v) {
+    quick.classList.toggle('hide', v);
+    quickTab.classList.toggle('show', v);
+    if (!v) quick.classList.remove('dim');
+  }
+  quickTab.addEventListener('click', function (e) {
+    e.stopPropagation();
+    parkQuick(false);
+    wakeUi();
+  });
   function paintPad() {
     const on = pad.classList.contains('on');
     padBtn.classList.toggle('on', on);
     localStorage.setItem(K.pad, on ? '1' : '0');
+    if (on && !drawer.classList.contains('open')) parkQuick(true);
   }
   padBtn.addEventListener('click', function (e) {
     e.stopPropagation();
@@ -1493,14 +1513,25 @@
   // ---------- 界面自动淡出（横屏满屏时别挡画面）----------
   let uiTimer = 0;
   function wakeUi() {
-    quick.classList.remove('hide');
     clearTimeout(uiTimer);
+    quick.classList.remove('hide', 'dim');
+    quickTab.classList.remove('show');
     uiTimer = setTimeout(function () {
       if (drawer.classList.contains('open')) return;
-      // 竖版只有四颗按钮，常驻不淡出；横版满屏时 4 秒后让位给画面
-      if (document.body.classList.contains('horz')) quick.classList.add('hide');
-    }, 4000);
+      // 【0.1.224】按键模式 → 整条收起（不压按键区）；横屏满屏 → 隐藏；其它 → 淡出
+      if (pad.classList.contains('on')) parkQuick(true);
+      else if (document.body.classList.contains('horz')) quick.classList.add('hide');
+      else quick.classList.add('dim');
+    }, 3500);
   }
+  ['pointerdown', 'touchstart'].forEach(function (t) {
+    window.addEventListener(t, function () {
+      if (drawer.classList.contains('open')) return;
+      // 按键模式下只有右缘 ☰ 能唤回，免得每碰一下画面就闪一次工具条
+      if (pad.classList.contains('on')) return;
+      wakeUi();
+    }, { passive: true });
+  });
 
   // 【0.1.204】默认态的一整套：本地小游戏 + 后台预热流 + ROM 监听 + 热切换
   async function readState() {

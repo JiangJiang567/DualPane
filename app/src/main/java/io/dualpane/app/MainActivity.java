@@ -617,6 +617,9 @@ public class MainActivity extends Activity {
                         .putInt("q", server.jpegQuality())
                         .apply();
             });
+            // 【0.1.224】/api/settings 的 q：3DS 画质远程切换，落盘到 dp_pref.q3ds（与游戏内 ▣ 画质同一处）
+            server.setOnQ3dsChanged(q -> getSharedPreferences("dp_pref", MODE_PRIVATE)
+                    .edit().putInt("q3ds", q).apply());
 
             // 0.1.193：副屏页里「下载 APK」要发的是自己这份安装包
             try {
