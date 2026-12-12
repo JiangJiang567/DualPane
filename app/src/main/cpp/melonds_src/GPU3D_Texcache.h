@@ -15,6 +15,7 @@
 namespace melonDS
 {
 extern int gDualPaneFogDebug; // 【0.1.247】贴图落盘开关（复用诊断档）
+extern int gDualPaneTexFlush; // 【0.1.250】每帧丢弃全部贴图缓存（诊断用，默认 0）
 
 
 inline u32 TextureWidth(u32 texparam)
@@ -97,6 +98,17 @@ public:
 
     bool Update(u8& clrBitmapDirty)
     {
+        // 【DualPane 0.1.250 诊断】debug.dualpane.ndstexflush=1 时每帧丢弃全部缓存条目，
+        // 用来判定「右 1/4 串图」是不是贴图缓存失效没跟上 VRAM 写入（软渲染不经过缓存，天然不受影响）。
+        if (melonDS::gDualPaneTexFlush)
+        {
+            for (auto it = Cache.begin(); it != Cache.end(); it++)
+                FreeTextures[it->second.WidthLog2][it->second.HeightLog2].push_back(it->second.Texture);
+            Cache.clear();
+            clrBitmapDirty = 0x3;
+            return true;
+        }
+
         auto textureDirty = GPU.VRAMDirty_Texture.DeriveState(GPU.VRAMMap_Texture, GPU);
         auto texPalDirty = GPU.VRAMDirty_TexPal.DeriveState(GPU.VRAMMap_TexPal, GPU);
 
