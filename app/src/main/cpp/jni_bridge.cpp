@@ -1049,6 +1049,12 @@ Java_io_dualpane_app_EmulatorCore_nativeInit(JNIEnv* env, jobject, jstring jRomP
         char pv[16] = {0};
         __system_property_get("debug.dualpane.ndsprobe", pv);
         melonDS::gDualPaneProbe = (pv[0] == '1') ? 1 : 0;
+        if (melonDS::gDualPaneProbe) {
+            // 【0.1.250-e6】这个属性会一直留到手机重启，App 重启清不掉。以前开完忘了关，
+            // 所有 NDS 就莫名其妙掉到十几帧（77ms/帧），排查时容易误判成「又变卡了」。
+            nstage("诊断探针：已开启（每帧 glReadPixels，NDS 会掉到十几帧；"
+                   "关闭 = adb shell setprop debug.dualpane.ndsprobe 0 后重启 App）");
+        }
     }
     // 【0.1.250】贴图缓存校验档次：默认 2 = 每帧对每条缓存条目重算哈希，内容变了就丢。
     // 这是 0.1.250 的正式行为：修复「右 1/4 串图 / 白云变形」（VRAM 贴图已变但 dirty 位没报，缓存取到旧图）。
