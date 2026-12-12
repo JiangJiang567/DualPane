@@ -66,6 +66,7 @@ private:
         u32 RenderKey {};
 
         GLuint TexID {};
+        u32 TexLayer {};   // 【0.1.248】诊断用：数组贴图里的层号（低 16 位）+ 标记位
         u32 TexRepeat {};
     };
 
@@ -100,6 +101,7 @@ private:
 
     GLuint RenderShader[2] {};
     GLint RenderModeULoc = 0;
+    GLint UvDbgULoc = -1;      // 【0.1.246】UV 可视化诊断开关
     GLuint CurShaderID = -1;
 
     GLuint FinalPassEdgeShader {};

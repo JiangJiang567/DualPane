@@ -3771,8 +3771,9 @@ public class MainActivity extends Activity {
         final boolean nofog = ndsPrefs().getBoolean("nofog_" + gc, false);
         final boolean noedge = ndsPrefs().getBoolean("noedge_" + gc, false);
         final int fogdbg = ndsPrefs().getInt("fogdbg_" + gc, 0);
-        String fogLabel = fogdbg != 0 ? "看密度（诊断：灰度越白=雾越浓）"
-                : (nofog ? "关（实验）" : "开（默认）");
+        String fogLabel = fogdbg == 1 ? "看密度（诊断：灰度越白=雾越浓）"
+                : (fogdbg == 2 ? "看纹理（诊断：只显示贴图采样色）"
+                : (nofog ? "关（实验）" : "开（默认）"));
         String saveLabel = ov < 0 ? "自动（按兼容表）" : RomDiag.saveName(ov);
         String[] items = {
                 "存档类型：" + saveLabel,
@@ -3828,11 +3829,15 @@ public class MainActivity extends Activity {
                         showRomDiag(e);
                     } else if (which == 6) {
                         // 【0.1.185】三档循环：开 → 关 → 看密度（诊断）→ 开
-                        if (fogdbg != 0) {
-                            // 从"看密度"退出：回到正常开雾
+                        if (fogdbg == 1) {
+                            // 看密度 → 看纹理（诊断 2）
+                            ndsPrefs().edit().putInt("fogdbg_" + gc, 2)
+                                    .putBoolean("nofog_" + gc, false).apply();
+                            Toast.makeText(this, "已切到「看纹理」：重载生效。整屏只显示贴图采样色（不吃顶点色），用来分辨是不是贴图采不到", Toast.LENGTH_LONG).show();
+                        } else if (fogdbg == 2) {
                             ndsPrefs().edit().putInt("fogdbg_" + gc, 0)
                                     .putBoolean("nofog_" + gc, false).apply();
-                            Toast.makeText(this, "已退出雾密度诊断：恢复开雾", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(this, "已退出诊断：恢复开雾", Toast.LENGTH_SHORT).show();
                         } else if (!nofog) {
                             ndsPrefs().edit().putBoolean("nofog_" + gc, true).apply();
                             Toast.makeText(this, "已关雾效：重载生效。塞尔达上屏那片浅蓝若跟着消失，说明色块是雾铺出来的",

@@ -22,6 +22,8 @@
 #include "GPU.h"
 #include "GPU3D.h"
 
+extern "C" void dp_stage_line(const char* line); // 0.1.243 诊断：全局命名空间的落盘日志
+
 namespace melonDS
 {
 using Platform::Log;
@@ -1812,6 +1814,29 @@ void GLRenderer2D::RenderScreen(int ystart, int yend)
     glBindBufferBase(GL_UNIFORM_BUFFER, 20, LayerConfigUBO);
     glBindBufferBase(GL_UNIFORM_BUFFER, 22, ScanlineConfigUBO);
     glBindBufferBase(GL_UNIFORM_BUFFER, 23, CompositorConfigUBO);
+
+    // 【0.1.243 诊断】合成端：引擎号 / 原始 DispCnt / 3D 使能 / RenderXPos / 四层 BG 摘要（各 chunk 都打）
+    if ((ystart == 0) || (ystart >= 190))
+    {
+        static int dbgC[2] = {0,0};
+        if (++dbgC[GPU2D.Num & 1] >= 12)
+        {
+            dbgC[GPU2D.Num & 1] = 0;
+            char b[220];
+            std::snprintf(b, sizeof(b), "NDS2D A: 引擎=%d cnt=%05X 3D位=%d xpos=%d",
+                (int)GPU2D.Num, (unsigned)(DispCnt & 0xFFFFF), (DispCnt & (1<<3)) ? 1 : 0,
+                (int)(GPU.GPU3D.GetRenderXPos() & 0x1FF));
+            dp_stage_line(b);
+            std::snprintf(b, sizeof(b), "NDS2D B: BG0 t%X %dx%d c%d o%X | BG1 t%X %dx%d c%d o%X",
+                (unsigned)LayerConfig.uBGConfig[0].Type, (int)LayerConfig.uBGConfig[0].Size[0], (int)LayerConfig.uBGConfig[0].Size[1], (int)LayerConfig.uBGConfig[0].Clamp, (unsigned)LayerConfig.uBGConfig[0].MapOffset,
+                (unsigned)LayerConfig.uBGConfig[1].Type, (int)LayerConfig.uBGConfig[1].Size[0], (int)LayerConfig.uBGConfig[1].Size[1], (int)LayerConfig.uBGConfig[1].Clamp, (unsigned)LayerConfig.uBGConfig[1].MapOffset);
+            dp_stage_line(b);
+            std::snprintf(b, sizeof(b), "NDS2D C: BG2 t%X %dx%d c%d | BG3 t%X %dx%d c%d",
+                (unsigned)LayerConfig.uBGConfig[2].Type, (int)LayerConfig.uBGConfig[2].Size[0], (int)LayerConfig.uBGConfig[2].Size[1], (int)LayerConfig.uBGConfig[2].Clamp,
+                (unsigned)LayerConfig.uBGConfig[3].Type, (int)LayerConfig.uBGConfig[3].Size[0], (int)LayerConfig.uBGConfig[3].Size[1], (int)LayerConfig.uBGConfig[3].Clamp);
+            dp_stage_line(b);
+        }
+    }
 
     glBindBuffer(GL_UNIFORM_BUFFER, ScanlineConfigUBO);
     glBufferSubData(GL_UNIFORM_BUFFER,

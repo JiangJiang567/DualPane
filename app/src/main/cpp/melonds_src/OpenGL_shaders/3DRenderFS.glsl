@@ -23,6 +23,7 @@ layout(std140) uniform uConfig
 };
 
 uniform int uRenderMode; // 0=opaque 1=translucent 2=shadowmask
+uniform int uDualDbg;    // 【DualPane 0.1.246 诊断】非 0 时把「归一化 UV 的小数部分」当颜色输出
 
 in vec4 fColor;
 in vec2 fTexcoord;
@@ -97,6 +98,22 @@ vec4 FinalColor()
 
 void main()
 {
+    if (uDualDbg == 2)
+    {
+        // 【0.1.248】只显示贴图采样色：不吃顶点色、不做 alpha 剔除，
+        // 用来分辨「右侧那片是采不到贴图（黑）」还是「顶点色/调制把它压黑了」
+        vec4 t = vec4(texture(CurTexture, vec3(fTexcoord, fPolygonAttr.y))) / vec4(63,63,63,31);
+        oColor = vec4(t.rgb, 1.0);
+        oAttr = vec4(1.0);
+        return;
+    }
+    if (uDualDbg == 1)
+    {
+        // R=fract(u) G=fract(v)：屏幕上的条纹间距 = 贴图放大倍数，用于判定 UV 是否被拉伸/夹死
+        oColor = vec4(fract(fTexcoord.x), fract(fTexcoord.y), 0.0, 1.0);
+        oAttr = vec4(1.0);
+        return;
+    }
     if (uRenderMode == 2)
     {
         oColor = vec4(0,0,0,1);

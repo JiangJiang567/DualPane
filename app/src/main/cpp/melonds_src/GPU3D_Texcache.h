@@ -5,6 +5,7 @@
 #include "GPU.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <unordered_map>
 #include <vector>
 
@@ -13,6 +14,8 @@
 
 namespace melonDS
 {
+extern int gDualPaneFogDebug; // 【0.1.247】贴图落盘开关（复用诊断档）
+
 
 inline u32 TextureWidth(u32 texparam)
 {
@@ -293,6 +296,37 @@ public:
         freeTextures.pop_back();
 
         entry.Texture = storagePlace;
+
+        // 【0.1.247 诊断】把解码后的贴图本体落盘（只落 >=128x128 的前 8 张），
+        // 用来核对「右侧那条大背板用的贴图，本身是不是一片平板色」。
+        if (gDualPaneFogDebug && width * height >= 128 * 128)
+        {
+            static int tdn = 0;
+            if (tdn < 8)
+            {
+                tdn++;
+                char path[256];
+                snprintf(path, sizeof(path), "/sdcard/Android/data/io.dualpane.app/files/tx%d_%dx%d_%08X_f%d.ppm",
+                    tdn, (int)width, (int)height, texParam, (int)fmt);
+                if (FILE* tf = fopen(path, "wb"))
+                {
+                    char hdr[64];
+                    int hl = snprintf(hdr, sizeof(hdr), "P6\n%d %d\n255\n", (int)width, (int)height);
+                    fwrite(hdr, 1, hl, tf);
+                    for (int yy = (int)height - 1; yy >= 0; yy--)
+                        for (u32 xx = 0; xx < width; xx++)
+                        {
+                            u32 c = DecodingBuffer[(size_t)yy * width + xx];
+                            unsigned char px[3] = {
+                                (unsigned char)(((c >> 0) & 0x3F) * 255 / 63),
+                                (unsigned char)(((c >> 6) & 0x3F) * 255 / 63),
+                                (unsigned char)(((c >> 12) & 0x3F) * 255 / 63) };
+                            fwrite(px, 1, 3, tf);
+                        }
+                    fclose(tf);
+                }
+            }
+        }
 
         TexLoader.UploadTexture(storagePlace.TextureID, width, height, storagePlace.Layer, DecodingBuffer);
         //printf("using storage place %d %d | %d %d (%d)\n", width, height, storagePlace.TexArrayIdx, storagePlace.LayerIdx, array.ImageDescriptor);

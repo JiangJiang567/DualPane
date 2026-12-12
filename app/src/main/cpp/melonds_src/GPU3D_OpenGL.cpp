@@ -44,6 +44,17 @@ extern int gDualPaneFogDebug;
 // jni_bridge.cpp 里的阶段日志（写 native-stage.txt，日志页可见）
 extern "C" void dp_stage_line(const char* line);
 
+// 【0.1.249 #82 修复】NDS 硬件的深度测试是「正面优先」：正面多边形用 LEQUAL（等深度时正面赢），
+// 反面多边形用 LESS。上游 GL 一律用 GL_LESS，等深度就让「后画的赢」，
+// 于是同一片天空的背面副本能把云盖住 —— 塞尔达片头右上那片浅色平板就是这么来的。
+// 软渲染侧对应实现见 GPU3D_Soft.cpp 的 DepthTest_LessThan_FrontFacing。
+static GLenum DualPaneDepthFunc(const melonDS::Polygon* p)
+{
+    if (p->Attr & (1 << 14))
+        return gDualPaneDepthEqStrict ? GL_EQUAL : GL_LEQUAL;
+    return p->FacingView ? GL_LEQUAL : GL_LESS;
+}
+
 #include "OpenGL_shaders/3DClearVS.h"
 #include "OpenGL_shaders/3DClearFS.h"
 #include "OpenGL_shaders/3DClearBitmapVS.h"
@@ -114,6 +125,8 @@ void GLRenderer3D::UseRenderShader(bool wbuffer)
     CurShaderID = flags;
 
     RenderModeULoc = glGetUniformLocation(RenderShader[flags], "uRenderMode");
+    UvDbgULoc = glGetUniformLocation(RenderShader[flags], "uDualDbg");
+    if (UvDbgULoc >= 0) glUniform1i(UvDbgULoc, gDualPaneFogDebug);
 }
 
 void SetupDefaultTexParams(GLuint tex)
@@ -415,6 +428,7 @@ void GLRenderer3D::SetupPolygon(GLRenderer3D::RendererPolygon* rp, Polygon* poly
     // --- polyID
 
     rp->RenderKey = (polygon->Attr >> 14) & 0x1; // bit14 - depth func
+    if (polygon->FacingView) rp->RenderKey |= 0x8000; // 【0.1.249】正面/反面要分开批（深度测试不同）
     if (!polygon->IsShadowMask)
     {
         if (polygon->Translucent)
@@ -444,6 +458,9 @@ void GLRenderer3D::SetupPolygon(GLRenderer3D::RendererPolygon* rp, Polygon* poly
     if (TexEnable && (textype != 0))
         rp->RenderKey |= (0x80000 | (texattr << 20));
 }
+// 【0.1.243 诊断】本帧所有顶点在视口空间的 x/y 范围（每帧汇总一次）
+static int gVtxMinX = 99999, gVtxMaxX = -99999, gVtxMinY = 99999, gVtxMaxY = -99999, gVtxN = 0;
+
 
 u32* GLRenderer3D::SetupVertex(const Polygon* poly, int vid, const Vertex* vtx, u32 vtxattr, u32 texlayer, u32* vptr) const
 {
@@ -488,6 +505,16 @@ u32* GLRenderer3D::SetupVertex(const Polygon* poly, int vid, const Vertex* vtx, 
                 x = vtop->FinalPosition[0];
         }
     }*/
+
+    // 【0.1.243 诊断】顶点域统计：每帧汇总一次在下方打印
+    {
+        int ix = (int)(short)x, iy = (int)(short)y;
+        if (ix < gVtxMinX) gVtxMinX = ix;
+        if (ix > gVtxMaxX) gVtxMaxX = ix;
+        if (iy < gVtxMinY) gVtxMinY = iy;
+        if (iy > gVtxMaxY) gVtxMaxY = iy;
+        gVtxN++;
+    }
 
     *vptr++ = x | (y << 16);
     *vptr++ = z | (w << 16);
@@ -601,6 +628,7 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
         }
 
         rp->TexID = curtexid;
+        rp->TexLayer = curtexlayer;
         rp->TexRepeat = (poly->TexParam >> 16) & 0xF;
 
         // assemble vertices
@@ -794,6 +822,44 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
         rp->NumEdgeIndices += 2;
     }
 
+    // 【0.1.242 诊断】覆盖右带（max x >= 180）的多边形：纹理层/尺寸/重复位 + 逐顶点 x/u。
+    {
+        static int dbgV = 0;
+        if (++dbgV >= 60)
+        {
+            dbgV = 0;
+            int printed = 0;
+            for (int i = 0; i < npolys && printed < 3; i++)
+            {
+                Polygon* p = polygons[i].PolyData;
+                s32 maxx = 0;
+                for (u32 v = 0; v < p->NumVertices; v++)
+                    if (p->Vertices[v]->FinalPosition[0] > maxx) maxx = p->Vertices[v]->FinalPosition[0];
+                if (maxx < 180 || p->NumVertices < 3) continue;
+
+                u32 vfirst = IndexBuffer[polygons[i].IndicesOffset];
+                u32 layer = VertexBuffer[(vfirst) * 7 + 5];
+                u32 wh    = VertexBuffer[(vfirst) * 7 + 6];
+                char VL[220];
+                int ll = std::snprintf(VL, sizeof(VL),
+                    "NDS3D 右带顶点: i%d nv%u a%06X r%X L%05X T%dx%d xy:",
+                    i, p->NumVertices, p->Attr, polygons[i].TexRepeat, layer & 0xFFFFF,
+                    (int)(wh & 0xFFFF), (int)(wh >> 16));
+                for (u32 v = 0; v < p->NumVertices && ll < 190; v++)
+                {
+                    u32 vv = vfirst + v;
+                    ll += std::snprintf(VL + ll, sizeof(VL) - ll, " %d/%d",
+                                        p->Vertices[v]->FinalPosition[0], (int)(short)VertexBuffer[vv * 7 + 3]);
+                }
+                dp_stage_line(VL);
+                printed++;
+            }
+            char BL[96];
+            std::snprintf(BL, sizeof(BL), "NDS3D 批次: nv=%d idx=%d edge=%d", vidx, iidx, (int)(eidx - EdgeIndicesOffset));
+            dp_stage_line(BL);
+        }
+    }
+
     NumVertices = vidx;
     NumIndices = iidx;
     NumEdgeIndices = eidx - EdgeIndicesOffset;
@@ -973,6 +1039,81 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
         }
     }
 
+    // 【0.1.240 诊断】#82「右侧 64 列平色带」归属：谁在画 x∈[192,255] 这 64 列。
+    // 列出投影包围盒覆盖该列区间的多边形（索引/XY 范围/Z/W/attr/顶点数），
+    // 并给出 (192,96) 与 (100,96) 两个采样点的「最浅 Z 赢家」，对比右带与左半屏是不是同一批几何。
+    // 判读：
+    //   右带赢家与左半屏赢家是同一条 → 同一批几何，问题在雾/深度，不在几何；
+    //   右带赢家是另一条（且 attr bit15 亮、W 很小/很大）→ 就是这条多边形在盖，再顺着它的顶点查投影。
+    {
+        static int dbgBand = 0;
+        if (++dbgBand >= 60)
+        {
+            dbgBand = 0;
+            int cov = 0;
+            int widx = -1, lidx = -1;
+            s32 wz = 0x7FFFFFFF, lz = 0x7FFFFFFF;
+            char lst[200]; lst[0] = 0;
+            for (int i = 0; i < NumFinalPolys; i++)
+            {
+                const Polygon* p = PolygonList[i].PolyData;
+                if (p->NumVertices < 3) continue;
+                s32 x0 = 0x7FFF, x1 = -0x7FFF, y0 = 0x7FFF, y1 = -0x7FFF;
+                for (u32 v = 0; v < p->NumVertices; v++)
+                {
+                    s32 vx = p->Vertices[v]->FinalPosition[0];
+                    s32 vy = p->Vertices[v]->FinalPosition[1];
+                    if (vx < x0) x0 = vx;
+                    if (vx > x1) x1 = vx;
+                    if (vy < y0) y0 = vy;
+                    if (vy > y1) y1 = vy;
+                }
+                if (x0 <= 192 && x1 >= 192 && y0 <= 96 && y1 >= 96 && p->FinalZ[0] < wz)
+                {
+                    wz = p->FinalZ[0]; widx = i;
+                }
+                if (x0 <= 100 && x1 >= 100 && y0 <= 96 && y1 >= 96 && p->FinalZ[0] < lz)
+                {
+                    lz = p->FinalZ[0]; lidx = i;
+                }
+                if (x1 < 192 || x0 > 255) continue;
+                cov++;
+                if (cov <= 6 && strlen(lst) < 150)
+                {
+                    char tmp[40];
+                    std::snprintf(tmp, sizeof(tmp), "%d:%d-%d/%d-%d z%d w%d a%06X v%u; ",
+                        i, x0, x1, y0, y1, p->FinalZ[0], p->FinalW[0], p->Attr, p->NumVertices);
+                    strcat(lst, tmp);
+                }
+            }
+            const Polygon* pw = (widx >= 0) ? PolygonList[widx].PolyData : nullptr;
+            const Polygon* pl = (lidx >= 0) ? PolygonList[lidx].PolyData : nullptr;
+            s32 uw0 = 0x7FFF, uw1 = -0x7FFF, vw0 = 0x7FFF, vw1 = -0x7FFF;
+            if (pw)
+            {
+                for (u32 v = 0; v < pw->NumVertices; v++)
+                {
+                    s32 tu = pw->Vertices[v]->TexCoords[0];
+                    s32 tv = pw->Vertices[v]->TexCoords[1];
+                    if (tu < uw0) uw0 = tu;
+                    if (tu > uw1) uw1 = tu;
+                    if (tv < vw0) vw0 = tv;
+                    if (tv > vw1) vw1 = tv;
+                }
+            }
+            char b[460];
+            std::snprintf(b, sizeof(b),
+                "NDS3D 右带多边: 总=%d 覆盖右64列=%d 赢家192=(i%d z%d w%d a%06X v%u tp%08X pal%04X uv%d..%d/%d..%d) 赢家100=(i%d z%d w%d a%06X v%u) 前6=%s",
+                NumFinalPolys, cov,
+                widx, pw ? pw->FinalZ[0] : 0, pw ? pw->FinalW[0] : 0, pw ? pw->Attr : 0,
+                pw ? pw->NumVertices : 0u, pw ? pw->TexParam : 0u, pw ? (pw->TexPalette & 0xFFFF) : 0u,
+                uw0, uw1, vw0, vw1,
+                lidx, pl ? pl->FinalZ[0] : 0, pl ? pl->FinalW[0] : 0, pl ? pl->Attr : 0,
+                pl ? pl->NumVertices : 0u, lst);
+            dp_stage_line(b);
+        }
+    }
+
     //if (h != 192) glScissor(0, y<<ScaleFactor, 256<<ScaleFactor, h<<ScaleFactor);
 
     GLboolean fogenable = ((GPU3D.RenderDispCnt & (1<<7)) && !gDualPaneNoFog) ? GL_TRUE : GL_FALSE;
@@ -1021,10 +1162,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
         if (rp->PolyData->IsShadowMask) { i++; continue; }
         if (rp->PolyData->Translucent) { i++; continue; }
 
-        if (rp->PolyData->Attr & (1<<14))
-            glDepthFunc(gDualPaneDepthEqStrict ? GL_EQUAL : GL_LEQUAL);
-        else
-            glDepthFunc(GL_LESS);
+        glDepthFunc(DualPaneDepthFunc(rp->PolyData));
 
         u32 polyattr = rp->PolyData->Attr;
         u32 polyid = (polyattr >> 24) & 0x3F;
@@ -1115,10 +1253,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
                     u32 polyattr = rp->PolyData->Attr;
                     u32 polyid = (polyattr >> 24) & 0x3F;
 
-                    if (polyattr & (1<<14))
-                        glDepthFunc(gDualPaneDepthEqStrict ? GL_EQUAL : GL_LEQUAL);
-                    else
-                        glDepthFunc(GL_LESS);
+                    glDepthFunc(DualPaneDepthFunc(rp->PolyData));
 
                     if (needopaque)
                     {
@@ -1227,10 +1362,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
                 u32 polyattr = rp->PolyData->Attr;
                 u32 polyid = (polyattr >> 24) & 0x3F;
 
-                if (polyattr & (1<<14))
-                    glDepthFunc(gDualPaneDepthEqStrict ? GL_EQUAL : GL_LEQUAL);
-                else
-                    glDepthFunc(GL_LESS);
+                glDepthFunc(DualPaneDepthFunc(rp->PolyData));
 
                 if (needopaque)
                 {
@@ -1309,6 +1441,182 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
         }
     }
 
+    // 【0.1.246 诊断】每帧读 y=40/96/150 三行；三行都满足「右侧 24 列均匀且明显亮于左侧」才判缺陷帧：
+    // 导出 3D 颜色/attr 两张 PPM，并打印该帧面积最大的 3 条多边（bbox/attr/texparam/UV/Z/W/TexID）。
+    {
+        static u8 rowc5[1024*4];
+        static u8 rowa5[1024*4];
+        static u8* full5 = nullptr;
+        static int hits5 = 0;
+
+        GLint pf5 = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &pf5);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, MainFramebuffer);
+        int cL = 160 * ScaleFactor;
+        int cR0 = ScreenW - 24 * ScaleFactor;
+        int mnR = 999, mxR = -1, lL = 0, uniRows = 0, meanAll = 0;
+        for (int r = 0; r < 3; r++)
+        {
+            int ry5 = ScreenH - 1 - (r == 0 ? 40 : (r == 1 ? 96 : 150)) * ScaleFactor;
+            if (ry5 < 0) ry5 = 0;
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+            glReadPixels(0, ry5, ScreenW, 1, GL_RGBA, GL_UNSIGNED_BYTE, rowc5);
+            if (r == 0) { glReadBuffer(GL_COLOR_ATTACHMENT1); glReadPixels(0, ry5, ScreenW, 1, GL_RGBA, GL_UNSIGNED_BYTE, rowa5); }
+            int rmn = 999, rmx = -1, rsum = 0;
+            for (int c = cR0; c < ScreenW; c++)
+            {
+                int o = c * 4;
+                int l = ((int)rowc5[o] + (int)rowc5[o+1] + (int)rowc5[o+2]) / 3;
+                if (l < rmn) rmn = l;
+                if (l > rmx) rmx = l;
+                rsum += l;
+            }
+            int rmean = rsum / (ScreenW - cR0);
+            int rL = ((int)rowc5[cL*4] + (int)rowc5[cL*4+1] + (int)rowc5[cL*4+2]) / 3;
+            if ((rmx - rmn) <= 5 && (rmean - rL) >= 20) uniRows++;
+            meanAll += rmean;
+            if (r == 0) { mnR = rmn; mxR = rmx; lL = rL; }
+        }
+        meanAll /= 3;
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, pf5);
+
+        // 0.1.246：必须三行（40/96/150）都均匀，才算贯通全高的缺陷（单行容易误判成云块内部）
+        if (uniRows >= 3 && hits5 < 8)
+        {
+            hits5++;
+            if (!full5) full5 = new u8[2048 * 1024 * 4];
+            size_t need5 = (size_t)ScreenW * ScreenH * 4;
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, MainFramebuffer);
+            auto wppm5 = [&](GLenum rb, const char* name) {
+                memset(full5, 0, need5);
+                glReadBuffer(rb);
+                glReadPixels(0, 0, ScreenW, ScreenH, GL_RGBA, GL_UNSIGNED_BYTE, full5);
+                char path[256];
+                std::snprintf(path, sizeof(path), "/sdcard/Android/data/io.dualpane.app/files/%s", name);
+                if (FILE* f = fopen(path, "wb"))
+                {
+                    char hdr[64];
+                    int hl = std::snprintf(hdr, sizeof(hdr), "P6\n%d %d\n255\n", ScreenW, ScreenH);
+                    fwrite(hdr, 1, hl, f);
+                    for (int yy = ScreenH - 1; yy >= 0; yy--)
+                        for (int xx = 0; xx < ScreenW; xx++)
+                            fwrite(&full5[((size_t)yy * ScreenW + xx) * 4], 1, 3, f);
+                    fclose(f);
+                }
+            };
+            wppm5(GL_COLOR_ATTACHMENT0, "dfc.ppm");
+            wppm5(GL_COLOR_ATTACHMENT1, "dfa.ppm");
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, pf5);
+
+            char D0[200];
+            std::snprintf(D0, sizeof(D0), "NDS3D 缺陷帧#%d: s%d 三行均匀 %d/3 右24列 lum=%d[%d..%d] 左160=%d 多边=%d 雾=%d",
+                hits5, ScaleFactor, uniRows, meanAll, mnR, mxR, lL, NumFinalPolys, rowa5[(cR0)*4+2] ? 1 : 0);
+            dp_stage_line(D0);
+
+            int bi[3] = { -1, -1, -1 };
+            double ba[3] = { -1, -1, -1 };
+            for (int i = 0; i < NumFinalPolys; i++)
+            {
+                const Polygon* p = PolygonList[i].PolyData;
+                int xmn = 99999, xmx = -99999, ymn = 99999, ymx = -99999;
+                for (int v = 0; v < p->NumVertices; v++)
+                {
+                    int x = p->Vertices[v]->FinalPosition[0], y = p->Vertices[v]->FinalPosition[1];
+                    if (x < xmn) xmn = x; if (x > xmx) xmx = x;
+                    if (y < ymn) ymn = y; if (y > ymx) ymx = y;
+                }
+                double area = (double)(xmx - xmn) * (double)(ymx - ymn);
+                for (int k = 0; k < 3; k++)
+                {
+                    if (xmx >= 240 && area > ba[k])
+                    {
+                        for (int m = 2; m > k; m--) { ba[m] = ba[m-1]; bi[m] = bi[m-1]; }
+                        ba[k] = area; bi[k] = i;
+                        break;
+                    }
+                }
+            }
+            for (int k = 0; k < 3; k++)
+            {
+                if (bi[k] < 0) break;
+                const Polygon* p = PolygonList[bi[k]].PolyData;
+                int xmn = 99999, xmx = -99999, ymn = 99999, ymx = -99999;
+                for (int v = 0; v < p->NumVertices; v++)
+                {
+                    int x = p->Vertices[v]->FinalPosition[0], y = p->Vertices[v]->FinalPosition[1];
+                    if (x < xmn) xmn = x; if (x > xmx) xmx = x;
+                    if (y < ymn) ymn = y; if (y > ymx) ymx = y;
+                }
+                char L[200];
+                std::snprintf(L, sizeof(L), "NDS3D 缺陷第%d: i=%d v=%d box=[%d..%d,%d..%d] attr=%08X tp=%08X tid=%d lay=%d",
+                    k + 1, bi[k], (int)p->NumVertices, xmn, xmx, ymn, ymx,
+                    p->Attr, p->TexParam, (int)PolygonList[bi[k]].TexID,
+                    (int)(PolygonList[bi[k]].TexLayer & 0xFFFF));
+                dp_stage_line(L);
+                int uxmn = 99999, uxmx = -99999, uymn = 99999, uymx = -99999;
+                for (int v = 0; v < p->NumVertices; v++)
+                {
+                    int u = (int)p->Vertices[v]->TexCoords[0], t = (int)p->Vertices[v]->TexCoords[1];
+                    if (u < uxmn) uxmn = u; if (u > uxmx) uxmx = u;
+                    if (t < uymn) uymn = t; if (t > uymx) uymx = t;
+                }
+                char L2[200];
+                std::snprintf(L2, sizeof(L2), "NDS3D 缺陷第%d2: uvx=%d..%d uvy=%d..%d tpW=%d tpH=%d fmt=%d",
+                    k + 1, uxmn, uxmx, uymn, uymx,
+                    (int)(8 << ((p->TexParam >> 20) & 7)),
+                    (int)(8 << ((p->TexParam >> 23) & 7)),
+                    (int)((p->TexParam >> 26) & 7));
+                dp_stage_line(L2);
+            }
+        }
+    }
+
+    // 【0.1.244 诊断】场景绘制后、雾合成前：同一行(y=40)的颜色 + attr(polyID/雾标志)。
+    // 与雾合成后的 "NDS3D y40" 行对照，用来判定右 64 列到底是「没画」还是「画了被雾吃掉」。
+    {
+        static int dbgPre = 0;
+        if (++dbgPre >= 40)
+        {
+            dbgPre = 0;
+            GLint pf3 = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &pf3);
+            static u8 rowc3[1024*4];
+            static u8 rowa3[1024*4];
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, MainFramebuffer);
+            int ry3 = ScreenH - 1 - 40 * ScaleFactor;
+            if (ry3 < 0) ry3 = 0;
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+            glReadPixels(0, ry3, ScreenW, 1, GL_RGBA, GL_UNSIGNED_BYTE, rowc3);
+            glReadBuffer(GL_COLOR_ATTACHMENT1);
+            glReadPixels(0, ry3, ScreenW, 1, GL_RGBA, GL_UNSIGNED_BYTE, rowa3);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, pf3);
+
+            auto px3 = [&](int x, u32* rgb, int* pid, int* ff) -> void {
+                int o = (x * ScaleFactor) * 4;
+                *rgb = (u32)rowc3[o] << 16 | (u32)rowc3[o+1] << 8 | (u32)rowc3[o+2];
+                *pid = rowa3[o] & 0x3F;
+                *ff = rowa3[o+2] ? 1 : 0;
+            };
+            u32 e60, e120, e190, e192, e200, e220, e250;
+            int q60, q120, q190, q192, q200, q220, q250;
+            int f60, f120, f190, f192, f200, f220, f250;
+            px3(60, &e60, &q60, &f60); px3(120, &e120, &q120, &f120);
+            px3(190, &e190, &q190, &f190); px3(192, &e192, &q192, &f192);
+            px3(200, &e200, &q200, &f200); px3(220, &e220, &q220, &f220);
+            px3(250, &e250, &q250, &f250);
+
+            char P1[200];
+            std::snprintf(P1, sizeof(P1), "NDS3D 场景后: s%d 60=%06X/%02X%02X 120=%06X/%02X%02X 190=%06X/%02X%02X 192=%06X/%02X%02X",
+                ScaleFactor, e60, q60, f60, e120, q120, f120, e190, q190, f190, e192, q192, f192);
+            dp_stage_line(P1);
+            char P2[200];
+            std::snprintf(P2, sizeof(P2), "NDS3D 场景后2: 200=%06X/%02X%02X 220=%06X/%02X%02X 250=%06X/%02X%02X 雾=%d 边=%d",
+                e200, q200, f200, e220, q220, f220, e250, q250, f250,
+                (GPU3D.RenderDispCnt & (1<<7)) ? 1 : 0, (GPU3D.RenderDispCnt & (1<<5)) ? 1 : 0);
+            dp_stage_line(P2);
+        }
+    }
+
     if (GPU3D.RenderDispCnt & 0x00A0) // fog/edge enabled
     {
         glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -1343,10 +1651,8 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
             glDrawArrays(GL_TRIANGLES, 0, 2*3);
         }
 
-        if ((GPU3D.RenderDispCnt & (1<<7)) && !gDualPaneNoFog)
+        if ((GPU3D.RenderDispCnt & (1<<7)) && !gDualPaneNoFog && (gDualPaneFogDebug == 0))
         {
-            // fog
-
             glUseProgram(FinalPassFogShader);
 
             // 【0.1.185】诊断模式：直接把雾密度当灰度铺满屏（替换混合，不受雾色影响），
@@ -1371,6 +1677,127 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
             }
 
             glDrawArrays(GL_TRIANGLES, 0, 2*3);
+        }
+    }
+    // 【0.1.243 诊断】顶点域：确认多边形顶点是否本身就到不了右侧
+    if (gVtxN > 0)
+    {
+        char vb[200];
+        std::snprintf(vb, sizeof(vb), "NDS3D 顶点域: s%d n=%d x=[%d..%d] y=[%d..%d]", (int)ScaleFactor, gVtxN, gVtxMinX, gVtxMaxX, gVtxMinY, gVtxMaxY);
+        dp_stage_line(vb);
+        gVtxMinX = 99999; gVtxMaxX = -99999; gVtxMinY = 99999; gVtxMaxY = -99999; gVtxN = 0;
+    }
+
+
+    // 【0.1.241 诊断】雾 pass 之后整行采样（y=40 天空区），短行输出避免日志行被截断。
+    {
+        static int dbgRow = 0;
+        if (++dbgRow >= 40)
+        {
+            dbgRow = 0;
+            GLint prevFBO2 = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFBO2);
+            static u8 rowc2[1024*4];
+            static u8 rowa2[1024*4];
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, MainFramebuffer);
+            int ry2 = ScreenH - 1 - 40 * ScaleFactor;
+            if (ry2 < 0) ry2 = 0;
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+            glReadPixels(0, ry2, ScreenW, 1, GL_RGBA, GL_UNSIGNED_BYTE, rowc2);
+            glReadBuffer(GL_COLOR_ATTACHMENT1);
+            glReadPixels(0, ry2, ScreenW, 1, GL_RGBA, GL_UNSIGNED_BYTE, rowa2);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, prevFBO2);
+
+            auto px = [&](int x, u32* rgb, int* pid) -> void {
+                int o = (x * ScaleFactor) * 4;
+                *rgb = (u32)rowc2[o] << 16 | (u32)rowc2[o+1] << 8 | (u32)rowc2[o+2];
+                *pid = rowa2[o] & 0x3F;
+            };
+            u32 c60, c120, c170, c186, c190, c194, c210, c250;
+            int p60, p120, p170, p186, p190, p194, p210, p250;
+            px(60, &c60, &p60); px(120, &c120, &p120); px(170, &c170, &p170);
+            px(186, &c186, &p186); px(190, &c190, &p190); px(194, &c194, &p194);
+            px(210, &c210, &p210); px(250, &c250, &p250);
+
+            char L1[200];
+            std::snprintf(L1, sizeof(L1), "NDS3D y40: s%d 60=%06X/%02X 120=%06X/%02X 170=%06X/%02X 186=%06X/%02X 190=%06X/%02X 194=%06X/%02X 210=%06X/%02X 250=%06X/%02X",
+                ScaleFactor, c60, p60, c120, p120, c170, p170, c186, p186, c190, p190, c194, p194, c210, p210, c250, p250);
+            dp_stage_line(L1);
+
+            // 段长 >=24 的「平板」：把它们的起止与颜色打出来（只看 x>=120）
+            char L2[200];
+            int len2 = 0;
+            int runS = 0;
+            for (int x = 1; x <= 256; x++)
+            {
+                u32 a = 0, b = 0; int pa = 0, pb = 0;
+                px(x - 1, &a, &pa);
+                u32 keyA = a;
+                u32 keyB = 0xFFFFFFFF;
+                if (x < 256) { px(x, &b, &pb); keyB = b; }
+                if (keyB != keyA)
+                {
+                    if (x - runS >= 24 && runS >= 120 && len2 < 150)
+                        len2 += std::snprintf(L2 + len2, sizeof(L2) - len2, " [%d-%d]=%06X", runS, x - 1, a);
+                    runS = x;
+                }
+            }
+            if (len2 > 0) { char L3[220]; std::snprintf(L3, sizeof(L3), "NDS3D y40 宽段:%s", L2); dp_stage_line(L3); }
+        }
+    }
+
+    // 【0.1.242 诊断】同帧导出：3D 颜色缓冲 + attr 缓冲（各一张 PPM），用于离线比对
+    // 「平色带是颜色画出来的，还是 attr/雾标志造成的」。
+    {
+        static int dbgDump = 0;
+        if (++dbgDump >= 20)
+        {
+            dbgDump = 0;
+            GLint pf = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &pf);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, MainFramebuffer);
+            static u8* bufp = nullptr;
+            size_t need = (size_t)ScreenW * ScreenH * 4;
+            if (!bufp) bufp = new u8[2048 * 1024 * 4];
+            const char* dir = "/sdcard/Android/data/io.dualpane.app/files/";
+            auto wppm = [&](GLenum rb, const char* name) {
+                memset(bufp, 0, need);
+                glReadBuffer(rb);
+                glReadPixels(0, 0, ScreenW, ScreenH, GL_RGBA, GL_UNSIGNED_BYTE, bufp);
+                char path[256];
+                std::snprintf(path, sizeof(path), "%s%s", dir, name);
+                if (FILE* f = fopen(path, "wb"))
+                {
+                    char hdr[64];
+                    int hl = std::snprintf(hdr, sizeof(hdr), "P6\n%d %d\n255\n", ScreenW, ScreenH);
+                    fwrite(hdr, 1, (size_t)hl, f);
+                    for (int y = 0; y < ScreenH; y++)
+                        for (int x = 0; x < ScreenW; x++)
+                            fwrite(&bufp[((size_t)y * ScreenW + x) * 4], 1, 3, f);
+                    fclose(f);
+                }
+            };
+            wppm(GL_COLOR_ATTACHMENT0, "nds3d_c.ppm");
+            // alpha 通道单独落一张灰度图：判「这块是没画（alpha=0）还是画了但颜色不对」
+            {
+                char path[256];
+                std::snprintf(path, sizeof(path), "%snds3d_al.ppm", dir);
+                if (FILE* f = fopen(path, "wb"))
+                {
+                    char hdr[64];
+                    int hl = std::snprintf(hdr, sizeof(hdr), "P6\n%d %d\n255\n", ScreenW, ScreenH);
+                    fwrite(hdr, 1, (size_t)hl, f);
+                    for (int y = 0; y < ScreenH; y++)
+                        for (int x = 0; x < ScreenW; x++)
+                        {
+                            u8 a = bufp[((size_t)y * ScreenW + x) * 4 + 3];
+                            fwrite(&a, 1, 1, f); fwrite(&a, 1, 1, f); fwrite(&a, 1, 1, f);
+                        }
+                    fclose(f);
+                }
+            }
+            wppm(GL_COLOR_ATTACHMENT1, "nds3d_a.ppm");
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)pf);
         }
     }
 }
@@ -1500,6 +1927,24 @@ void GLRenderer3D::RenderFrame()
     glDisable(GL_SCISSOR_TEST);
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_STENCIL_TEST);
+
+    // 【0.1.243 诊断】光栅状态：视口 / 裁剪 / 是否开了 scissor（查「多边形只画到 x=192」）
+    {
+        static int dbgS = 0;
+        if (++dbgS >= 40)
+        {
+            dbgS = 0;
+            GLint vp[4] = {0,0,0,0}; GLint sc[4] = {0,0,0,0};
+            glGetIntegerv(GL_VIEWPORT, vp);
+            glGetIntegerv(GL_SCISSOR_BOX, sc);
+            char sb[200];
+            std::snprintf(sb, sizeof(sb), "NDS3D 光栅: vp=%d,%d %dx%d scissor=%d %d,%d %dx%d 深度测试=%d",
+                vp[0], vp[1], vp[2], vp[3],
+                glIsEnabled(GL_SCISSOR_TEST) ? 1 : 0, sc[0], sc[1], sc[2], sc[3],
+                glIsEnabled(GL_DEPTH_TEST) ? 1 : 0);
+            dp_stage_line(sb);
+        }
+    }
 
     glViewport(0, 0, ScreenW, ScreenH);
 

@@ -697,6 +697,37 @@ void GLRenderer::RenderScreen(int ystart, int yend)
                 (int)((DispCntA >> 16) & 0x3), (unsigned)AuxUsageMask, vramcap);
             dp_stage_line(db);
 
+            // 【0.1.243 诊断】同帧对照：末级输出 vs 同一帧的 2D 层合成（OutputTex2D[0]）
+            {
+                static std::vector<u8> drow2;
+                drow2.assign((size_t)ScreenW * 4, 0);
+                glBindFramebuffer(GL_FRAMEBUFFER, dpFB);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, OutputTex2D[0], 0);
+                glReadPixels(0, ry, ScreenW, 1, GL_RGBA, GL_UNSIGNED_BYTE, drow2.data());
+                auto pc2 = [&](int c) { int pp = (c * ScaleFactor) + (ScaleFactor / 2); if (pp >= ScreenW) pp = ScreenW - 1; const u8* q = &drow2[(size_t)pp * 4]; return ((u32)q[0] << 16) | ((u32)q[1] << 8) | q[2]; };
+                int same = 0;
+                for (int c = 0; c < 256; c++) { if (pc2(c) == dc[c]) same++; }
+                char db2[240];
+                std::snprintf(db2, sizeof(db2), "NDS3D 同帧对照: 2D层 [191=%06X 192=%06X 224=%06X 255=%06X] 与末级同色列=%d/256",
+                    (unsigned)pc2(191), (unsigned)pc2(192), (unsigned)pc2(224), (unsigned)pc2(255), same);
+                dp_stage_line(db2);
+
+            // 【0.1.243 诊断】同帧 3D 层：直接在缺陷帧读 OutputTex3D 的一行
+            if (OutputTex3D != 0)
+            {
+                static std::vector<u8> drow3;
+                drow3.assign((size_t)ScreenW * 4, 0);
+                glBindFramebuffer(GL_FRAMEBUFFER, dpFB);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, OutputTex3D, 0);
+                glReadPixels(0, ry, ScreenW, 1, GL_RGBA, GL_UNSIGNED_BYTE, drow3.data());
+                auto pc3 = [&](int c) { int pp = (c * ScaleFactor) + (ScaleFactor / 2); if (pp >= ScreenW) pp = ScreenW - 1; const u8* q = &drow3[(size_t)pp * 4]; return ((u32)q[0] << 16) | ((u32)q[1] << 8) | q[2]; };
+                char db3[240];
+                std::snprintf(db3, sizeof(db3), "NDS3D 同帧3D层: [160=%06X 191=%06X 192=%06X 224=%06X 255=%06X]",
+                    (unsigned)pc3(160), (unsigned)pc3(191), (unsigned)pc3(192), (unsigned)pc3(224), (unsigned)pc3(255));
+                dp_stage_line(db3);
+            }
+            }
+
             static std::vector<u8> px;
             const char* dir = "/sdcard/Android/data/io.dualpane.app/files/";
             auto dumpTex = [&](GLuint tex, int layer, int w, int h, const char* name) {
