@@ -459,8 +459,15 @@ public class EmulatorActivity extends Activity {
         // smoothstep(0.04, 0.15)（见 AGSL_EDGE），"区间太宽"的前提不成立了；
         // 默认留在「关」的结果是 3.9 倍纯双线性，用户观感就是"画质比之前差"。
         // 0.1.142：默认回到「保边」，并把 0.1.131 那次强制清成 OFF 的老 prefs 一次性拉回来。
+        // 0.1.250：NDS 默认从「保边」改成「像素画」。
+        // 实测（BKIJ 片头，同为 2400×1080 合成）：
+        //   「保边」内核 p50 25.1ms / 17.6fps，DPPERF 还会飙到 68~120ms；
+        //   「像素画」内核 p50 15.5ms、p95 23.7ms、fps 58.8。
+        // 原因是「保边」每帧在全显示分辨率上跑 8 次邻域采样（AGSL RuntimeShader），
+        // 和 melonDS GL 抢同一块 GPU，形成互相等待；「像素画」是 Scale2x 单 pass，采样少一半以上。
+        // 只在没手动改过滤镜的 ROM 上生效：显式点过「滤镜」的 ROM 存的还是自己的档。
         currentFilter = pref.getInt("filter" + lookTag(),
-                is3ds ? ScreenView.FILTER_SHARP : ScreenView.FILTER_EDGE);
+                is3ds ? ScreenView.FILTER_SHARP : ScreenView.FILTER_PIXEL);
         if (!is3ds && !retro) {
             android.content.SharedPreferences.Editor ed = pref.edit();
             boolean dirty = false;

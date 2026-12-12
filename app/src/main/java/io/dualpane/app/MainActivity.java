@@ -3690,7 +3690,7 @@ public class MainActivity extends Activity {
         EmulatorCore.setSaveOverride(ndsPrefs().getInt("save_" + gc, -1));
         EmulatorCore.setForceLoad(ndsPrefs().getBoolean("force_" + gc, false));
         // 【0.1.154】默认开 JIT；黑屏排查时可在 ROM 体检页把它关掉试一次（解释器）。
-        EmulatorCore.setJit(ndsPrefs().getBoolean("jit", true));
+        EmulatorCore.setJit(ndsPrefs().getBoolean("jit_" + gc, ndsPrefs().getBoolean("jit", true)));
         // 【0.1.175】3D 兼容渲染按 ROM 记：上屏几何破碎时开它排雷。
         EmulatorCore.set3DCompat(ndsPrefs().getBoolean("compat3d_" + gc, false));
         // 【0.1.180】强制软渲染按 ROM 记：画面错误归属判定（GL 侧 vs 3D 核心侧）。
@@ -3764,7 +3764,7 @@ public class MainActivity extends Activity {
         final String gc = d.gameCode;
         final int ov = ndsPrefs().getInt("save_" + gc, -1);
         final boolean force = ndsPrefs().getBoolean("force_" + gc, false);
-        final boolean jit = ndsPrefs().getBoolean("jit", true);
+        final boolean jit = ndsPrefs().getBoolean("jit_" + gc, ndsPrefs().getBoolean("jit", true));
         final boolean c3d = ndsPrefs().getBoolean("compat3d_" + gc, false);
         final boolean soft = ndsPrefs().getBoolean("soft_" + gc, false);
         final boolean deq = ndsPrefs().getBoolean("deq_" + gc, false);
@@ -3797,7 +3797,7 @@ public class MainActivity extends Activity {
                         showRomDiag(e);
                     } else if (which == 2) {
                         boolean next = !jit;
-                        ndsPrefs().edit().putBoolean("jit", next).apply();
+                        ndsPrefs().edit().putBoolean("jit_" + gc, next).apply();
                         Toast.makeText(this, next
                                         ? "JIT 已开（默认）。重载生效"
                                         : "已关 JIT：改用解释器，画面若从黑屏恢复即可确认是 JIT 问题（会明显变慢）",

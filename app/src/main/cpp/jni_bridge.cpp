@@ -19,6 +19,7 @@
 #include <unwind.h>
 #include <ucontext.h>
 #include <android/log.h>
+#include <sys/system_properties.h>   // 【0.1.250】探针总开关读系统属性
 #include <new>
 #include <exception>
 #include <mutex>
@@ -56,6 +57,9 @@ namespace melonDS { bool gDualPaneDepthEqStrict = false; }
 namespace melonDS { bool gDualPaneNoFog = false; }
 namespace melonDS { int gDualPaneFogDebug = 0; }
 namespace melonDS { bool gDualPaneNoEdge = false; }
+// 【0.1.250】诊断探针总开关：默认 0 = 全部不跑（每帧 glReadPixels 会强制管线同步，
+// 实测把 NDS 内核耗时从 ~10ms 抬到 30~40ms）。需要时 `adb shell setprop debug.dualpane.ndsprobe 1`。
+namespace melonDS { int gDualPaneProbe = 0; }
 using melonDS::u32;
 using melonDS::u16;
 using melonDS::s16;
@@ -1029,6 +1033,12 @@ Java_io_dualpane_app_EmulatorCore_nativeInit(JNIEnv* env, jobject, jstring jRomP
         const std::string cur = diagPath("native-stage.txt");
         const std::string prev = diagPath("native-stage.prev.txt");
         ::rename(cur.c_str(), prev.c_str());   // 失败无所谓（第一次就没有文件）
+    }
+    // 【0.1.250】诊断探针总开关（默认 0）。开启方式：adb shell setprop debug.dualpane.ndsprobe 1
+    {
+        char pv[16] = {0};
+        __system_property_get("debug.dualpane.ndsprobe", pv);
+        melonDS::gDualPaneProbe = (pv[0] == '1') ? 1 : 0;
     }
     const char* p = env->GetStringUTFChars(jRomPath, nullptr);
     std::string path(p ? p : "");
@@ -2407,7 +2417,10 @@ Java_io_dualpane_app_EmulatorCore_nativeSet3DCompat(JNIEnv*, jobject, jboolean o
 extern "C" JNIEXPORT void JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeSetNdsSoft(JNIEnv*, jobject, jboolean on)
 {
-    gNdsSoft = on == JNI_TRUE;
+    // 【0.1.250】诊断用：debug.dualpane.ndssoft=1 强制软渲染（不用改 per-ROM 设置、不用点 UI）
+    char sv[16] = {0};
+    __system_property_get("debug.dualpane.ndssoft", sv);
+    gNdsSoft = (on == JNI_TRUE) || (sv[0] == '1');
 }
 
 /**

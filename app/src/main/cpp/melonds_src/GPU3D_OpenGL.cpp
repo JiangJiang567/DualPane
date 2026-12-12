@@ -41,6 +41,8 @@ extern bool gDualPaneDepthEqStrict;
 extern bool gDualPaneNoFog;
 extern bool gDualPaneNoEdge;
 extern int gDualPaneFogDebug;
+// 【0.1.250】诊断探针总开关（定义在 jni_bridge.cpp，默认 0 = 不跑任何探针）
+extern int gDualPaneProbe;
 // jni_bridge.cpp 里的阶段日志（写 native-stage.txt，日志页可见）
 extern "C" void dp_stage_line(const char* line);
 
@@ -1443,6 +1445,8 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
 
     // 【0.1.246 诊断】每帧读 y=40/96/150 三行；三行都满足「右侧 24 列均匀且明显亮于左侧」才判缺陷帧：
     // 导出 3D 颜色/attr 两张 PPM，并打印该帧面积最大的 3 条多边（bbox/attr/texparam/UV/Z/W/TexID）。
+    // 【0.1.250】整个块由 gDualPaneProbe 把关：每帧 glReadPixels 会强制管线同步，实测拖慢 3~4 倍。
+    if (gDualPaneProbe)
     {
         static u8 rowc5[1024*4];
         static u8 rowa5[1024*4];
@@ -1680,7 +1684,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
         }
     }
     // 【0.1.243 诊断】顶点域：确认多边形顶点是否本身就到不了右侧
-    if (gVtxN > 0)
+    if (gDualPaneProbe && gVtxN > 0)
     {
         char vb[200];
         std::snprintf(vb, sizeof(vb), "NDS3D 顶点域: s%d n=%d x=[%d..%d] y=[%d..%d]", (int)ScaleFactor, gVtxN, gVtxMinX, gVtxMaxX, gVtxMinY, gVtxMaxY);
@@ -1690,6 +1694,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
 
 
     // 【0.1.241 诊断】雾 pass 之后整行采样（y=40 天空区），短行输出避免日志行被截断。
+    if (gDualPaneProbe)
     {
         static int dbgRow = 0;
         if (++dbgRow >= 40)
@@ -1748,6 +1753,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
 
     // 【0.1.242 诊断】同帧导出：3D 颜色缓冲 + attr 缓冲（各一张 PPM），用于离线比对
     // 「平色带是颜色画出来的，还是 attr/雾标志造成的」。
+    if (gDualPaneProbe)
     {
         static int dbgDump = 0;
         if (++dbgDump >= 20)
