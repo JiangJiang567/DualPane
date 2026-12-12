@@ -6632,11 +6632,23 @@ public class MainActivity extends Activity {
                     .setTitle("继续游戏")
                     .setMessage("检测到上次退出游戏时保存的进度。\n\n"
                             + "「继续上次进度」：直接从上次退出处接着玩。\n"
-                            + "「从新游戏开始」：忽略这份进度，从游戏开头进入（存档文件保留，不会被删除）。")
+                            + "「从新游戏开始」：忽略这份进度，从游戏开头进入（存档文件保留，不会被删除）。\n"
+                            + "「取消」：不进入游戏，退回主页（已载入的内核会被释放，存档保留）。")
                     .setPositiveButton("继续上次进度", (d, w) -> doAutoResume(core, f, next))
                     .setNegativeButton("从新游戏开始", (d, w) -> {
                         BootTrace.stage(MainActivity.this, "auto-resume: 用户选择从新游戏开始");
                         next.run();
+                    })
+                    // 【0.1.250-e3】必须留出口：这个框不可取消（setCancelable(false)），
+                    // 之前只有两个按钮，误点就只能硬进游戏。取消＝放弃本次进入，
+                    // 把已载入的内核放掉退回主页，存档文件保留。
+                    .setNeutralButton("取消", (d, w) -> {
+                        BootTrace.stage(MainActivity.this, "auto-resume: 用户取消进入（释放内核回主页）");
+                        viewOpened = false;
+                        releaseEmulator();
+                        refreshRomText();
+                        Toast.makeText(MainActivity.this, "已取消，未进入游戏（进度仍保留）",
+                                Toast.LENGTH_SHORT).show();
                     })
                     .setCancelable(false)
                     .show();
