@@ -98,22 +98,64 @@ public:
 
     bool Update(u8& clrBitmapDirty)
     {
-        // 【DualPane 0.1.250 诊断】debug.dualpane.ndstexflush=1 时每帧丢弃全部缓存条目，
-        // 用来判定「右 1/4 串图」是不是贴图缓存失效没跟上 VRAM 写入（软渲染不经过缓存，天然不受影响）。
-        if (melonDS::gDualPaneTexFlush)
-        {
-            for (auto it = Cache.begin(); it != Cache.end(); it++)
-                FreeTextures[it->second.WidthLog2][it->second.HeightLog2].push_back(it->second.Texture);
-            Cache.clear();
-            clrBitmapDirty = 0x3;
-            return true;
-        }
-
+        // 【先做 VRAM 一致性同步】不管走哪条诊断分支，这一步都必须先做：
+        // 否则 VRAMFlat 里还是旧内容，后面无论是建贴图还是校验哈希都会拿到垃圾。
         auto textureDirty = GPU.VRAMDirty_Texture.DeriveState(GPU.VRAMMap_Texture, GPU);
         auto texPalDirty = GPU.VRAMDirty_TexPal.DeriveState(GPU.VRAMMap_TexPal, GPU);
 
         bool textureChanged = GPU.MakeVRAMFlat_TextureCoherent(textureDirty);
         bool texPalChanged = GPU.MakeVRAMFlat_TexPalCoherent(texPalDirty);
+
+        // 【DualPane 0.1.250 诊断】debug.dualpane.ndstexflush：
+        //   1 = 每帧丢弃全部缓存条目（激进，代价大）
+        //   2 = 每帧对每条条目重算哈希，内容真变了才丢（用来判定 dirty 位是否漏报）
+        if (melonDS::gDualPaneTexFlush)
+        {
+            clrBitmapDirty = 0x3;
+
+            if (melonDS::gDualPaneTexFlush >= 2 && !Cache.empty())
+            {
+                bool anyStale = false;
+                for (auto it = Cache.begin(); it != Cache.end();)
+                {
+                    TexCacheEntry& entry = it->second;
+                    bool stale = false;
+
+                    for (u32 i = 0; i < 2 && !stale; i++)
+                    {
+                        if (entry.TextureRAMSize[i] &&
+                            MaskedHash(GPU.VRAMFlat_Texture, sizeof(GPU.VRAMFlat_Texture),
+                                       entry.TextureRAMStart[i], entry.TextureRAMSize[i]) != entry.TextureHash[i])
+                            stale = true;
+                    }
+                    if (!stale && entry.TexPalSize &&
+                        MaskedHash(GPU.VRAMFlat_TexPal, sizeof(GPU.VRAMFlat_TexPal),
+                                   entry.TexPalStart, entry.TexPalSize) != entry.TexPalHash)
+                        stale = true;
+
+                    if (stale)
+                    {
+                        FreeTextures[entry.WidthLog2][entry.HeightLog2].push_back(entry.Texture);
+                        it = Cache.erase(it);
+                        anyStale = true;
+                    }
+                    else
+                        it++;
+                }
+
+                if (anyStale)
+                {
+                    clrBitmapDirty = 0x3;
+                    return true;
+                }
+                // 没有任何条目真的变了：落到下面的常规路径（保留「帧内容相同可跳过」的优化）
+            }
+
+            for (auto it = Cache.begin(); it != Cache.end(); it++)
+                FreeTextures[it->second.WidthLog2][it->second.HeightLog2].push_back(it->second.Texture);
+            Cache.clear();
+            return true;
+        }
 
         clrBitmapDirty = 0;
 

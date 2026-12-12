@@ -60,10 +60,9 @@ namespace melonDS { bool gDualPaneNoEdge = false; }
 // 【0.1.250】诊断探针总开关：默认 0 = 全部不跑（每帧 glReadPixels 会强制管线同步，
 // 实测把 NDS 内核耗时从 ~10ms 抬到 30~40ms）。需要时 `adb shell setprop debug.dualpane.ndsprobe 1`。
 namespace melonDS { int gDualPaneProbe = 0; }
-// 【0.1.250 诊断】贴图缓存全冲刷：1 = 每帧丢弃全部 GL 贴图缓存条目。
-// 用来判定「右 1/4 串图/白云变形」是不是缓存失效没跟上 VRAM 写入（软渲染不走缓存，所以天然干净）。
-// `adb shell setprop debug.dualpane.ndstexflush 1`
-namespace melonDS { int gDualPaneTexFlush = 0; }
+// 【0.1.250】贴图缓存校验档次：0=旧行为 1=每帧全丢 2=逐条重算哈希（默认 2，修复串图/白云变形）
+// `adb shell setprop debug.dualpane.ndstexflush 0|1|2`
+namespace melonDS { int gDualPaneTexFlush = 2; }
 using melonDS::u32;
 using melonDS::u16;
 using melonDS::s16;
@@ -1044,13 +1043,16 @@ Java_io_dualpane_app_EmulatorCore_nativeInit(JNIEnv* env, jobject, jstring jRomP
         __system_property_get("debug.dualpane.ndsprobe", pv);
         melonDS::gDualPaneProbe = (pv[0] == '1') ? 1 : 0;
     }
-    // 【0.1.250】贴图缓存全冲刷开关（默认 0）。开启：adb shell setprop debug.dualpane.ndstexflush 1
+    // 【0.1.250】贴图缓存校验档次：默认 2 = 每帧对每条缓存条目重算哈希，内容变了就丢。
+    // 这是 0.1.250 的正式行为：修复「右 1/4 串图 / 白云变形」（VRAM 贴图已变但 dirty 位没报，缓存取到旧图）。
+    // 诊断用：setprop debug.dualpane.ndstexflush 0（回到旧行为）/ 1（每帧全丢）。
     {
         char pv[16] = {0};
         __system_property_get("debug.dualpane.ndstexflush", pv);
-        melonDS::gDualPaneTexFlush = (pv[0] == '1') ? 1 : 0;
+        melonDS::gDualPaneTexFlush = 2;
+        if (pv[0] >= '0' && pv[0] <= '2') melonDS::gDualPaneTexFlush = pv[0] - '0';
         char b[96];
-        std::snprintf(b, sizeof(b), "贴图缓存冲刷: %s", melonDS::gDualPaneTexFlush ? "开（每帧全丢）" : "关（走缓存）");
+        std::snprintf(b, sizeof(b), "贴图缓存校验: %s", melonDS::gDualPaneTexFlush ? "开（逐条哈希）" : "关（旧行为）");
         nstage(b);
     }
     const char* p = env->GetStringUTFChars(jRomPath, nullptr);
