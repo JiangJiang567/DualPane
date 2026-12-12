@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- 【0.1.239】换渲染后端要换 so，只能起新进程：用精确闹钟把自己拉回来。
+         Android 13+ 这条权限自动授予、不需要用户点授权（侧载场景可用）。 -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <!-- 受管库 /内部存储/DualPane/：扫描、归位、去重都走 java.io.File。
          仅自用与侧载；上架 Google Play 会被这条权限拒审。 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
@@ -97,6 +100,19 @@
             android:exported="false"
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <!-- 【0.1.239】换渲染后端后的「重启垫片」：刻意放在独立进程 :restart，
+             它做前台可见窗口，再替我们把主进程的 MainActivity 拉起来，
+             绕开 ColorOS「后台应用不许启动 Activity + 杀进程时连带删 alarm」的双重拦截。 -->
+        <activity
+            android:name=".RestartProxyActivity"
+            android:exported="false"
+            android:process=":restart"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:screenOrientation="landscape"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
     </application>
 </manifest>

@@ -1968,11 +1968,13 @@ public final class MjpegServer {
                 }
             }
         }
+        // 【0.1.239】vkn 是给调用方看的说明：换了 vk 只是写了偏好，要换 so 必须重启 App
         String json = "{\"dz\":" + StickTuning.deadzone() + ",\"sm\":" + StickTuning.smoothing()
                 + ",\"q\":" + Emulator3DS.quality()
                 + ",\"as\":" + (Emulator3DS.audioStretch() ? 1 : 0)
                 + ",\"asm\":" + Emulator3DS.stretchMode()
-                + ",\"vk\":" + (Emulator3DS.vulkan() ? 1 : 0) + "}";
+                + ",\"vk\":" + (Emulator3DS.vulkan() ? 1 : 0)
+                + ",\"vkn\":\"需重启 App 才换库生效\"}";
         respond(out, "application/json", json.getBytes(StandardCharsets.UTF_8));
     }
 

@@ -1,7 +1,9 @@
 package io.dualpane.app;
 
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -11,6 +13,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
@@ -63,6 +66,10 @@ public class MainActivity extends Activity {
     private Button ndsQBtn;
     private Button rotBtn;
     private Button flipBtn;
+    /** 0.1.239：3DS 渲染后端（GLES / Vulkan）。换库必须重启 App，按钮放在设置页 */
+    private Button vkBtn;
+    /** 0.1.239：主页主按钮（回到游戏 / 继续上次 / 选择 ROM 三态） */
+    private Button startBtn;
     private boolean autoLoadEnabled;
     private final AudioOut audio = new AudioOut();
     private CoreSource emulator;
@@ -484,6 +491,19 @@ public class MainActivity extends Activity {
         rowQ2.addView(ndsQBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         sec_video.addView(rowQ2);
+
+        // 【0.1.239】3DS 渲染后端：GLES ↔ Vulkan。两版 so 都进包，但同一进程只能装一份，
+        // 所以切换后必须换进程 —— 写偏好 → 拉起自己 → 自杀。以前放在游戏内面板，用户以为能热切，
+        // 挪到设置页并把「自动重启」一起做掉。
+        LinearLayout rowQ3 = new LinearLayout(this);
+        rowQ3.setOrientation(LinearLayout.HORIZONTAL);
+        rowQ3.setGravity(Gravity.CENTER);
+        rowQ3.setPadding(0, 10, 0, 0);
+        vkBtn = button("", v -> cycleRendererBackend());
+        rowQ3.addView(vkBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        sec_video.addView(rowQ3);
+        updateVkBtn();
 
         // 状态行挂在主页，设置页不再重复放一份
 
@@ -2573,9 +2593,11 @@ public class MainActivity extends Activity {
         LinearLayout rowA = new LinearLayout(this);
         rowA.setOrientation(LinearLayout.HORIZONTAL);
         rowA.setPadding(0, dp(3), 0, 0);
-        Button start = primaryButton("▶ 开始游戏", v -> startGame());
-        rowA.addView(start, new LinearLayout.LayoutParams(0,
+        // 【0.1.239】文案不再固定「开始游戏」：跟着状态走（回到游戏 / 继续：上次 ROM / 选择 ROM）
+        startBtn = primaryButton("▶ 选择 ROM", v -> startGame());
+        rowA.addView(startBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        updateStartBtn();
         LinearLayout.LayoutParams libLp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         libLp.leftMargin = dp(6);
@@ -2615,6 +2637,10 @@ public class MainActivity extends Activity {
         status.setGravity(Gravity.CENTER);
         status.setPadding(0, dp(4), 0, 0);
         page.addView(status);
+
+        // 0.1.239：建完就把「上次 ROM / 主按钮」状态刷一遍，免得顶部还挂着「未载入」、
+        // 下面按钮却写着「继续：xxx」，自相矛盾。
+        if (romText != null) refreshRomText();
 
         return page;
     }
@@ -3871,14 +3897,70 @@ public class MainActivity extends Activity {
         updateNav(1);
     }
 
-    /** 主页「开始游戏」：已选过 ROM 就直接进游戏画面，没选过就先进游戏库挑。 */
+    /**
+     * 主页主按钮，三态（0.1.239 起）：
+     * 1) 本次进程内核还活着（从游戏画面按 ✕ 回了主页）→ 直接把游戏画面带回前台；
+     * 2) 内核没了但有上次 ROM 记录 → 真的去载入它（和开机自动载入同一条路径）；
+     * 3) 一条记录都没有 → 去游戏库挑。
+     * 旧版只有 (1) 一条路径，冷启动点它只会弹一句「还没载入 ROM」，所以看着像没用。
+     */
     private void startGame() {
-        if (RomStore.rom(this) != null || RomStore.romFile(this) != null) {
+        if (romLoaded && emulator != null) {
             openEmulator();
-        } else {
+            return;
+        }
+        boolean hasLast = RomStore.rom(this) != null || RomStore.romFile(this) != null;
+        if (!hasLast) {
             Toast.makeText(this, "还没选 ROM，先挑一个", Toast.LENGTH_SHORT).show();
             showLibrary();
+            return;
         }
+        final String label = lastRomLabel();
+        // 上次载入把进程搞死过（BootTrace 有未完成记录）→ 先确认一次，别一点就进崩溃循环
+        if (BootTrace.crashedWhileLoading(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("上次载入没走完")
+                    .setMessage("上次载入「" + label + "」时进程被系统杀掉（不是正常退出）。\n\n"
+                            + "再试一次可能会再次崩溃。想先看日志可以取消，去设置页点「导出崩溃记录」。")
+                    .setPositiveButton("再试一次", (d, w) -> loadLastRom(label))
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        loadLastRom(label);
+    }
+
+    /** 载入上次的 ROM：复用开机自动载入那条路径，不另写一套。 */
+    private void loadLastRom(String label) {
+        Toast.makeText(this, "正在载入上次的 " + shortName(label, 16) + "…",
+                Toast.LENGTH_SHORT).show();
+        loadInitialRom();
+    }
+
+    /** 上次 ROM 的显示名：RomStore 里存的优先，退到本地文件名。 */
+    private String lastRomLabel() {
+        String name = RomStore.romName(this);
+        if (name == null || name.trim().isEmpty()) {
+            File f = RomStore.romFile(this);
+            name = f != null ? f.getName() : "";
+        }
+        return name == null ? "" : name.trim();
+    }
+
+    private static String shortName(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, Math.max(1, max - 1)) + "…";
+    }
+
+    /** 主页主按钮文案跟着状态走（内核活着 / 有上次 ROM / 什么都没有）。 */
+    private void updateStartBtn() {
+        if (startBtn == null) return;
+        if (romLoaded && emulator != null) {
+            startBtn.setText("▶ 回到游戏");
+            return;
+        }
+        String last = lastRomLabel();
+        startBtn.setText(last.isEmpty() ? "▤ 选择 ROM" : "▶ 继续：" + shortName(last, 12));
     }
 
     private void refreshLibrary() {
@@ -4612,6 +4694,8 @@ public class MainActivity extends Activity {
             pageSettings.setVisibility(android.view.View.VISIBLE);
             refreshStreamInfo();
         }
+        // 0.1.239：设置页每次打开都重算渲染后端文案（偏好 / 本进程实装库）
+        updateVkBtn();
         updateNav(2);
     }
 
@@ -4619,6 +4703,9 @@ public class MainActivity extends Activity {
         if (pageSettings != null) pageSettings.setVisibility(android.view.View.GONE);
         if (pageLibrary != null) pageLibrary.setVisibility(android.view.View.GONE);
         if (homePage != null) homePage.setVisibility(android.view.View.VISIBLE);
+        // 0.1.239：回主页时主按钮文案要跟着内核/上次 ROM 状态重算
+        updateStartBtn();
+        if (romText != null) refreshRomText();
         updateNav(0);
     }
 
@@ -5679,6 +5766,143 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * 【0.1.239】设置页「渲染后端」文案：偏好值 + 本进程实际装的是哪版库。
+     * 两版 so 的 JNI 符号同名，同一进程只能装一份，所以「偏好」和「实际」可能不一致 ——
+     * 不一致就说明还没重启，正好用文案点出来。
+     */
+    private void updateVkBtn() {
+        if (vkBtn == null) return;
+        boolean vk = getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("vk3ds", false);
+        String loaded = Emulator3DS.loadedLibrary();
+        String actual = "";
+        if (loaded != null && !loaded.isEmpty()) {
+            boolean realVk = "dualpane3ds_vk".equals(loaded);
+            actual = realVk == vk ? "（已生效）" : "（重启后生效）";
+        }
+        vkBtn.setText("渲染后端：" + (vk ? "Vulkan" : "GL") + actual);
+    }
+
+    /** 【0.1.239】切渲染后端：写偏好 → 确认 → 重启 App（换 so 必须新进程）。 */
+    private void cycleRendererBackend() {
+        final boolean next = !getSharedPreferences("dp_pref", MODE_PRIVATE)
+                .getBoolean("vk3ds", false);
+        new AlertDialog.Builder(this)
+                .setTitle(next ? "切到 Vulkan" : "切回 GL")
+                .setMessage(next
+                        ? "切到 Vulkan 版内核后 App 会自动重启。\n\n"
+                          + "· 当前正在跑的游戏会被中断，先回游戏里存好档；\n"
+                          + "· Vulkan 是试验后端，设备不支持会自动退回 GL（原因见日志）；\n"
+                          + "· 首次载入要现场编着色器，可能慢几十秒。\n\n"
+                          + "确认后会闪一下「正在重启」的黑屏，随即自动回到主页。"
+                        : "切回 GL 版内核后 App 会自动重启。\n\n"
+                          + "· 当前正在跑的游戏会被中断，先回游戏里存好档；\n"
+                          + "· GL 是默认后端，兼容性最好。\n\n"
+                          + "确认后会闪一下「正在重启」的黑屏，随即自动回到主页。")
+                .setPositiveButton("切换并重启", (d, w) -> {
+                    getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                            .putBoolean("vk3ds", next).apply();
+                    updateVkBtn();
+                    Toast.makeText(this, "正在重启 App（" + (next ? "Vulkan" : "GL") + "）…",
+                            Toast.LENGTH_SHORT).show();
+                    restartSelf();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /**
+     * 【0.1.239】重启自己：让独立进程的 RestartProxyActivity 当垫片，再杀本进程。
+     *
+     * 为什么不是闹钟：ColorOS 上「自启动」没开的应用，进程一死系统就把它的 alarm 一并删掉
+     * （logcat 里 `OplusHansManager: onUidGone() ... do not remove its alarm` 就是这策略），
+     * 所以 set / setExact / setAlarmClock 三种写法全都不会响 —— 0.1.239 逐一实测过。
+     * 垫片是**前台可见窗口**，由它开 MainActivity 属于「前台应用启动 Activity」，不受 BAL 限制；
+     * 万一垫片没起来（异常），再退回闹钟兜底。
+     */
+    private void restartSelf() {
+        boolean proxyOk = false;
+        try {
+            Intent p = new Intent(this, RestartProxyActivity.class);
+            p.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            p.putExtra("mainPid", android.os.Process.myPid());
+            startActivity(p);
+            proxyOk = true;
+        } catch (Throwable e) {
+            CrashLog.note("restart-self proxy", e);
+        }
+        marker("proxy=" + proxyOk);
+        if (!proxyOk) armAlarmFallback();
+        // 只杀本进程，不 finish：垫片在另一个进程里，不受影响
+        handler.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 150);
+    }
+
+    /** 垫片起不来时的最后兜底：闹钟 + BAL 放行（在原生 Android 上有效，国产 ROM 常被删）。 */
+    private void armAlarmFallback() {
+        long at = System.currentTimeMillis() + 400L;
+        try {
+            Intent it = getPackageManager().getLaunchIntentForPackage(getPackageName());
+            if (it == null) return;
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            PendingIntent pi = makeRelaunchIntent(it);
+            AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+            if (am == null) return;
+            try {
+                am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, pi), pi);
+            } catch (Throwable e) {
+                CrashLog.note("restart-self clock", e);
+                try {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC, at, pi);
+                } catch (Throwable e2) {
+                    CrashLog.note("restart-self exact", e2);
+                    try {
+                        am.set(AlarmManager.RTC, at, pi);
+                    } catch (Throwable e3) {
+                        CrashLog.note("restart-self set", e3);
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            CrashLog.note("restart-self alarm", e);
+        }
+    }
+
+    /** 重启流程的落盘留痕：进程会被自己杀掉，日志来不及走常规通道。 */
+    private void marker(String what) {
+        try {
+            File f = new File(getExternalFilesDir(null), "restart-self.log");
+            String line = String.format("%tF %tT %s\n", System.currentTimeMillis(),
+                    System.currentTimeMillis(), what);
+            FileOutputStream out = new FileOutputStream(f, true);
+            out.write(line.getBytes(StandardCharsets.UTF_8));
+            out.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 【0.1.239】把「重开 App」做成 PendingIntent。
+     * Android 14（API 34）起默认禁止后台启动 Activity，必须显式声明
+     * MODE_BACKGROUND_ACTIVITY_START_ALLOWED，否则闹钟到了也只会被系统静默丢掉，
+     * App 就再也不回来了（0.1.239 在 OPPO/ColorOS 上实测踩到）。
+     */
+    private PendingIntent makeRelaunchIntent(Intent it) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                android.app.ActivityOptions opts = android.app.ActivityOptions.makeBasic();
+                opts.setPendingIntentBackgroundActivityStartMode(
+                        android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                return PendingIntent.getActivity(this, 0x239, it,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE,
+                        opts.toBundle());
+            } catch (Throwable e) {
+                CrashLog.note("restart-self bal-mode", e);
+            }
+        }
+        return PendingIntent.getActivity(this, 0x239, it,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /**
      * 【0.1.227】副屏探针落盘。每台副屏上报一行，带时间戳 —— 换电视/车机时
      * 翻 files/probe.log 就能横向对比，不用记状态栏那行数字。
      * 超过 60KB 轮转成 probe.1.log（只留一代，够看最近两台机器的对比）。
@@ -6625,11 +6849,15 @@ public class MainActivity extends Activity {
         romText.setText(romLoaded ? "当前 ROM：" + romLabel + "（" + RomStore.romName(this) + "）"
                 : "当前 ROM：未载入");
         if (homeRom != null) {
-            homeRom.setText(romLoaded ? romLabel : "未载入 · 选了 ROM 就能开始");
+            String last = romLoaded ? "" : lastRomLabel();
+            homeRom.setText(romLoaded ? romLabel
+                    : (last.isEmpty() ? "未载入 · 选了 ROM 就能开始"
+                    : "上次：" + shortName(last, 22) + " · 点「继续」直接载入"));
         }
         if (homeTopLabel != null && romLoaded) {
             homeTopLabel.setText("主屏 · " + kernelLabel);
         }
+        updateStartBtn();
     }
 
     // ---- 状态刷新 ----

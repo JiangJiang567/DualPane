@@ -2329,23 +2329,9 @@ public class EmulatorActivity extends Activity {
             });
             addQuickRow(qualityBtn);
 
-            // 【0.1.237】渲染后端：GL(GLES) ↔ Vulkan。两版内核库都进包了，
-            // 但 Java_... 符号同名、同一进程只能装一份，换库靠重启 App（进程内卸不掉 so）。
-            final boolean vkOn = getSharedPreferences("dp_pref", MODE_PRIVATE)
-                    .getBoolean("vk3ds", false);
-            TextView vkBtn = quickItem("◈", "渲染", vkOn ? "Vulkan" : "GL");
-            vkBtn.setOnClickListener(v -> {
-                boolean now = getSharedPreferences("dp_pref", MODE_PRIVATE)
-                        .getBoolean("vk3ds", false);
-                boolean next = !now;
-                getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
-                        .putBoolean("vk3ds", next).apply();
-                setQuickText(vkBtn, "◈", "渲染", next ? "Vulkan" : "GL");
-                toast(next
-                        ? "已选 Vulkan · 需重启 App（换 Vulkan 版内核）后才生效"
-                        : "已选 GL · 需重启 App（换回 GLES 版内核）后才生效");
-            });
-            addQuickRow(vkBtn);
+            // 【0.1.237】渲染后端开关原本放在这里（◈ 渲染 GL/Vulkan）。
+            // 【0.1.239】撤掉了：换库必须重启 App，放在游戏内面板会让人以为能热切。
+            // 现在入口只在「设置 → 视频 → 渲染后端」（切换后 App 自动重启）。
         }
 
         // 0.1.113：实时帧率角标开关

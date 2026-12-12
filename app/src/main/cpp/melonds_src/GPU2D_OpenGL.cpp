@@ -1830,6 +1830,9 @@ void GLRenderer2D::RenderScreen(int ystart, int yend)
         else
             glBindTexture(GL_TEXTURE_2D, BGLayerTex[i]);
 
+        // 【0.1.226 A/B 记录】这里试过把 3D 层（bg0 + 3D 使能）的环绕从 CLAMP_TO_BORDER
+        // 换成 CLAMP_TO_EDGE，实测 CG 右侧那条窄带**没有变化**，说明不是纹理环绕问题，
+        // 已恢复原样（LayerConfig 里 3D 层本来就是 Clamp=1）。
         GLint wrapmode = LayerConfig.uBGConfig[i].Clamp ? GL_CLAMP_TO_BORDER : GL_REPEAT;
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapmode);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapmode);
