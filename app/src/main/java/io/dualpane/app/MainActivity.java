@@ -6326,6 +6326,9 @@ public class MainActivity extends Activity {
                 return;
             }
             viewOpened = true;
+            // 【0.1.250-e2】进游戏前一律解除急停：上一条退出路径可能把它置上了
+            // （例如「不保存就关」对话框点了取消）。
+            if (emulator != null) emulator.holdFrames(false);
             try {
                 Intent it = new Intent(MainActivity.this, EmulatorActivity.class);
                 it.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -6578,6 +6581,8 @@ public class MainActivity extends Activity {
         CoreSource core = emulator;
         if (core != null && romLoaded && autoResumeEnabled()) {
             try {
+                // 【0.1.250-e2】先急停再存档（同 ✕ 退出），否则存档期间会冻住一帧。
+                core.holdFrames(true);
                 if (saveAutoStateNow(core)) {
                     BootTrace.stage(this, "auto-save: 切换前已保存进度");
                 }
@@ -6707,6 +6712,10 @@ public class MainActivity extends Activity {
             return;
         }
         Toast.makeText(this, "正在保存游戏进度…", Toast.LENGTH_SHORT).show();
+        // 【0.1.250-e2】先急停再存档：存档要拿内核锁，之前帧线程还在跑，
+        // 一帧就被冻住 ~800ms（就是「824ms 单帧」），而且人已经回到主页、游戏还在后台推进。
+        // 停帧后存档立刻拿到锁，画面定格、声音停，后台不再空转。
+        core.holdFrames(true);
         new Thread(() -> {
             boolean ok = false;
             try {

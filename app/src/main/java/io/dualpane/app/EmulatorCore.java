@@ -207,6 +207,12 @@ public final class EmulatorCore implements CoreSource {
         return ready && nativeSaveState(path);
     }
 
+    /** 【0.1.250-e2】退出前急停：冻结帧推进后存档，避免整帧被冻住 800ms。 */
+    @Override
+    public void holdFrames(boolean on) {
+        if (ready) nativeHoldFrames(on);
+    }
+
     @Override
     public boolean loadState(String path) {
         return ready && nativeLoadState(path);
@@ -656,7 +662,8 @@ public final class EmulatorCore implements CoreSource {
 
     /** 返回帧序号，失败为 -1。 */
     private native int nativeRunFrame(int[] top, int[] bottom);
-
+    /** 【0.1.250-e2】帧推进急停（true=停，false=恢复）：退出前先停再存档。 */
+    private native void nativeHoldFrames(boolean on);
     /** 0.1.92：GL 渲染器下当前帧的屏尺寸（软渲染恒为 256×192）。 */
     private native int nativeFrameWidth();
     private native int nativeFrameHeight();

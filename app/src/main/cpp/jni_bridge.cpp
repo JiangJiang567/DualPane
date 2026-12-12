@@ -264,6 +264,11 @@ static std::mutex gNdsLock;
 static std::atomic<bool> gNdsDead{false};
 static std::atomic<bool> gNdsReleaseTimedOut{false};
 
+// 【0.1.250-e2】退出前急停：Java 侧点 ✕ 会先置这个标志，
+// nativeRunFrame 直接返回 0（不推进帧、也不抢锁），于是紧接着的存档能立刻拿到锁，
+// 不会再出现「存档把整帧冻住 800ms」以及「人已回到主页、游戏还在后台跑」。
+static std::atomic<bool> gNdsHoldFrames{false};
+
 // 带超时的抢锁：等不到就返回 false，绝不无限等。
 // std::mutex 没有 try_lock_for，这里用 try_lock + 短睡眠轮询实现。
 static bool lockNdsTimed(std::unique_lock<std::mutex>& lk, int ms)
@@ -655,6 +660,8 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
         return false;
     }
     gError.clear();
+    // 【0.1.250-e2】新建内核一定解除急停：上一次退出置的 hold 不能带进下一次载入。
+    gNdsHoldFrames.store(false, std::memory_order_relaxed);
     // 新内核建之前先把旧的放掉：旧对象里还压着整份 ROM（改动后 128MB 起步），
     // 连续重载几次就会把内存吃干净
     ndsDrop();
@@ -1614,6 +1621,8 @@ static void dpFreezeWatch(const jint* top, u32 frame)
 extern "C" JNIEXPORT jint JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray jTop, jintArray jBottom)
 {
+    // 【0.1.250-e2】急停期间不抢锁、不推进帧：返回 0 让上层当作「这一拍没有新画面」。
+    if (gNdsHoldFrames.load(std::memory_order_relaxed)) return 0;
     std::unique_lock<std::mutex> lock(gNdsLock);
     if (!gNds) return -1;
 
@@ -2395,6 +2404,18 @@ Java_io_dualpane_app_EmulatorCore_nativeStop(JNIEnv*, jobject)
     gGl = false;
 #endif
     nstage("内核已释放");
+}
+
+/**
+ * 【0.1.250-e2】帧推进急停开关（true=停帧，false=恢复）。
+ * 只影响 nativeRunFrame 的入口判断，不碰内核对象，随时可以恢复。
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeHoldFrames(JNIEnv*, jobject, jboolean on)
+{
+    const bool hold = on == JNI_TRUE;
+    gNdsHoldFrames.store(hold, std::memory_order_relaxed);
+    nstageS(hold ? "帧推进：急停（准备存档/退出）" : "帧推进：恢复");
 }
 
 /**

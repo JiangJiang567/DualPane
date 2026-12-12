@@ -121,6 +121,15 @@ public interface CoreSource {
         return false;
     }
 
+    /**
+     * 【0.1.250-e2】帧推进急停：true = 立刻冻结画面推进（不推进帧、不抢内核锁），
+     * false = 恢复。退出游戏时先冻结再存档，存档就不会把一帧冻住 800ms，
+     * 也不会出现「已经回到主页、游戏还在后台跑」。
+     * 内核不支持就忽略（默认空实现）。
+     */
+    default void holdFrames(boolean on) {
+    }
+
     /** 从指定文件读档；失败返回 false。 */
     default boolean loadState(String path) {
         return false;
