@@ -30,3 +30,14 @@ artifacts/
 
 # 本地测试工具（puppeteer 之类，不进仓库）
 .tools/
+
+# 签名与本地凭据（绝不入库）
+*.jks
+*.keystore
+gradle.properties
+!gradle.properties.example
+
+# 校验/临时构建目录
+.apkcheck/
+.apkcheck2/
+.native-build*/

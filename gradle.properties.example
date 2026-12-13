@@ -1,0 +1,18 @@
+# DualPane 构建配置示例：复制为 gradle.properties 后按本机情况改
+# （gradle.properties 不入库：里面可能放签名口令）
+
+# 8GB 内存机器编 native 时会 OOM，按需固定并发与堆
+org.gradle.jvmargs=-Xmx1536m -Dfile.encoding=UTF-8
+org.gradle.workers.max=2
+org.gradle.parallel=false
+org.gradle.caching=true
+org.gradle.daemon=true
+
+android.useAndroidX=true
+android.nonTransitiveRClass=true
+
+# 签名（不配则退回本机调试密钥库，只能自己装）
+# DUALPANE_STORE_FILE=/absolute/path/to/your.jks
+# DUALPANE_STORE_PASSWORD=
+# DUALPANE_KEY_ALIAS=
+# DUALPANE_KEY_PASSWORD=

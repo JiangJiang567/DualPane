@@ -1,83 +1,58 @@
-# DualPane（M0 链路原型）
+# DualPane
 
-把一块设备的屏幕送到另一块设备上全屏显示，目标最终形态是：**主机跑 NDS / 3DS 模拟，多台副屏各占一块屏**。
+把手机 / 平板变成一台"双屏掌机"：主机跑 NDS / 3DS 模拟器，浏览器（电视、平板、另一台手机）打开副屏地址就变成第二块屏幕，画面、触摸与按键都跟着走。
 
-当前进度：**M0**——还没有接内核，先用测试图案验证「编码 → 局域网 → 浏览器全屏 → 触摸回传」这条链路。
+当前内部版本 `0.1.260`，预发布状态；1.0 之前还要过一轮多机型真机测试。
 
-## 目录
+## 能做什么
 
-```
-dualpane/
-├── app/src/main/java/io/dualpane/app/
-│   ├── MainActivity.java   主机界面：启动服务、显示接入地址与状态
-│   ├── MjpegServer.java    HTTP + MJPEG 服务（M1 换成 WebRTC）
-│   └── TestPattern.java    测试图源（M1 换成 melonDS 的 GetFramebuffers）
-└── app/src/main/assets/web/index.html   副屏页面（等比适配 + 触摸回传）
-```
+- **NDS**：melonDS 内核，上下双屏、触摸、存档自动回写；另带 FC / SFC / GBA 复古内核。
+- **3DS**：Azahar（Citra 衍生）内核，GLES / Vulkan 双后端，上屏 3D + 下屏触摸。
+- **副屏**：WebRTC（默认，低延迟）或 MJPEG 两种协议；浏览器端自带虚拟按键、键盘 / 手柄遥控、抽屉菜单，扫主机页二维码即连。
+- **布局**：双屏并排 / 一大一小 / 单上屏 / 单下屏 / 掌机单屏 + 两侧按键，游戏内可拖动微调。
+- **输入**：屏幕虚拟键、蓝牙手柄、键盘三套都能用，主机菜单、副屏页、游戏内面板都可方向键导航 + A 确认 / B 返回。
+- **工具**：即时存档、金手指、内存查看、加速、画质档、存档槽、存储管理、崩溃日志导出。
 
-## 怎么跑
+## 构建
 
-1. 装 APK 到安卓手机，打开后屏幕会显示一个地址，例如 `http://192.168.1.23:8080`
-2. 副屏设备（手机 / 平板 / 笔记本 / 电视浏览器）连同一个 WiFi，打开这个地址
-3. 副屏上应出现蓝底测试画面，含帧序号与时间戳；点画面，主机界面会显示收到的归一化坐标
-
-同网段、5GHz 优先。M0 走 MJPEG，延迟会比最终形态高，只用于验证链路。
-
-## 自建
+需要 JDK 17、Android SDK 34、NDK `26.3.11579264`（仅 arm64-v8a）。
 
 ```bash
-export JAVA_HOME=/path/to/jdk17
-export ANDROID_HOME=/path/to/android-sdk
-./gradlew assembleDebug
+# 3DS 内核为预编译 so；NDS 与复古内核源码在 app/src/main/cpp/
+./gradlew :app:assembleRelease
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`
+产物：`app/build/outputs/apk/release/app-release.apk`。
+
+仓库不含任何 keystore。自建时在 `gradle.properties` 里配置自己的签名：
+
+```properties
+DUALPANE_STORE_FILE=/absolute/path/to/your.jks
+DUALPANE_STORE_PASSWORD=...
+DUALPANE_KEY_ALIAS=...
+DUALPANE_KEY_PASSWORD=...
+```
+
+沿用官方 APK 升级必须使用同一签名，换签名只能卸载重装。
+
+## 使用
+
+1. 设置页「游戏与存储」选 ROM 文件或目录（需自备合法 dump）。
+2. 点「打开游戏画面」进模拟器。
+3. 副屏：设置页「副屏与推流」里有二维码和地址，同一局域网内用另一台设备浏览器打开。
+4. 首次使用默认「简单模式」，只露日常项；密钥库、输入分工、界面布局等进阶项在「高级设置」里。
+
+## 不包含
+
+- 任何 ROM、BIOS、3DS 密钥、title key 或种子库；均需用户自备。
+- 商业授权：SFC 内核（Snes9x）为非商业许可，商用前需替换。
 
 ## 许可
 
-上游 melonDS 为 GPLv3、Azahar 为 GPLv3+，本项目整体按 **GPLv3** 发布，永久免费、非商用。详见策划案第 11 章。
+**GPL-3.0**，跟随上游 Azahar / melonDS。第三方组件及各自许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
+## 已知限制（1.0 前）
 
-## M0 第二半：真实内核出帧（当前状态）
-
-APK 里现在带的是**真正的 melonDS 内核**（软渲染、JIT 关闭），不再是假测试图。
-
-启用方式：把 NDS ROM 放到
-
-```
-/sdcard/Android/data/io.dualpane.app/files/rom.nds
-```
-
-然后启动 App。找到 ROM 时，主页状态栏会显示「内核：melonDS（软渲染）」；找不到就退回测试图案（「内核：测试图案」）。
-
-当前只推**上屏**（256×192）到副屏，下屏像素已经在 JNI 里一起取出来了，等 M1 的屏幕源抽象再分两路上 WebRTC。
-
-需要注意：
-- 软渲染 + `-O1`，帧率不保证，M0 只验证「能跑、能出帧、能推流」，性能验收放 M1（ARM64 JIT 或 GL）。
-- 没有接 BIOS/固件选择、存档回写、音频、麦克风、摄像头、联机；这些在 `platform_android.cpp` 里是空壳实现。
-- ROM 与 BIOS 由使用者自备，APK 不内置任何游戏数据。
-
-
-## 3DS 内核（Azahar）接入状态
-
-屏幕源层已经改成通用分发（`/api/screens` 返回 sid/尺寸/是否触摸，MjpegServer 按 sid 存帧），
-所以 3DS 只要把 `3ds.top`(400×240)、`3ds.bottom`(320×240) 注册进来，传输与副屏页不用改。
-
-内核本体暂时没编出来，原因写在下面，属于构建环境限制，不是代码问题：
-
-1. `refs/azahar` 的 36 个 submodule 全是空目录，必须 `git submodule update --init --depth 1`
-   才能拿到 boost / dynarmic / cryptopp / fmt / enet / faad2 / httplib 等。
-2. 本机只有 2 核 / 4GB 内存 / 9.7GB 空闲磁盘。Azahar 的 core + video_core 在 -O2 下
-   单个 TU 峰值就能吃掉 3~4GB；boost 与 dynarmic 又是模板重灾区，按经验需要
-   8 核 / 16GB 内存 / 30GB 磁盘才稳。
-3. melonDS 那次 83 个 TU 就已经把 4GB 打满，靠 -O1 + 串行才过；Azahar 的文件数
-   与依赖量级都更大，直接照搬会 OOM。
-
-建议的接入顺序（换到大机器后执行）：
-
-- 先只编 `core`（关掉 `ENABLE_QT`、`ENABLE_SDL2`、`ENABLE_OPENGL`，用软件渲染路径），产出 `libcore.a`；
-- 写一份 `platform_azahar.cpp`，实现 Azahar 的 `Core::System`/`Frontend` 所需桩函数（比 melonDS 的平台层多出
-  「用户目录、配置、日志、消息回调」几类）；
-- JNI 里加 `nativeInit3ds(fd, size)`，跑 `Core::System::GetInstance().LoadRom()`，
-  每帧从 `VideoCore::RendererBase` 取上下屏表面（3DS 的立体两帧天然分开，直接对应 D-11 的双眼来源）；
-- 注册 `3ds.top` / `3ds.bottom` 两个屏幕源，触摸映射到下屏。
+- 只支持单副屏客户端接入，多客户端后续再做。
+- 部分 NDS 界面小字在非整数放大下偏软，整数倍方案仍在验证。
+- 3DS 部分重负载场景（如马里奥 3D 大陆投屏）帧率仍偏低。

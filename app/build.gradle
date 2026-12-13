@@ -22,14 +22,23 @@ android {
     }
 
     signingConfigs {
-        // 自用签名：沿用本机 Android 调试密钥库，保证 release 包可直接安装，
-        // 且同一台机器后续版本签名一致、可覆盖升级。
-        // 若日后要正式发布，换成专用 release keystore 即可（需保证签名不变才能升级）。
+        // 本地自用：沿用本机 Android 调试密钥库，保证 release 包可直接安装、可覆盖升级。
+        // 公开仓库不含私钥：自建时在 gradle.properties 里给下面四个属性即可，
+        // 缺省时退回调试密钥库（只有本机能用）。
+        // DUALPANE_STORE_FILE / DUALPANE_STORE_PASSWORD / DUALPANE_KEY_ALIAS / DUALPANE_KEY_PASSWORD
         release {
-            storeFile file(System.getProperty('user.home') + '/.android/debug.keystore')
-            storePassword 'android'
-            keyAlias 'androiddebugkey'
-            keyPassword 'android'
+            def ks = project.findProperty('DUALPANE_STORE_FILE')
+            if (ks != null && file(ks).exists()) {
+                storeFile file(ks)
+                storePassword project.findProperty('DUALPANE_STORE_PASSWORD') ?: ''
+                keyAlias project.findProperty('DUALPANE_KEY_ALIAS') ?: ''
+                keyPassword project.findProperty('DUALPANE_KEY_PASSWORD') ?: ''
+            } else {
+                storeFile file(System.getProperty('user.home') + '/.android/debug.keystore')
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
         }
     }
 
