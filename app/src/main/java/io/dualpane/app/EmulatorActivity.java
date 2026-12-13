@@ -976,13 +976,27 @@ public class EmulatorActivity extends Activity {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) fpsOverlay.getLayoutParams();
         int left;
         int top;
-        if (topView.getVisibility() == View.VISIBLE && topView.getWidth() > 0) {
-            // 角标宽度随文字变（帧率 99.9 / 60.0），要先量再摆，否则会越贴越靠外
+        View vis = topView.getVisibility() == View.VISIBLE ? topView : bottomView;
+        if (vis != null && vis.getWidth() > 0) {
             fpsOverlay.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
             int bw = Math.max(fpsOverlay.getMeasuredWidth(), dp(60));
             int bh = Math.max(fpsOverlay.getMeasuredHeight(), dp(16));
-            left = Math.max(0, topView.getLeft() + topView.getWidth() - bw - dp(6));
-            top = Math.max(0, topView.getTop() + topView.getHeight() - bh - dp(6));
+            // 【0.1.256】先试画面外的黑边：角标压在画面里会盖住 NDS 底部的战斗指令条
+            // （重装机兵2 用户反馈）。上方或下方黑边能放下一行就挪出去，放不下再退回画面内。
+            int layerH = screenLayer.getHeight();
+            int belowY = vis.getTop() + vis.getHeight();
+            int below = layerH - belowY;
+            int above = vis.getTop();
+            if (below >= bh + dp(4)) {
+                left = Math.max(0, (screenLayer.getWidth() - bw) / 2);
+                top = belowY + Math.max(0, (below - bh) / 2);
+            } else if (above >= bh + dp(4)) {
+                left = Math.max(0, (screenLayer.getWidth() - bw) / 2);
+                top = Math.max(0, vis.getTop() - bh - Math.max(0, (above - bh) / 2));
+            } else {
+                left = Math.max(0, vis.getLeft() + vis.getWidth() - bw - dp(6));
+                top = Math.max(0, vis.getTop() + vis.getHeight() - bh - dp(6));
+            }
         } else {
             left = dp(8);
             top = dp(8);
