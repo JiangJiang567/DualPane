@@ -165,6 +165,14 @@
     <li>用主机或手机当手柄：<code>/pad-page?player=2</code> 是 2P；电视上直接接蓝牙手柄也认，第一只 1P、第二只 2P。</li>
   </ol>
   <div class="box">这样跑起来后，主机其实只是“介绍人 + 按键中转”。画面在电视本地渲染，主机不必再推 30fps 整幅画面，省带宽也省主机发热。</div>
+  <h3>界面与按键（0.1.252 起）</h3>
+  <ul>
+    <li>菜单全中文：菜单栏、设置项、以及内核自己的核心选项（制式区域、调色板、连发间隔、音频插值…）都翻成了中文；
+        新版本文案没覆盖到的会保持英文，地址后加 <code>?zhmiss=1</code> 能看「漏网清单」。</li>
+    <li>副屏那套按键直接驱动复古内核：进「复古」后十字 / ABXY / Select / Start / L / R 都转发给内核（3DS 摇杆不参与），
+        页面上不会再冒出第二套屏幕手柄；只有直接用浏览器开 <code>/emu</code> 时才用内核自带的手柄。</li>
+    <li>FC 遇到 jsnes 不认的 mapper（如 74）会自动换 FCEUmm 内核；SFC/GBA 首次启动要先解压核心，第一次会慢几秒。</li>
+  </ul>
   <h3>已知限制</h3>
   <ul>
     <li>浏览器端现在能跑 FC/NES（jsnes）、GBA/GB/GBC（EmulatorJS + mGBA）与 SFC（EmulatorJS + Snes9x）。街机还没接。</li>

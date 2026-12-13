@@ -27,3 +27,6 @@ desktop.ini
 
 # 真机调试产物 / 从设备拉取的日志与 ROM 副本（不入库）
 artifacts/
+
+# 本地测试工具（puppeteer 之类，不进仓库）
+.tools/

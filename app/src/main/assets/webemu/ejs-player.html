@@ -256,6 +256,33 @@ function zhify() {
         box.textContent = '未翻译 ' + l.length + ' 条：\n' + l.slice(0, 40).join('\n');
       }, 800);
     }
+    // 【0.1.252】核心真跑起来之后再取选项：`?dumpopts=1` 把 getCoreOptions() 原文贴在屏幕上，
+    // 用来把 FCEUmm/Snes9x/mGBA 真实菜单项一次抓全（语言包里没有的那些就靠它补）。
+    if (q.get('dumpopts') === '1') {
+      var optBox = document.createElement('div');
+      optBox.style.cssText = 'position:fixed;right:8px;top:8px;max-width:48vw;max-height:88vh;overflow:auto;'
+        + 'padding:6px 8px;border-radius:8px;background:rgba(8,14,22,.92);color:#cfe3f6;'
+        + 'font:10px/1.4 monospace;white-space:pre-wrap;z-index:99;pointer-events:auto;';
+      optBox.textContent = '等待内核启动…';
+      document.body.appendChild(optBox);
+      var tries = 0;
+      var t = setInterval(function () {
+        tries++;
+        var em = window.EJS_emulator;
+        var gm = em && em.gameManager;
+        if (gm && typeof gm.getCoreOptions === 'function') {
+          var raw = '';
+          try { raw = gm.getCoreOptions() || ''; } catch (e) {}
+          if (raw) {
+            window.__dpCoreOpts = raw;
+            optBox.textContent = raw;
+            clearInterval(t);
+            return;
+          }
+        }
+        if (tries > 240) { optBox.textContent = '内核没起来或还没给选项（' + tries + ' 次）'; clearInterval(t); }
+      }, 250);
+    }
   });
 }
 
