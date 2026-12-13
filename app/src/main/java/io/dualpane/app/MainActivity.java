@@ -244,6 +244,16 @@ public class MainActivity extends Activity {
         settingsTitle.setTextColor(UI_TEXT);
         settingsTitle.setTextSize(22f);
         settingsTitle.setGravity(Gravity.CENTER);
+        // 【0.1.260】长按标题 2 秒 = 显示/隐藏设置页里的调试项（与游戏内 ⚙ 同一个开关）
+        settingsTitle.setOnLongClickListener(v -> {
+            boolean now = !debugItemsOn();
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                    .putBoolean("debugItems", now).apply();
+            applyDebugUi();
+            Toast.makeText(this, now ? "调试项已显示，再长按标题隐藏" : "调试项已隐藏",
+                    Toast.LENGTH_SHORT).show();
+            return true;
+        });
         titleRow.addView(settingsTitle, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -343,6 +353,7 @@ public class MainActivity extends Activity {
         rowLab.addView(button("按键映射", v ->
                 startActivity(new Intent(this, InputMappingActivity.class))));
         sec_diag.addView(rowLab);
+        dbgAdd(rowLab);
 
         // 彩蛋小游戏（0.1.81）：已常驻上屏自动开局，这里只提供切屏入口
         LinearLayout rowEgg = new LinearLayout(this);
@@ -355,6 +366,7 @@ public class MainActivity extends Activity {
             if (showingTop) switchScreen();
         }));
         sec_diag.addView(rowEgg);
+        dbgAdd(rowEgg);   // 与「主机手柄模式」里的全局上/下屏切换重复，玩家不用看
 
         // 界面布局：主副屏怎么摆、单屏时是否铺满高度、接副屏是否自动切
         LinearLayout sec_layout = beginSection(left, "界面布局", "layout");
@@ -512,6 +524,7 @@ public class MainActivity extends Activity {
         rowQ2.setGravity(Gravity.CENTER);
         rowQ2.setPadding(0, 10, 0, 0);
         texBtn = button("", v -> toggle3dsTexture());
+        dbgAdd(texBtn);   // 【0.1.260】纹理采样是画质调参项，普通玩家不用切
         rowQ2.addView(texBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         ndsQBtn = button("", v -> cycleNdsQuality());
@@ -530,6 +543,7 @@ public class MainActivity extends Activity {
         rowQ3.addView(vkBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         sec_video.addView(rowQ3);
+        dbgAdd(rowQ3);   // 渲染后端 GLES/Vulkan 属调试向，普通玩家不加这一行
         updateVkBtn();
 
         // 状态行挂在主页，设置页不再重复放一份
@@ -613,6 +627,7 @@ public class MainActivity extends Activity {
         sendLp.gravity = Gravity.CENTER_HORIZONTAL;
         sendLp.topMargin = 8;
         sec_stream.addView(sendScaleBtn, sendLp);
+        dbgAdd(sendScaleBtn);   // 发帧方式（2× / 原生 1×）是推流调参项
         refreshSendScaleLabel();
 
         // C-2：协议自测页（浏览器里把 /api/caps → /ws 帧 → 整数倍上屏 走一遍）
@@ -622,6 +637,7 @@ public class MainActivity extends Activity {
         capsLp.gravity = Gravity.CENTER_HORIZONTAL;
         capsLp.topMargin = 4;
         sec_stream.addView(capsBtn, capsLp);
+        dbgAdd(capsBtn);   // 协议自测页只在排查推流协议时用
 
         deviceText = new TextView(this);
         deviceText.setTextColor(UI_ACCENT);
@@ -2561,7 +2577,27 @@ public class MainActivity extends Activity {
         return getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("simple_ui", true);
     }
 
-    private static final String[] ADV_SECTIONS = {"key", "diag", "remote", "input", "layout"};
+    private static final String[] ADV_SECTIONS = {"key", "remote", "input", "layout"};
+
+    /** 【0.1.260】调试项（画质实验室 / 按键映射 / 协议自测 / 渲染后端 / 采样 / 发帧方式…）
+     *  默认不出现在设置页；与游戏内面板共用同一个开关：长按设置页标题「设置」2 秒切换。 */
+    private final java.util.ArrayList<android.view.View> dbgViews = new java.util.ArrayList<>();
+
+    private boolean debugItemsOn() {
+        return getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("debugItems", false);
+    }
+
+    private void dbgAdd(android.view.View v) {
+        if (v != null) {
+            dbgViews.add(v);
+            v.setVisibility(debugItemsOn() ? android.view.View.VISIBLE : android.view.View.GONE);
+        }
+    }
+
+    private void applyDebugUi() {
+        boolean on = debugItemsOn();
+        for (android.view.View v : dbgViews) v.setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);
+    }
 
     private void applySimpleUi() {
         boolean simple = simpleUiOn();
