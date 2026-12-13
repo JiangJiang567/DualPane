@@ -247,12 +247,15 @@ public class EmulatorActivity extends Activity {
                         // 0.1.98：探针报告带上当前档位，方便 adb 抓日志时知道是哪一档的数据
                         PerfProbe.setTag(perfTag());
                     }
-                    // 0.1.144+lib26：临时提示（自动降档等）优先，过点再回到常规「帧 N」
+                    // 【0.1.257】底部状态行默认不出：出帧计数 + 内核名 + 布局名对玩游戏没用，
+                    // NDS/3DS 都常驻一行小字，既压画面又干扰看字。只在临时提示（自动降档、
+                    // 加速自动关等）出现时露一下，提示过点自动收回去。
                     if (notice != null && SystemClock.uptimeMillis() < noticeUntil) {
+                        if (hint.getVisibility() != View.VISIBLE) hint.setVisibility(View.VISIBLE);
                         hint.setText(notice);
-                    } else {
-                        hint.setText(hintBase + (geomText.isEmpty() ? "" : " · " + geomText)
-                                + " · 帧 " + f);
+                    } else if (hint.getVisibility() == View.VISIBLE) {
+                        hint.setVisibility(View.GONE);
+                        notice = null;
                     }
                     // 0.1.113：角标每 15 帧（约 0.25s）探一次，内部还有 0.5s 节流，
                     // 文字只在数值真的变了才 setText，避免 60fps 下白刷 UI。
@@ -268,6 +271,7 @@ public class EmulatorActivity extends Activity {
                 if (err != null && !err.isEmpty()) {
                     fatalShown = true;
                     String first = err.split("\n", 2)[0];
+                    hint.setVisibility(View.VISIBLE);
                     hint.setText("内核已停止：" + (first.length() > 100 ? first.substring(0, 100) : first));
                 }
             }
@@ -588,6 +592,7 @@ public class EmulatorActivity extends Activity {
         hint.setTextColor(Color.parseColor("#99FFFFFF"));
         hint.setTextSize(10f);
         hint.setShadowLayer(3f, 0, 2, Color.BLACK);
+        hint.setVisibility(View.GONE);   // 【0.1.257】默认不出，只在临时提示时露一下
         FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         hintLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
@@ -1146,10 +1151,14 @@ public class EmulatorActivity extends Activity {
         }
     }
 
-    /** 顶部临时提示，8 秒后自动回到常规「帧 N」 */
+    /** 临时提示条：8 秒后自动收起（底部状态行平时不显示） */
     private void showNotice(String text) {
         notice = text;
         noticeUntil = SystemClock.uptimeMillis() + 8000;
+        if (hint != null) {
+            hint.setText(text);
+            hint.setVisibility(View.VISIBLE);
+        }
     }
 
     private static float aspectValue(int a) {
