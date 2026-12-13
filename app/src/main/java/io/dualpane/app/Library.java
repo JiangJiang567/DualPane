@@ -390,6 +390,19 @@ final class Library {
     }
 
     /**
+     * 【0.1.263】把几条记录从库里抹掉（文件已经不在、或刚由别的通路删掉了）。
+     * 只按对象身份匹配，不会误删同 romId 的另一份；抹完立刻落盘。
+     */
+    void forget(java.util.Collection<RomEntry> entries) {
+        if (entries == null || entries.isEmpty()) return;
+        java.util.Set<RomEntry> dead =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<RomEntry, Boolean>());
+        dead.addAll(entries);
+        map.values().removeIf(dead::contains);
+        save();
+    }
+
+    /**
      * 同内容（romId 相同）的条目数（T6-1 去重标记）。
      *
      * 只打标不删：同一份 ROM 的三个副本在库里是三行、各自能玩，旁边标「重复 ×3」，
@@ -467,8 +480,12 @@ final class Library {
                 e.system = o.optString("sys", null);
                 e.name = o.optString("name", null);
                 e.size = o.optLong("size", 0);
-                e.path = o.has("path") ? o.optString("path") : null;
-                e.uri = o.has("uri") ? o.optString("uri") : null;
+                // 【0.1.263】JSON 里的 null / 空串都归一成 null：否则会造出 path="" 的条目，
+                // new File("").isFile() 恒 false，清理重复副本时被静默跳过（曾表现为「已删除 0 份」）。
+                e.path = o.isNull("path") ? null : o.optString("path", null);
+                if (e.path != null && e.path.isEmpty()) e.path = null;
+                e.uri = o.isNull("uri") ? null : o.optString("uri", null);
+                if (e.uri != null && e.uri.isEmpty()) e.uri = null;
                 e.mtime = o.optLong("mtime", 0);
                 e.lastPlayed = o.optLong("played", 0);
                 e.favorite = o.optBoolean("fav", false);

@@ -3714,18 +3714,50 @@ public class MainActivity extends Activity {
         int deleted = 0;
         int failed = 0;
         int skippedUri = 0;
+        int stale = 0;
         long freed = 0;
+        // 文件已经不在的条目：删无可删，但记录还挂在库里（重复标记也因此一直在），
+        // 这里顺手把它们从库里抹掉，否则用户会看到「已删除 0 份」而列表毫无变化。
+        java.util.List<RomEntry> staleEntries = new java.util.ArrayList<>();
         for (java.util.List<RomEntry> g : groups) {
             RomEntry keep = pickKeeper(g);
             for (RomEntry e : g) {
                 if (e == keep) continue;
-                if (e.path == null) {
-                    skippedUri++;                 // SAF 目录的条目，需要授权才能删，先不动
+                if (e.path == null || e.path.isEmpty()) {
+                    // SAF 目录：只有 uri。删得掉就删，删不掉（没授权/只读）再报给用户。
+                    if (e.uri != null && deleteByUri(e.uri)) {
+                        deleted++;
+                        freed += e.size;
+                        BootTrace.stage(this, "dedupe: 删除(SAF) " + e.uri);
+                    } else {
+                        skippedUri++;
+                    }
                     continue;
                 }
                 File f = new File(e.path);
-                if (!f.isFile()) continue;
+                if (!f.isFile()) {
+                    // 【0.1.263】以前这里直接 continue，一个计数都不加，
+                    // 于是列表里全是失效路径时弹「已删除 0 份，释放 大小未知」，看着像没执行。
+                    stale++;
+                    staleEntries.add(e);
+                    BootTrace.stage(this, "dedupe: 文件已不存在 " + e.path);
+                    continue;
+                }
                 long len = f.length();
+                // 装成标题的 3DS 副本（virtual SD 上的 title/<hi8>/<lo8>/content/*.app）：
+                // 只删 .app 会留下标题记录和空壳目录，库里还会看见它 —— 整份卸载才对。
+                if (library != null && library.isTitlePath(e.path)) {
+                    long got = deleteTitleCopy(e.path);
+                    if (got > 0) {
+                        deleted++;
+                        freed += got;
+                        BootTrace.stage(this, "dedupe: 卸载标题副本 " + e.path);
+                    } else {
+                        failed++;
+                        BootTrace.stage(this, "dedupe: 标题副本卸载失败 " + e.path);
+                    }
+                    continue;
+                }
                 if (f.delete()) {
                     deleted++;
                     freed += len;
@@ -3736,12 +3768,51 @@ public class MainActivity extends Activity {
                 }
             }
         }
+        if (!staleEntries.isEmpty() && library != null) library.forget(staleEntries);
         String msg = "已删除 " + deleted + " 份，释放 " + formatSize(freed)
+                + (stale > 0 ? "；清理 " + stale + " 条失效记录（文件已不在）" : "")
                 + (failed > 0 ? "；" + failed + " 份删不掉（可能被别的应用占用）" : "")
-                + (skippedUri > 0 ? "；" + skippedUri + " 份在授权目录里，需你自己删" : "");
+                + (skippedUri > 0 ? "；" + skippedUri + " 份在授权目录里删不掉，需你自己删" : "");
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
         refreshLibrary(true);
         refreshRomText();
+    }
+
+    /** SAF 文档删除：授权目录里的条目只能走 ContentResolver，File API 看不见也删不掉。 */
+    private boolean deleteByUri(String uri) {
+        try {
+            Uri u = Uri.parse(uri);
+            if (DocumentsContract.isDocumentUri(this, u)) {
+                return DocumentsContract.deleteDocument(getContentResolver(), u);
+            }
+            return getContentResolver().delete(u, null, null) > 0;
+        } catch (Throwable t) {
+            BootTrace.stage(this, "dedupe: SAF 删除异常 " + uri + " " + t);
+            return false;
+        }
+    }
+
+    /** 【0.1.263】按标题目录整份卸载（content 连同 title 记录一起清），返回释放字节数。 */
+    private long deleteTitleCopy(String contentPath) {
+        try {
+            File content = new File(contentPath);
+            File parent = content.getParentFile();
+            File lowDir = parent == null ? null : parent.getParentFile();
+            if (lowDir == null) return 0;
+            for (TitleStore.Item it : TitleStore.scan(this)) {
+                if (it.dir == null || !it.dir.getAbsolutePath().equals(lowDir.getAbsolutePath())) continue;
+                long freed = TitleStore.delete(this, it, false);
+                try {
+                    RomStore.removeTitleInstallByTitleId(this,
+                            Long.parseUnsignedLong(it.titleId, 16));
+                } catch (Throwable ignored) {
+                }
+                return freed;
+            }
+        } catch (Throwable t) {
+            BootTrace.stage(this, "dedupe: 标题卸载异常 " + contentPath + " " + t);
+        }
+        return 0;
     }
 
     // ===== 0.1.143：NDS ROM 体检 / 存档类型覆盖 / 强制载入 =====
