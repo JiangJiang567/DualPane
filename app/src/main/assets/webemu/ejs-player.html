@@ -61,11 +61,27 @@ function getRec(key) {
 
 getRec(KEY).then(function (rec) {
   if (!rec || !rec.blob) return fail('本机库里没有这个 ROM（key=' + KEY + '）');
-  var url = URL.createObjectURL(new Blob([rec.blob], { type: 'application/octet-stream' }));
+  // 【0.1.251】不再用 blob: URL 交给 EJS。EJS 对非 http(s) 的 gameUrl 会走 fetch(blob)
+  // 这条额外链路，一旦失败就笼统报「网络错误」（emulator.js:883），既看不出是哪一步，
+  // 也把一份 16MB 的字节在 WebView 里多搬一次。直接给 Blob 对象：EJS 的 toData() 认得
+  // Blob/File，downloadFile 会立刻返回数据，根本不发起网络请求。
+  var blob = new Blob([rec.blob], { type: 'application/octet-stream' });
+  // 核心资产先自检：缺了就让 EJS 回落 CDN，而 CDN 在内网/无外网时必然失败，
+  // 报出来的还是「网络错误」，等于把真因藏起来。这里提前给一句人话。
+  var coreAsset = '/emu/ejs/data/cores/' + CORE + '-wasm.data';
+  fetch(coreAsset, { method: 'HEAD' }).then(function (r) {
+    if (!r.ok) return fail('核心资产缺失：' + coreAsset + '（HTTP ' + r.status + '）\n请检查 APK 是否带上了 ejs/data/cores');
+    boot(blob);
+  }).catch(function () { boot(blob); });   // HEAD 被拦不算错，照常启动
+}).catch(function (e) {
+  fail('读本机库失败：' + (e && e.message ? e.message : e));
+});
+
+function boot(blob) {
   window.EJS_player = '#ejs';
   window.EJS_core = CORE;          // mgba / snes9x，核心资产都在 /emu/ejs/data/cores/
   window.EJS_pathtodata = '/emu/ejs/data/';
-  window.EJS_gameUrl = url;
+  window.EJS_gameUrl = blob;
   window.EJS_gameName = NAME;
   window.EJS_language = 'zh-CN';
   window.EJS_startOnLoaded = true;
@@ -89,9 +105,7 @@ getRec(KEY).then(function (rec) {
   s.src = '/emu/ejs/data/loader.js';
   s.onerror = function () { fail('loader.js 没加载：/emu/ejs/data/ 没打进包？'); };
   document.body.appendChild(s);
-}).catch(function (e) {
-  fail('读本机库失败：' + (e && e.message ? e.message : e));
-});
+}
 </script>
 </body>
 </html>

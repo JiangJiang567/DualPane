@@ -573,6 +573,18 @@ function applySoundBtn() {
 
 function fail(e) {
   var msg = (e && e.message) ? e.message : String(e);
+  // 【0.1.251】jsnes 只认少数几种 mapper，遇到不认识的直接 throw「Unsupported mapper: 74」，
+  // 页面就停在黑屏上，看着像"什么都没发生"。这里翻译成人话，并指一条能玩的路。
+  var mp = /Unsupported\s+(?:mapper|Mapper)\s*[:：]?\s*(\d+)/i.exec(msg);
+  if (mp) {
+    $('hudFps').textContent = '不支持';
+    $('hudRom').textContent = 'mapper ' + mp[1];
+    log('这款卡带用的是 mapper ' + mp[1] + '，副屏本地的 jsnes 内核不支持它。\n' +
+        '能跑的路只有一条：回主页用「主机 native（FCEUmm）」打开同一款游戏——\n' +
+        '那里是真正的 FCEUmm 内核，mapper 74 是它原生支持的，副屏可以走串流看画面。');
+    if (window.console) console.error(e);
+    return;
+  }
   $('hudFps').textContent = '失败';
   $('hudRom').textContent = msg;
   log('运行失败：' + msg + '\n\n常见原因：\n· ROM 不是 iNES/NES2.0（0x4E 0x45 0x53 0x1A 缺）\n· 主机库条目是 SAF，/rom/ 整份下发超时\n· jsnes.min.js 没进包');
