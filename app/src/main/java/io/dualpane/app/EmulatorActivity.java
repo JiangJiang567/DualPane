@@ -186,6 +186,11 @@ public class EmulatorActivity extends Activity {
     private boolean fpsOverlayOn = true;
     /** 【0.1.174】触摸坐标显示（诊断用）：看触屏点不准到底是映射偏了还是游戏没响应 */
     private boolean touchHudOn = false;
+    /** 【0.1.259】调试项开关：帧率角标 / 触摸坐标尺 / 内存修改 / 布局模式 这些只有调内核、
+     *  量按键映射时才有用，默认不出现在 ⚙ 面板里。长按 ⚙ 2 秒切一次（玩家不会碰巧按到）。 */
+    private boolean debugItems = false;
+    private LinearLayout debugGroup;
+    private final java.util.ArrayList<TextView> debugRows = new java.util.ArrayList<>();
     private TextView touchHud;
     /** 【0.1.176】⚙ 工具组里的开关按钮，点一次就能开/关坐标尺 */
     private TextView touchHudBtn;
@@ -2309,6 +2314,9 @@ public class EmulatorActivity extends Activity {
     private void buildQuickMenu() {
         SharedPreferences pref = getSharedPreferences("dp_pref", MODE_PRIVATE);
         unsqueeze = pref.getBoolean("unsqueeze", true);
+        debugItems = pref.getBoolean("debugItems", false);
+        debugRows.clear();
+        debugGroup = null;
 
         quickBtn = new TextView(this);
         quickBtn.setText("⚙");
@@ -2322,6 +2330,16 @@ public class EmulatorActivity extends Activity {
         quickBtn.setBackground(gearBg);
         quickBtn.setAlpha(0.35f);
         quickBtn.setOnClickListener(v -> toggleQuickMenu());
+        // 【0.1.259】长按 ⚙ 2 秒 = 显示/隐藏调试项（普通玩家不会触发，我们现场排查用）
+        quickBtn.setOnLongClickListener(v -> {
+            debugItems = !debugItems;
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                    .putBoolean("debugItems", debugItems).apply();
+            applyDebugRows();
+            if (panelLevel != 0) showPanel(panelLevel);
+            toast(debugItems ? "调试项已显示（再长按齿轮隐藏）" : "调试项已隐藏");
+            return true;
+        });
         FrameLayout.LayoutParams gearLp = new FrameLayout.LayoutParams(dp(36), dp(36));
         gearLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         gearLp.topMargin = dp(6);
@@ -2397,7 +2415,7 @@ public class EmulatorActivity extends Activity {
             // 现在入口只在「设置 → 视频 → 渲染后端」（切换后 App 自动重启）。
         }
 
-        // 0.1.113：实时帧率角标开关
+        // 0.1.113：实时帧率角标开关（【0.1.259】调试项，默认不出清单）
         TextView fpsBtn = quickItem("◷", "帧率角标", fpsOverlayOn ? "显示" : "关闭");
         fpsBtn.setOnClickListener(v -> {
             fpsOverlayOn = !fpsOverlayOn;
@@ -2407,7 +2425,7 @@ public class EmulatorActivity extends Activity {
             fpsTextLast = "";
             updateFpsOverlay();
         });
-        addQuickRow(fpsBtn);
+        dbgAdd(fpsBtn);
 
         // ---- 性能 ----
         // 0.1.111-fix5：当前 so 是回退版，没有加速/金手指/内存/存档符号。
@@ -2442,7 +2460,7 @@ public class EmulatorActivity extends Activity {
         // 等于藏起来了：没人会想到诊断工具在布局页。放到「工具」组，一次点开。
         touchHudBtn = quickItem("✛", "触摸坐标", touchHudOn ? "开" : "关");
         touchHudBtn.setOnClickListener(v -> setTouchHud(!touchHudOn));
-        addQuickRow(touchHudBtn);
+        dbgAdd(touchHudBtn);
 
         if (tools) {
         // 0.1.114：工具三件套（金手指 / 内存 / 即时存档）。都开在对话框里，不占画面。
@@ -2458,7 +2476,7 @@ public class EmulatorActivity extends Activity {
             toggleQuickMenu();
             ToolPanels.showMemory(this, core);
         });
-        addQuickRow(memBtn);
+        dbgAdd(memBtn);
 
         TextView stateBtn = quickItem("▣", "即时存档", "");
         stateBtn.setOnClickListener(v -> {
@@ -2481,7 +2499,7 @@ public class EmulatorActivity extends Activity {
         setQuickText(layoutBtn, "⊞", "布局调整", "");
         addQuickRow(layoutBtn);
         setQuickText(layoutModeBtn, "✥", "布局模式", "");
-        addQuickRow(layoutModeBtn);
+        dbgAdd(layoutModeBtn);
         aspectBtn = quickItem("⤢", "画幅", unsqueeze ? "还原 5:3" : "原样");
         aspectBtn.setOnClickListener(v -> {
             unsqueeze = !unsqueeze;
@@ -2495,6 +2513,14 @@ public class EmulatorActivity extends Activity {
             layoutScreens();
         });
         addQuickRow(aspectBtn);
+
+        // 【0.1.259】调试项单独成组，平时整组隐藏（长按 ⚙ 才露出来）
+        if (!debugRows.isEmpty()) {
+            debugGroup = quickGroup("调试");
+            for (TextView v : debugRows) addQuickRow(v);
+            applyDebugRows();
+        }
+
         TextView collapse = quickItem("×", "收起", "");
         collapse.setOnClickListener(v -> toggleQuickMenu());
         addQuickRow(collapse);
@@ -2522,6 +2548,18 @@ public class EmulatorActivity extends Activity {
 
         topView.setUnsqueeze(unsqueeze);
         bottomView.setUnsqueeze(unsqueeze);
+    }
+
+    /** 调试项先收进列表，等「布局」组铺完再统一挂到「调试」组 */
+    private void dbgAdd(TextView v) {
+        if (v != null) debugRows.add(v);
+    }
+
+    /** 调试组整组显隐（长按 ⚙ 切换后立即生效，不用重开 App） */
+    private void applyDebugRows() {
+        if (debugGroup != null) {
+            debugGroup.setVisibility(debugItems ? View.VISIBLE : View.GONE);
+        }
     }
 
     /** 清单里一行：统一宽度，避免每行长短不一把面板撑成锯齿 */
@@ -2848,13 +2886,15 @@ public class EmulatorActivity extends Activity {
 
         // 【0.1.174】触摸坐标显示：NDS 起名/菜单点不准时，用它一次定位是「映射偏了」还是「游戏没响应」。
         // 打开后每次触摸都会在左下角显示归一化坐标和 256×192 / 400×240 的像素坐标。
-        LinearLayout rowT = row();
-        rowT.addView(pbtn(touchHudOn ? "触摸坐标 开" : "触摸坐标", touchHudOn, () -> {
-            setTouchHud(!touchHudOn);
-            showPanel(1);
-        }));
-        rowT.addView(pbtn("关闭", false, () -> showPanel(0)));
-        panelBody.addView(rowT);
+        // 【0.1.259】调试项：只有长按 ⚙ 打开调试后才出现（⚙ 工具组里还有一份，别重复露两次）。
+        if (debugItems) {
+            LinearLayout rowT = row();
+            rowT.addView(pbtn(touchHudOn ? "触摸坐标 开" : "触摸坐标", touchHudOn, () -> {
+                setTouchHud(!touchHudOn);
+                showPanel(1);
+            }));
+            panelBody.addView(rowT);
+        }
 
         LinearLayout row4 = row();
         row4.addView(pbtn("高级（尺寸/朝向/导出）", false, () -> showPanel(4)));
