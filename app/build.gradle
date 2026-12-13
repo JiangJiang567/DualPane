@@ -13,7 +13,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode 271
-        versionName "0.1.239"
+        versionName "0.1.252"
 
         ndk {
             abiFilters 'arm64-v8a'

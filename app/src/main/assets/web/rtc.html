@@ -83,7 +83,9 @@
     font: 11px/1.5 monospace; opacity: .58; pointer-events: none; max-width: 46vmin;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* 复古内核那层自带 HUD / 返回键 / 菜单，副屏这套先收起来，别两套 UI 抢同一块像素 */
-  body.emu #hud, body.emu #quick, body.emu #pad { display: none; }
+  /* 【0.1.252】进复古内核时副屏的 HUD / 快捷键让位，但**按键层留着**：
+     复古内核里没有再养一套 EJS 虚拟手柄，副屏这套直接转发进 EJS（见 emuPad）。 */
+  body.emu #hud, body.emu #quick { display: none; }
   #dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
     border: 2px solid #FFD24C; pointer-events: none; display: none; z-index: 10; }
 
@@ -1453,17 +1455,33 @@
   paintPad();
 
   let keyMask = 0;
+  // 【0.1.252】复古内核（/emu → ejs-player）里没有实体手柄，副屏这套按键直接接管：
+  // 按键位发进 iframe，由子页映射成 libretro 的 joypad id，调 EJS 的 simulateInput。
+  // 这样只养一套手柄，不会和 EJS 自带的虚拟手柄打架（子页检测到本页就会关掉自己那套）。
+  window.__dpPadIsSource = true;
+  function emuPad(bit, down) {
+    const f = document.getElementById('emuFrame');
+    if (!f || f.style.display === 'none' || !f.contentWindow) return false;
+    try {
+      if (typeof f.contentWindow.__dpPadForward === 'function') {
+        return f.contentWindow.__dpPadForward(bit, down) !== false;
+      }
+    } catch (_) {}
+    return false;
+  }
   pad.querySelectorAll('button[data-bit]').forEach(function (btn) {
     const bit = 1 << parseInt(btn.dataset.bit, 10);
     const down = function (ev) {
       ev.preventDefault(); ev.stopPropagation();
       btn.classList.add('pressed');
+      if (emuPad(parseInt(btn.dataset.bit, 10), true)) return;   // 复古内核里只走转发
       keyMask |= bit;
       sendInput({ t: 'key', m: keyMask });
     };
     const up = function (ev) {
       ev.preventDefault(); ev.stopPropagation();
       btn.classList.remove('pressed');
+      if (emuPad(parseInt(btn.dataset.bit, 10), false)) return;
       keyMask &= ~bit;
       sendInput({ t: 'key', m: keyMask });
     };

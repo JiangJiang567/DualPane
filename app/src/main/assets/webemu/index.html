@@ -393,6 +393,20 @@ function closeEjs() {
   $('ejsFrame').src = 'about:blank';
 }
 
+// 【0.1.252】副屏虚拟键接管：外层（rtc.html）把按键位发进来，转给 EJS 子页。
+// 位号沿用副屏那套：0=A 1=B 2=Select 3=Start 4=右 5=左 6=上 7=下 8=R 9=L 10=X 11=Y 14=ZL 15=ZR。
+window.__dpPadForward = function (bit, down) {
+  var f = document.getElementById('ejsFrame');
+  if (!f || !f.contentWindow) return false;
+  try {
+    if (typeof f.contentWindow.__dpPad !== 'function') return false;   // 子页还没起来，交给父页兜底
+    f.contentWindow.__dpPad(bit, down);
+    return true;
+  } catch (e) {
+    return false;                                                       // 跨源/沙箱被拦，别把按键吞掉
+  }
+};
+
 $('gbaBack').addEventListener('click', closeEjs);
 
 // 一项点击的完整流程：已缓存 → 直开；没缓存 → 边下边显示进度 → 写库 → 开跑

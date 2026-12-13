@@ -192,12 +192,24 @@ function zhLoad() {
   });
 }
 
+// 【0.1.252】漏网名单：翻不出来的英文串记下来，`?zhmiss=1` 时右下角列出来，方便一次性补词表。
+window.__dpZhMiss = [];
+function zhMiss(s) {
+  if (window.__dpZhMiss.indexOf(s) >= 0) return;
+  window.__dpZhMiss.push(s);
+  if (window.__dpZhMiss.length === 1) console.log('[dp-zh] 未翻译文案，带 ?zhmiss=1 打开可看清单');
+}
+
 function zhText(s) {
   if (!zhMap || !s) return s;
   var t = s.trim();
   if (!t || t.length > 40) return s;          // 长句不碰，避免误翻半句话
   var v = zhMap[t];
-  if (v === undefined) return s;
+  if (v === undefined) {
+    // 纯英文短串才记：中文/数字/单字母不记，避免清单里全是噪声
+    if (/[A-Za-z]{2,}/.test(t) && !/[\u4e00-\u9fa5]/.test(t) && t.length > 2) zhMiss(t);
+    return s;
+  }
   return s.replace(t, v);
 }
 
@@ -232,8 +244,37 @@ function zhify() {
         }
       }).observe(document.body, { childList: true, subtree: true, characterData: true });
     } catch (e) {}
+    // 一次性对账用：?zhmiss=1 会把还没翻的英文列在左下角，截图发我就能补齐词表
+    if (q.get('zhmiss') === '1') {
+      var box = document.createElement('div');
+      box.style.cssText = 'position:fixed;left:8px;bottom:8px;max-width:46vw;max-height:40vh;overflow:auto;'
+        + 'padding:6px 8px;border-radius:8px;background:rgba(8,14,22,.9);color:#9fe8b6;'
+        + 'font:11px/1.45 monospace;white-space:pre-wrap;z-index:99;pointer-events:auto;';
+      document.body.appendChild(box);
+      setInterval(function () {
+        var l = window.__dpZhMiss;
+        box.textContent = '未翻译 ' + l.length + ' 条：\n' + l.slice(0, 40).join('\n');
+      }, 800);
+    }
   });
 }
+
+// 【0.1.252】副屏虚拟键接管：外层（rtc.html）按键位发进来，这里翻成 libretro 的 joypad id，
+// 直接喂 EJS 的 simulateInput（和它自己虚拟手柄用的是同一个入口，不靠伪造键盘事件）。
+// 位号沿用副屏那套：0=A 1=B 2=Select 3=Start 4=右 5=左 6=上 7=下 8=R 9=L 10=X 11=Y 14=ZL 15=ZR。
+var DP2RETRO = { 0: 8, 1: 0, 2: 2, 3: 3, 4: 7, 5: 6, 6: 4, 7: 5, 8: 11, 9: 10, 10: 9, 11: 1, 14: 12, 15: 13 };
+window.__dpPad = function (bit, down) {
+  var id = DP2RETRO[bit];
+  if (id === undefined) return false;
+  var em = window.EJS_emulator;
+  if (!em || !em.gameManager || typeof em.gameManager.simulateInput !== 'function') return false;
+  try {
+    em.gameManager.simulateInput(0, id, down ? 1 : 0);
+    return true;
+  } catch (e) {
+    return false;
+  }
+};
 
 function boot(blob, romUrl) {
   window.EJS_player = '#ejs';
@@ -255,10 +296,13 @@ function boot(blob, romUrl) {
     }
   } catch (e) {}
   // 【0.1.252】触屏设备上把 EJS 自带的那套虚拟手柄默认打开（桌面浏览器里 EJS 自己会忽略），
-  // 玩家在副屏/iPad 上没有实体手柄时也能玩。
+  // 玩家在副屏/iPad 上没有实体手柄时也能玩；但**外层副屏已经把按键转发进来**时就不再养第二套，
+  // 否则同一位置两套按钮互相打架（点一下可能两遍/点空）。
   window.EJS_defaultOptions = window.EJS_defaultOptions || {};
+  var hasOuterPad = false;
+  try { hasOuterPad = !!(window.parent && window.parent.__dpPadForward); } catch (e) {}
   if (window.EJS_defaultOptions['virtual-gamepad'] === undefined) {
-    window.EJS_defaultOptions['virtual-gamepad'] = 'enabled';
+    window.EJS_defaultOptions['virtual-gamepad'] = hasOuterPad ? 'disabled' : 'enabled';
     window.EJS_defaultOptions['menu-bar-button'] = 'visible';
   }
   zhify();
