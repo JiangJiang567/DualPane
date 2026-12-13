@@ -389,12 +389,13 @@ public class EmulatorActivity extends Activity {
         attachTouch(topView, AdjustBus.TOP);
         attachTouch(bottomView, AdjustBus.BOTTOM);
 
-        // 0.1.113：实时帧率角标（默认关，游戏内 ⚙ → 显示 → 帧率角标 可临时打开自测）。
-        // 【0.1.258】默认改成隐藏：fps / 内核耗时 / 回拷耗时 只有调内核和排查掉帧时才有意义，
-        // 日常玩起来只是压在画面上的一串数字。pref 换新键 fpsOverlay2，升级后一律回到「关」，
-        // 避免沿用旧键导致更新完还显示。开关打开时位置固定见 positionFpsOverlay。
+        // 0.1.113：实时帧率角标（游戏内 ⚙ → 显示 → 帧率角标 可开可关）。
+        // 【0.1.258】曾默认隐藏；【0.1.262】按用户要求恢复默认显示——1.0 前的兼容性/
+        // 掉帧排查阶段，手里得随时有 fps、内核耗时、回拷耗时这三个数。
+        // pref 换新键 fpsOverlay3（默认 true），老键 fpsOverlay2 作废，升级后直接可见。
+        // 角标位置见 positionFpsOverlay：所有可见屏并集矩形的右上角内侧。
         fpsOverlayOn = getSharedPreferences("dp_pref", MODE_PRIVATE)
-                .getBoolean("fpsOverlay2", false);
+                .getBoolean("fpsOverlay3", true);
         fpsOverlay = new TextView(this);
         fpsOverlay.setTextSize(10f);
         fpsOverlay.setTextColor(0xFFCFE8D8);
@@ -2420,7 +2421,7 @@ public class EmulatorActivity extends Activity {
         fpsBtn.setOnClickListener(v -> {
             fpsOverlayOn = !fpsOverlayOn;
             getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
-                    .putBoolean("fpsOverlay2", fpsOverlayOn).apply();
+                    .putBoolean("fpsOverlay3", fpsOverlayOn).apply();
             setQuickText(fpsBtn, "◷", "帧率角标", fpsOverlayOn ? "显示" : "关闭");
             fpsTextLast = "";
             updateFpsOverlay();
