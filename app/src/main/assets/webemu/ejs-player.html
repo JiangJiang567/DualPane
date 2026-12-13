@@ -13,7 +13,8 @@
   }
   /* 【0.1.227】一次性提示：告诉玩家画面档在 EJS 自己的菜单里，几秒后自动消失 */
   #hint {
-    position: fixed; left: 50%; top: 10px; transform: translateX(-50%);
+    /* 【0.1.251】从顶部中间挪到底部：顶上要留给「回清单 / 退出」，两行字压在一起 */
+    position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%);
     max-width: 92%; padding: 6px 12px; border-radius: 8px;
     background: rgba(8, 14, 22, .82); color: #cfe3f6;
     font: 12px/1.5 system-ui, sans-serif; pointer-events: none;
@@ -32,8 +33,13 @@
 var q = new URLSearchParams(location.search);
 var KEY = q.get('k'), NAME = q.get('n') || 'ROM';
 // 【0.1.229】子页同时服务两个内核：c=mgba（GBA/GB/GBC）/ c=snes9x（SFC/SNES）。
+// 【0.1.251】加 fceumm（FC/NES）：libretro 版 FCEUmm 的 mapper 表比 jsnes 全，
+// 主页面遇到 jsnes 不认的 mapper 会带 c=fceumm 进来。
 // 认不出的值一律回 mgba，宁可跑错内核也别白屏。
-var CORE = q.get('c') === 'snes9x' ? 'snes9x' : 'mgba';
+var CQ = q.get('c');
+var CORE = (CQ === 'snes9x' || CQ === 'fceumm') ? CQ : 'mgba';
+// EJS 内核名（fceumm 在小写里就叫 fceumm）
+var CORE_TITLE = CORE === 'snes9x' ? 'Snes9x' : (CORE === 'fceumm' ? 'FCEUmm' : 'mGBA');
 
 function fail(msg) {
   var w = document.getElementById('wait');
@@ -59,29 +65,53 @@ function getRec(key) {
   });
 }
 
-getRec(KEY).then(function (rec) {
-  if (!rec || !rec.blob) return fail('本机库里没有这个 ROM（key=' + KEY + '）');
-  // 【0.1.251】不再用 blob: URL 交给 EJS。EJS 对非 http(s) 的 gameUrl 会走 fetch(blob)
-  // 这条额外链路，一旦失败就笼统报「网络错误」（emulator.js:883），既看不出是哪一步，
-  // 也把一份 16MB 的字节在 WebView 里多搬一次。直接给 Blob 对象：EJS 的 toData() 认得
-  // Blob/File，downloadFile 会立刻返回数据，根本不发起网络请求。
-  var blob = new Blob([rec.blob], { type: 'application/octet-stream' });
+// 【0.1.251】游戏 ROM 优先走真实 HTTP 地址 `/rom/<id>`：
+//   EJS 内部对 gameUrl 的标准路径就是"HEAD 一下 + GET 一份"，http(s) 地址是它最熟的路，
+//   也给得出 Content-Length 和 Range；blob: / Blob 对象那条路一旦有一环不顺，
+//   报出来永远是一句「网络错误」（emulator.js:883），排查全靠猜。
+//   父页会把库里的 romId 一起带过来；没带（老页面缓存）才退回本机库的 Blob。
+var RID = q.get('id');
+
+// 拿 ROM 来源：有 romId 就不必等本机库（IDB 被系统清掉也不该拦住玩游戏）
+function pickSource() {
+  return new Promise(function (res) {
+    if (RID) return res({ id: RID, blob: null });
+    getRec(KEY).then(function (rec) {
+      if (!rec || !rec.blob) return fail('本机库里没有这个 ROM（key=' + KEY + '）\n（也没收到 romId，副屏无法直连主机库）');
+      res({ id: '', blob: new Blob([rec.blob], { type: 'application/octet-stream' }) });
+    }).catch(function (e) {
+      fail('读本机库失败：' + (e && e.message ? e.message : e));
+    });
+  });
+}
+
+pickSource().then(function (src) {
+  if (!src.blob && !src.id) return;
   // 核心资产先自检：缺了就让 EJS 回落 CDN，而 CDN 在内网/无外网时必然失败，
   // 报出来的还是「网络错误」，等于把真因藏起来。这里提前给一句人话。
   var coreAsset = '/emu/ejs/data/cores/' + CORE + '-wasm.data';
   fetch(coreAsset, { method: 'HEAD' }).then(function (r) {
     if (!r.ok) return fail('核心资产缺失：' + coreAsset + '（HTTP ' + r.status + '）\n请检查 APK 是否带上了 ejs/data/cores');
-    boot(blob);
-  }).catch(function () { boot(blob); });   // HEAD 被拦不算错，照常启动
-}).catch(function (e) {
-  fail('读本机库失败：' + (e && e.message ? e.message : e));
+    if (!src.id) return boot(src.blob, null);
+    // ROM 也先自检一次，失败就把状态码亮出来，别再落到 EJS 的笼统文案里
+    var romUrl = '/rom/' + encodeURIComponent(src.id);
+    var ctrl = ('AbortController' in window) ? new AbortController() : null;
+    if (ctrl) setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 2500);
+    fetch(romUrl, { method: 'HEAD', signal: ctrl ? ctrl.signal : undefined }).then(function (rr) {
+      if (!rr.ok) return fail('ROM 拉取失败：' + romUrl + '（HTTP ' + rr.status + '）\n主机库可能已经移走了这个文件');
+      boot(null, romUrl);
+    }).catch(function () {
+      // 超时/被中断不代表真的拿不到（有的服务不认 HEAD），交给 EJS 用 GET 走一遍
+      boot(null, romUrl);
+    });
+  }).catch(function () { boot(src.blob, src.id ? '/rom/' + encodeURIComponent(src.id) : null); });
 });
 
-function boot(blob) {
+function boot(blob, romUrl) {
   window.EJS_player = '#ejs';
-  window.EJS_core = CORE;          // mgba / snes9x，核心资产都在 /emu/ejs/data/cores/
+  window.EJS_core = CORE;          // mgba / snes9x / fceumm，核心资产都在 /emu/ejs/data/cores/
   window.EJS_pathtodata = '/emu/ejs/data/';
-  window.EJS_gameUrl = blob;
+  window.EJS_gameUrl = romUrl || blob;
   window.EJS_gameName = NAME;
   window.EJS_language = 'zh-CN';
   window.EJS_startOnLoaded = true;
@@ -97,7 +127,7 @@ function boot(blob) {
     }
   } catch (e) {}
   document.getElementById('wait').style.display = 'none';
-  document.title = (CORE === 'snes9x' ? 'Snes9x' : 'mGBA') + ' · 本机内核';
+  document.title = CORE_TITLE + ' · 本机内核';
   var hint = document.getElementById('hint');
   hint.style.opacity = '1';
   setTimeout(function () { hint.style.opacity = '0'; }, 6000);
@@ -109,3 +139,4 @@ function boot(blob) {
 </script>
 </body>
 </html>
+

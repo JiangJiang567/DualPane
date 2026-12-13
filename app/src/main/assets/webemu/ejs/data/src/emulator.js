@@ -131,6 +131,11 @@ class EmulatorJS {
                 return;
             }
             const xhr = new XMLHttpRequest();
+            // 【DP 诊断】记下每一次真实请求（方法 + 地址），失败时一起摊到屏上
+            try {
+                window.__dpTrail = window.__dpTrail || [];
+                window.__dpTrail.push((opts && opts.method || "GET") + " " + path);
+            } catch (e) {}
             if (progressCB instanceof Function) {
                 xhr.addEventListener("progress", (e) => {
                     const progress = e.total ? " " + Math.floor(e.loaded / e.total * 100).toString() + "%" : " " + (e.loaded / 1048576).toFixed(2) + "MB";
@@ -141,6 +146,7 @@ class EmulatorJS {
                 if (xhr.readyState === xhr.DONE) {
                     let data = xhr.response;
                     if (xhr.status.toString().startsWith("4") || xhr.status.toString().startsWith("5")) {
+                        try { window.__dpTrail.push("  ✗ HTTP " + xhr.status) } catch (e) {}
                         cb(-1);
                         return;
                     }
@@ -154,7 +160,10 @@ class EmulatorJS {
                 }
             }
             if (opts.responseType) xhr.responseType = opts.responseType;
-            xhr.onerror = () => cb(-1);
+            xhr.onerror = () => {
+                try { window.__dpTrail.push("  ✗ 网络中断/被拦") } catch (e) {}
+                cb(-1);
+            };
             xhr.open(opts.method, path, true);
             xhr.send();
         })
@@ -511,6 +520,12 @@ class EmulatorJS {
     }
     startGameError(message) {
         console.log(message);
+        // 【DP 诊断】把最近几次资源请求摊在屏上：EJS 的错误文案太笼统，
+        // 「网络错误」既可能是核心没拉到，也可能是 ROM 没拉到，不带线索就没法查。
+        try {
+            var t = window.__dpTrail || [];
+            if (t.length) message = message + "\n\n最近请求：\n" + t.slice(-6).join("\n");
+        } catch (e) {}
         this.textElem.innerText = message;
         this.textElem.classList.add("ejs_error_text");
 

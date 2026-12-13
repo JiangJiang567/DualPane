@@ -27,9 +27,11 @@
     border-radius: 3.5vmin; border: 1px solid #8FA6B8; background: #B31B2129;
     color: #fff; font: calc(2.9vmin)/1 system-ui, sans-serif; pointer-events: auto; touch-action: none; }
   /* 菜单球：圆形入口，点开展开抽屉；再点抽屉遮罩收起 */
-  #menuBtn { position: absolute; right: 1.8vmin; top: 50%; transform: translateY(-50%);
-    width: 9.4vmin; height: 9.4vmin; padding: 0; border-radius: 50%; border: 1px solid #8FA6B8;
-    background: #B31B2129; color: #fff; font: calc(4.4vmin)/1 system-ui, sans-serif;
+  /* 【0.1.251】从"右缘正中"挪到右上角下方：正中会压到 ABXY 的最外一颗，
+     而且和 3DS 的 ZR/R 是同一竖列，手指从 R 往右下滑就误触菜单。 */
+  #menuBtn { position: absolute; right: 2vmin; top: calc(1.4vmin + 8.4vmin);
+    width: 10.6vmin; height: 10.6vmin; padding: 0; border-radius: 50%; border: 1px solid #8FA6B8;
+    background: #B31B2129; color: #fff; font: calc(4.6vmin)/1 system-ui, sans-serif;
     pointer-events: auto; z-index: 16; touch-action: none; }
   #quick button.on { border-color: #7CFF9B; color: #7CFF9B; }
 
@@ -75,31 +77,41 @@
   #drawer .sec.fold.open > .t { margin-bottom: 6px; }
   #drawer .foldMark { color: #71828f; font-weight: 400; font-size: 11px; }
 
-  #hud { position: absolute; left: 10px; top: 8px; z-index: 9; color: #7CFF9B;
-    font: 12px/1.5 monospace; opacity: .62; pointer-events: none; }
+  /* 【0.1.251】HUD 原来钉在 left:10px/top:8px，正好被左上角 L/ZL 那排盖住一半，
+     看着像叠字。现在让它按顶栏高度让出一行，字号也收一档。 */
+  #hud { position: absolute; left: 2vmin; top: calc(1.4vmin + 8.6vmin); z-index: 9; color: #7CFF9B;
+    font: 11px/1.5 monospace; opacity: .58; pointer-events: none; max-width: 46vmin;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 复古内核那层自带 HUD / 返回键 / 菜单，副屏这套先收起来，别两套 UI 抢同一块像素 */
+  body.emu #hud, body.emu #quick, body.emu #pad { display: none; }
   #dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
     border: 2px solid #FFD24C; pointer-events: none; display: none; z-index: 10; }
 
   /* 【0.1.237】按键层照搬模拟器内虚拟键（KeyPadSkin）：深蓝灰七成底 + 浅蓝描边 + 白字，
      左下十字、右下 ABXY 菱形、上缘 L/R（3DS 另带 ZL/ZR）、下缘 Select/Start；
      尺寸按 vmin 排，横竖屏都不会叠在一起，也不压到底部导航 */
-  #pad { position: absolute; inset: 0; display: none; pointer-events: none; z-index: 8; --k: 9.4vmin; }
+  /* 【0.1.251】按键加大 + 间距加大：原来 9.4vmin 一颗、间距 0.8vmin，手机上太密，
+     十字和 ABXY 的斜对角经常一按两颗。现在给像素下限兜底（小窗口不会缩成小圆点）。 */
+  #pad { position: absolute; inset: 0; display: none; pointer-events: none; z-index: 8;
+    --k: clamp(56px, 10.8vmin, 112px); }
   #pad.on { display: block; }
   #pad .col { position: absolute; bottom: calc(2.4vmin + var(--safeB));
-    display: grid; gap: 0.8vmin; pointer-events: auto; }
+    display: grid; gap: 2.2vmin; pointer-events: auto; }
   #pad button { width: var(--k); height: var(--k); border-radius: 50%; border: 1px solid #8FA6B8;
     background: #B31B2129; color: #fff; font: calc(var(--k) * 0.28)/1 system-ui, sans-serif;
     touch-action: none; -webkit-user-select: none; user-select: none; }
   #pad button.pressed { background: #C33E6B4A; border-color: #7CFF9B; }
   #pad .pill { width: calc(var(--k) * 1.55); height: calc(var(--k) * 0.72);
     border-radius: calc(var(--k) * 0.36); font-size: calc(var(--k) * 0.20); }
-  #pad #dpad { left: 1.8vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
-  #pad #abxy { right: 1.8vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
+  #pad #dpad { left: 2.4vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
+  #pad #abxy { right: 2.4vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
   #pad #shoulders { position: absolute; top: calc(1.4vmin + var(--safeT, 0px)); left: 0; right: 0;
-    padding: 0 1.8vmin; display: flex; justify-content: space-between; pointer-events: auto; }
-  #pad #shoulders div { display: flex; gap: 1.4vmin; }
+    padding: 0 2.2vmin; display: flex; justify-content: space-between; align-items: center; pointer-events: auto; }
+  #pad #shoulders div { display: flex; gap: 1.6vmin; flex: 0 0 auto; }
   #pad #mid { position: absolute; left: 50%; transform: translateX(-50%);
-    bottom: calc(2vmin + var(--safeB)); display: flex; gap: 1.6vmin; pointer-events: auto; }
+    bottom: calc(2vmin + var(--safeB)); display: flex; gap: 2.6vmin; pointer-events: auto; }
+  /* 竖屏（3DS 那种上下屏）可用宽度只有 100vmin，三块并排会撞，按键收一档 */
+  body.vert #pad { --k: clamp(42px, 7.8vmin, 84px); }
   /* 摇杆：3DS 专属，压在十字上方（与主机端左列 [L]→摇杆→十字 同序） */
   #stick { position: absolute; left: 3.4vmin; bottom: calc(34vmin + var(--safeB));
     width: 18vmin; height: 18vmin; border-radius: 50%; border: 1px solid #8FA6B8;
@@ -1645,7 +1657,7 @@
       x = document.createElement('button');
       x.id = 'emuExit';
       x.textContent = '← 退出';
-      x.style.cssText = 'position:fixed;right:10px;top:10px;z-index:60;'
+      x.style.cssText = 'position:fixed;left:10px;top:10px;z-index:60;'
         + 'padding:7px 12px;border-radius:9px;border:1px solid #3a4652;'
         + 'background:rgba(20,24,30,.86);color:#cfdcec;font:600 13px/1.2 system-ui,sans-serif;';
       x.addEventListener('click', function (ev) { ev.stopPropagation(); emuClose(); });
@@ -1658,6 +1670,8 @@
     const w = swap ? window.innerHeight : window.innerWidth;
     const h = swap ? window.innerWidth : window.innerHeight;
     document.body.classList.toggle('vert', h > w * 1.02);
+    // 进复古内核：副屏自己的快捷键 / HUD / 虚拟键全部让位（页面里那套有自己的返回键）
+    document.body.classList.add('emu');
     setHud('复古内核 · 副屏本地' + (sys ? ('（' + sys.toUpperCase() + '）') : ''));
     wakeUi();
   }
@@ -1666,6 +1680,7 @@
     const f = document.getElementById('emuFrame');
     if (!f) return;
     f.style.display = 'none';
+    document.body.classList.remove('emu');       // 副屏自己的快捷键 / HUD / 虚拟键回来
     const x = document.getElementById('emuExit');
     if (x) x.style.display = 'none';
     if (mode === 'local') miniShow();  // 原来在玩小游戏就放回去
@@ -1677,6 +1692,7 @@
     const f = document.getElementById('emuFrame');
     if (f && f.style.display !== 'none') {
       f.style.display = 'none';
+      document.body.classList.remove('emu');
       const x = document.getElementById('emuExit');
       if (x) x.style.display = 'none';
     }

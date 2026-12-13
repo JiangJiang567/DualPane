@@ -52,6 +52,8 @@
     display: none; position: fixed; right: 10px; top: 10px; z-index: 60;
     background: rgba(20,24,30,.82); color: #cfdcec; border: 1px solid #2c3742;
     border-radius: 8px; padding: 6px 10px; font-size: 12px;
+    /* 【0.1.251】标题带完整 ROM 名，窄窗口里会长到压住整条顶栏，截断 + 省略号 */
+    max-width: 62vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   body.gba #gbaBack { display: block; }
   #run { display: none; position: fixed; inset: 0; background: #000; flex-direction: column; }
@@ -232,6 +234,18 @@ function ejsCoreOf(r) {
   return '';
 }
 
+// 【0.1.251】jsnes 只实现了少数几个 mapper，遇到别的直接 throw，页面就黑屏。
+// 这里自己读 iNES 头拿 mapper 号：认不出的卡带改用副屏本地的 FCEUmm wasm 内核
+// （libretro 版 FCEUmm 的 mapper 表里 74 是原生支持的）。
+function nesMapperOf(ab) {
+  if (!ab || ab.byteLength < 16) return -1;
+  var h = new Uint8Array(ab, 0, 16);
+  if (!(h[0] === 0x4E && h[1] === 0x45 && h[2] === 0x53 && h[3] === 0x1A)) return -1;
+  return ((h[7] & 0xF0) | (h[6] >> 4));
+}
+
+function jsnesMapperOk(m) { return m >= 0 && [0, 1, 2, 3, 4, 7].indexOf(m) >= 0; }
+
 // NDS/3DS 这类只能在主机跑，副屏点它就直接跳串流页，别让人等一个 1GB 的下载
 function hostOnly(r) { return /\.(nds|3ds|cia|cci)$/i.test(r.name || ''); }
 
@@ -361,15 +375,17 @@ function renderLocal() {
 }
 
 // GBA/SFC 走 iframe：EmulatorJS + mGBA / Snes9x 内核，ROM 从本机库按 key 直供（同源的子页自己读 IDB）
-function openEjs(key, r) {
-  var core = ejsCoreOf(r);
+function openEjs(key, r, coreOverride) {
+  var core = coreOverride || ejsCoreOf(r);
   document.body.classList.add('gba');
   $('gbaBack').textContent = '← 回清单 · ' + (r.name || '');
   $('ejsFrame').src = '/emu/ejs-player.html?k=' + encodeURIComponent(key) +
     '&n=' + encodeURIComponent(r.name || '') +
+    '&id=' + encodeURIComponent(r.id || '') +
     '&c=' + encodeURIComponent(core);
-  log((core === 'snes9x' ? 'SFC 内核：EmulatorJS + Snes9x' : 'GBA 内核：EmulatorJS + mGBA') +
-      '（ROM 由本机库直供，不再走网络）');
+  log((core === 'snes9x' ? 'SFC 内核：EmulatorJS + Snes9x'
+       : core === 'fceumm' ? 'FC 内核：EmulatorJS + FCEUmm（mapper 兼容比 jsnes 全）'
+       : 'GBA 内核：EmulatorJS + mGBA') + '（ROM 由本机库直供，不再走网络）');
 }
 
 function closeEjs() {
@@ -385,7 +401,7 @@ function play(r, box) {
   var hit = CACHE[key];
   if (hit && hit.blob) {
     log('命中本机缓存：' + r.name + '（' + fmt(hit.size) + '），不再联网');
-    if (isGba(r)) return openEjs(key, { name: r.name, size: hit.size, sys: r.sys });
+    if (isGba(r)) return openEjs(key, r);
     return openFromBlob(hit.blob, r, box);
   }
   var bar = box && box.querySelector('.bar');
@@ -577,11 +593,15 @@ function fail(e) {
   // 页面就停在黑屏上，看着像"什么都没发生"。这里翻译成人话，并指一条能玩的路。
   var mp = /Unsupported\s+(?:mapper|Mapper)\s*[:：]?\s*(\d+)/i.exec(msg);
   if (mp) {
+    // 头里没解析出来（比如 UNIF）但 jsnes 自己拒了 —— 同样自动换 FCEUmm，别让人对着黑屏猜
+    if (RUN.cur) {
+      log('jsnes 拒了这个 mapper（' + mp[1] + '），自动改用 FCEUmm 内核…');
+      openEjs(cacheKey(RUN.cur), RUN.cur, 'fceumm');
+      return;
+    }
     $('hudFps').textContent = '不支持';
     $('hudRom').textContent = 'mapper ' + mp[1];
-    log('这款卡带用的是 mapper ' + mp[1] + '，副屏本地的 jsnes 内核不支持它。\n' +
-        '能跑的路只有一条：回主页用「主机 native（FCEUmm）」打开同一款游戏——\n' +
-        '那里是真正的 FCEUmm 内核，mapper 74 是它原生支持的，副屏可以走串流看画面。');
+    log('这款卡带用的是 mapper ' + mp[1] + '，副屏本地内核不支持它。');
     if (window.console) console.error(e);
     return;
   }
@@ -595,6 +615,7 @@ function openFromBlob(blob, r, box) {
   RUN.stop = true;
   if (RUN.raf) { cancelAnimationFrame(RUN.raf); RUN.raf = 0; }
   RUN.nes = null;
+  RUN.cur = r;                     // 记住"这一款"，mapper 不认时要用它换内核
   document.body.classList.add('running');
   initCanvas();
   $('hudRom').textContent = r.name;
@@ -612,6 +633,13 @@ function openFromBlob(blob, r, box) {
 function start(ab, r) {
   try {
     if (!window.jsnes) throw new Error('jsnes 没加载：/emu/jsnes.min.js');
+    // 【0.1.251】先看 mapper：jsnes 认不出的（比如 74）别去撞它的 throw，直接换 FCEUmm
+    var m = nesMapperOf(ab);
+    if (m > 0 && !jsnesMapperOk(m)) {
+      log('这款卡带是 mapper ' + m + '，jsnes 不支持，自动改用 FCEUmm 内核…');
+      openEjs(cacheKey(r), r, 'fceumm');
+      return;
+    }
     // 音频要在用户手势里建上下文；这里已经在点击「运行」的调用链上，允许失败
     if (AUD.on) audioEnsure();
     var nes = new jsnes.NES({

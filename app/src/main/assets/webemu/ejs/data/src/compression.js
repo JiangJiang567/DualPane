@@ -15,6 +15,13 @@ class EJS_COMPRESSION {
     }
     decompress(data, updateMsg, fileCbFunc) {
         const compressed = this.isCompressed(data.slice(0, 10));
+        // 【DP 诊断】把"被判成压缩包"的那份数据的头 8 字节摊出来，不然只能看着 404 猜
+        try {
+            window.__dpTrail = window.__dpTrail || [];
+            const head = Array.prototype.slice.call(data.slice(0, 8))
+                .map(b => b.toString(16).padStart(2, "0")).join(" ");
+            window.__dpTrail.push("解压判定: " + (compressed || "非压缩") + " 头[" + head + "] 长度 " + data.length);
+        } catch (e) {}
         if (compressed === null) {
             if (typeof fileCbFunc === "function") {
                 fileCbFunc("!!notCompressedData", data);
