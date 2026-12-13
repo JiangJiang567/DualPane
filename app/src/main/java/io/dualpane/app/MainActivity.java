@@ -175,6 +175,8 @@ public class MainActivity extends Activity {
     private boolean gameReady;
     /** 当前是否显示上屏（false = 显示下屏菜单） */
     private boolean showingTop;
+    /** 【0.1.261】设置页左侧滚动容器，主页「串流副屏」要滚到配对区 */
+    private android.widget.ScrollView settingsScroll;
     /** 两侧按键区宽度（像素） */
     private int padWidth;
     private TextView padSwitchBtn;
@@ -228,6 +230,7 @@ public class MainActivity extends Activity {
         left.setGravity(Gravity.CENTER_HORIZONTAL);
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.setFillViewport(true);
+        settingsScroll = scroll;
         scroll.addView(left, new android.widget.ScrollView.LayoutParams(
                 android.widget.ScrollView.LayoutParams.MATCH_PARENT,
                 android.widget.ScrollView.LayoutParams.WRAP_CONTENT));
@@ -839,8 +842,9 @@ public class MainActivity extends Activity {
             if (bootError == null) bootError = e;
         }
 
-        // 服务已在跑，这时候才拿得到 MjpegServer 实例 → 把小游戏挂成副屏帧源
-        attachMiniGameSource();
+        // 服务已在跑，这时候才拿得到 MjpegServer 实例。
+        // 【0.1.261】小游戏不再注册成副屏帧源：副屏现在没有 ROM 时显示欢迎页，
+        // 只有内核真的出帧才会盖掉它。attachMiniGameSource() 保留但不再调用。
 
         // 0.1.111-fix：从 0.1.132 回退后，画质/滤镜的旧偏好会带过来。
         // qnds/q3ds 被调到 3~4、抗锯齿 4x 时，单帧回读要几十毫秒 —— 主机卡、
@@ -1319,13 +1323,13 @@ public class MainActivity extends Activity {
 
     private void refreshPadHint() {
         if (padHint != null) {
-            padHint.setText(showingTop ? "上屏 · 小游戏" : "下屏 · 菜单");
+            padHint.setText(showingTop ? "上屏" : "下屏");
         }
         if (padSwitchBtn != null) {
             padSwitchBtn.setText(showingTop ? "下屏" : "上屏");
         }
         if (pocketBtn != null) {
-            pocketBtn.setText(showingTop ? "显示：上屏（小游戏）" : "显示：下屏（菜单）");
+            pocketBtn.setText(showingTop ? "显示：上屏" : "显示：下屏");
         }
     }
 
@@ -1496,7 +1500,7 @@ public class MainActivity extends Activity {
             padPresetBtn.setAlpha(padMode ? 1f : 0.45f);
         }
         if (pocketBtn != null) {
-            pocketBtn.setText(showingTop ? "显示：上屏（小游戏）" : "显示：下屏（菜单）");
+            pocketBtn.setText(showingTop ? "显示：上屏" : "显示：下屏");
         }
         if (hubModeBtn != null) {
             hubModeBtn.setText("中枢模式：" + (hubMode ? "开" : "关"));
@@ -2733,13 +2737,11 @@ public class MainActivity extends Activity {
         logLp.leftMargin = dp(6);
         rowB.addView(tileButton("≡", "日志", v -> exportCrashLog()), logLp);
         // 0.1.111-fix4：小游戏入口重新放回主页（之前只在设置-诊断里，很容易以为被删了）
+        // 【0.1.261】小游戏按钮下架，原位改成「串流副屏」——直接跳到副屏与推流（配对页）。
         LinearLayout.LayoutParams eggLp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         eggLp.leftMargin = dp(6);
-        rowB.addView(tileButton("蛇", "小游戏", v -> {
-            if (!showingTop) switchScreen();
-            Toast.makeText(this, "上屏已切到「气贯长蛇」小游戏", Toast.LENGTH_SHORT).show();
-        }), eggLp);
+        rowB.addView(tileButton("⇄", "串流副屏", v -> openPairingPage()), eggLp);
         page.addView(rowB);
 
         status = new TextView(this);
@@ -5201,6 +5203,24 @@ public class MainActivity extends Activity {
         // 0.1.239：设置页每次打开都重算渲染后端文案（偏好 / 本进程实装库）
         updateVkBtn();
         updateNav(2);
+    }
+
+    /** 【0.1.261】主页「串流副屏」：直接跳到配对页（设置页 → 副屏与推流），二维码和地址就在那 */
+    private void openPairingPage() {
+        showSettings();
+        android.view.View[] p = sectionParts.get("stream");
+        if (p == null) return;
+        p[1].setVisibility(android.view.View.VISIBLE);
+        ((TextView) p[0]).setText("▾  副屏与推流");
+        getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                .putBoolean("sec_stream", true).apply();
+        final android.view.View head = p[0];
+        head.post(() -> {
+            if (settingsScroll != null) {
+                settingsScroll.smoothScrollTo(0, Math.max(0, head.getTop() - dp(8)));
+            }
+            p[1].requestFocus();
+        });
     }
 
     private void showHome() {

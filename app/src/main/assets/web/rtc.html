@@ -128,6 +128,30 @@
   /* 【0.1.253】键盘/手柄遥控的焦点框：不用触屏也能看出选中了哪颗按钮 */
   .kbf { outline: 3px solid #F0C060; outline-offset: 2px; border-radius: 10px; }
 
+  /* 【0.1.261】副屏欢迎页：连上主机但还没画面时盖住画布，首帧一到自动收起。
+     深色卡片 + 绿系强调，和抽屉/按键skin 同一套配色；横竖屏都用 vmin 缩放，车机上不糊。 */
+  #welcome { position: absolute; inset: 0; z-index: 12; display: none;
+    align-items: center; justify-content: center;
+    padding: 4vmin 4vmin calc(4vmin + var(--safeB));
+    background: radial-gradient(120% 100% at 50% 0%, #0E1B15 0%, #07090C 72%); }
+  #welcome.on { display: flex; }
+  #welcome .wcard { width: min(720px, 92vw); max-height: 94%; overflow: auto;
+    padding: clamp(18px, 3.4vmin, 30px) clamp(20px, 3.6vmin, 34px);
+    border-radius: 16px; border: 1px solid rgba(124,255,155,.26);
+    background: rgba(12,18,15,.94); box-shadow: 0 10px 40px rgba(0,0,0,.45);
+    color: #D7E6DC;
+    font: clamp(13px, 2.4vmin, 19px)/1.62 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #welcome .wk { color: #7CFF9B; letter-spacing: .14em; font-size: .82em; opacity: .9; }
+  #welcome .wt { margin: .45em 0 .15em; color: #F2FFF7; font-size: 1.55em; font-weight: 650; }
+  #welcome .ws { margin: .2em 0 .9em; color: #96AEBF; font-size: .95em; }
+  #welcome ol { margin: 0; padding-left: 1.35em; }
+  #welcome li { margin: .45em 0; }
+  #welcome li b { color: #9BE8B4; font-weight: 650; }
+  #welcome .wf { margin-top: 1em; padding-top: .8em;
+    border-top: 1px dashed rgba(124,255,155,.22); color: #7E93A2; font-size: .86em; }
+  /* 竖屏（平板竖放）时卡片窄，行距略收 */
+  body.vert #welcome .wcard { width: min(560px, 94vw); }
+
 </style>
 </head>
 <body>
@@ -138,6 +162,21 @@
 <div id="quick">
   <button id="modeBtn" aria-label="切换屏幕布局">上屏</button>
   <button id="menuBtn" aria-label="展开菜单">☰</button>
+</div>
+
+<div id="welcome">
+  <div class="wcard">
+    <div class="wk">DUALPANE · 副屏</div>
+    <div class="wt">副屏已连上主机</div>
+    <p class="ws" id="wSub">主机还没载入游戏。载入后画面会自动出现在这里，不用刷新页面。</p>
+    <ol>
+      <li><b>先载入 ROM</b>：主机主页选游戏 →「开始游戏」。副屏会自动切到上屏，约 1 秒出画面。</li>
+      <li><b>切屏幕</b>：顶部中间那颗按钮循环「上屏 → 下屏 → 横排 → 上下排」，单屏机型只有前后两档。</li>
+      <li><b>操作</b>：直接点画面就是下屏触摸；点右上 ☰ 打开抽屉，可开虚拟按键、调画质、换 MJPEG 协议。</li>
+      <li><b>卡顿</b>：先确认两台设备连同一路由的 5GHz；仍卡就在 ☰ 里切 MJPEG、帧率降到 30。</li>
+    </ol>
+    <div class="wf">没有触屏也能玩：方向键选、A 确认、B 返回；蓝牙手柄同样可用。</div>
+  </div>
 </div>
 
 <div id="mask"></div>
@@ -212,9 +251,6 @@
         <button id="padBtn">按键：显示</button>
         <button id="emuBtn">复古内核</button>
         <button id="reBtn">重新连接</button>
-      </div>
-      <div class="row">
-        <button id="miniBtn">本地小游戏</button>
       </div>
       <div class="tip">按键层 = 标准手柄（十字 + ABXY + L/R + Select/Start），顶部「上屏/下屏/横排/上下排」循环切布局；复古内核（FC / GBA / SFC）在副屏本地跑，ROM 从主机库直传。</div>
     </div>
@@ -526,6 +562,8 @@
       try { ctx.drawImage(s.src, dx, dy, w, h); } catch (_) {}
       ctx.restore();
       s.view = { x: dx, y: dy, w: w, h: h };
+      // 【0.1.261】真帧已经画上去了，欢迎页退场（占位图 480×270 不走这里）
+      if (welcomeOn) hideWelcome();
     }
     requestAnimationFrame(paint);
   }
@@ -1238,20 +1276,7 @@
     connect();
   });
 
-  document.getElementById('miniBtn').addEventListener('click', function (e) {
-    e.stopPropagation();
-    // 【0.1.198】本地小游戏：逻辑/渲染/按键全在副屏本地，不占推流配额
-    // 【0.1.235】不再整页跳转：直接切 mode，连接和抽屉状态都留着（跳转以前会把本地缓存/会话全丢）
-    if (mode === 'local') {
-      const last = localStorage.getItem('dp.lastMode') || 'top';
-      if (!romLoaded) { setHud('未载入 ROM · 只有本地小游戏可玩'); wakeUi(); return; }
-      setMode(last === 'local' ? 'top' : last, true);
-    } else {
-      localStorage.setItem('dp.lastMode', mode);
-      setMode('local', true);
-    }
-    wakeUi();
-  });
+  // 【0.1.261】「本地小游戏」入口已下架：连上主机还没画面时，改由欢迎页说明怎么开始。
 
   // ---------- 延迟标尺 ----------
   function sampleFlash() {
@@ -1626,6 +1651,22 @@
     showConnBanner._t = setTimeout(function () { b.style.display = 'none'; }, ms || 3000);
   }
 
+  // 【0.1.261】欢迎页：连上但还没画面时显示，首帧到达或进复古内核时自动收起。
+  let welcomeOn = false;
+  function showWelcome(sub) {
+    const w = document.getElementById('welcome');
+    if (!w) return;
+    const s = document.getElementById('wSub');
+    if (sub && s) s.textContent = sub;
+    w.classList.add('on');
+    welcomeOn = true;
+  }
+  function hideWelcome() {
+    const w = document.getElementById('welcome');
+    if (w) w.classList.remove('on');
+    welcomeOn = false;
+  }
+
   function miniHide() {
     const f = document.getElementById('miniFrame');
     if (!f) return;
@@ -1690,6 +1731,7 @@
     }
     x.style.display = '';
     miniHide();                       // 小游戏那层让开，两层 iframe 不叠着
+    hideWelcome();                    // 【0.1.261】复古内核自己出一层画面，欢迎页别盖着
     // 没走 resize()，这里自己判一次竖/横，否则竖屏下快捷条会用横版样式
     const swap = rot % 180 === 90;
     const w = swap ? window.innerHeight : window.innerWidth;
@@ -1733,12 +1775,12 @@
   }
 
   /**
-   * 【0.1.204】默认态：本地小游戏 + 后台两条预热流。
+   * 【0.1.261】没载 ROM 时的默认态：欢迎页 + 后台预热一条 MJPEG。
    * 预热用和正式投屏完全相同的 /stream 地址（同 max_fps、同 cid），
-   * 主机一载 ROM，帧就直接落到这两条已挂好的连接，切到上屏不需要重连。
+   * 主机一载 ROM，帧就直接落到这条已挂好的连接，切到上屏不需要重连。
    */
-  async function bootLocal() {
-    enterLocal();
+  async function bootWelcome() {
+    showWelcome();
     await loadScreens();
     paintQuick();
     resize();          // 先把画布尺寸/位置按当前旋屏算好，热切上屏时 rect 才正确
@@ -1747,8 +1789,9 @@
     startMjpeg();
     reportViewport(0);
     paint();
+    setHud('等待主机载入 ROM');
     showConnBanner(hubOn ? '主机处于中枢模式 · 电视用浏览器打开 /emu 本地跑游戏'
-      : '副屏已连接 · 主机切到手柄模式可测双屏');
+      : '副屏已连接 · 等主机载入 ROM', 2600);
     startRomWatch();
   }
 
@@ -1762,13 +1805,13 @@
     paintQuick();
   }
 
-  /** 热回小游戏：连接也不动，只是不画了 */
+  /** 【0.1.261】ROM 退出后回「待机」：不再进小游戏，留欢迎页等人重新载入 */
   function hotToLocal() {
-    mode = 'local';
-    localStorage.setItem(K.mode, 'local');
+    mode = 'top';
+    localStorage.setItem(K.mode, 'top');
     paintQuick();
-    enterLocal();
-    miniShow();
+    miniHide();
+    showWelcome('主机已退出 ROM · 载入新游戏后画面会自动回来');
   }
 
   function startRomWatch() {
@@ -1803,13 +1846,14 @@
         stopStreams();
         await connect();
         miniHide();
+        hideWelcome();
         hotToTop();
         setHud('ROM 已载入 · 上屏');
         showConnBanner('ROM 已载入 · 直接上屏', 2000);
       } else {
         hotToLocal();
-        setHud('本地小游戏');
-        showConnBanner('ROM 已退出 · 回小游戏', 2000);
+        setHud('等待主机载入 ROM');
+        showConnBanner('ROM 已退出 · 等主机重新载入', 2000);
       }
       paintQuick();
     }, 1000);
@@ -1920,10 +1964,10 @@
       flushClientLog(true);
     });
     window.addEventListener('pagehide', function () { flushClientLog(true); });
-    if (!romLoaded) mode = 'local';
-    // 已载 ROM 但上次记的是 local（副屏关掉前在玩小游戏）：这次直接进上屏
-    else if (mode === 'local') mode = 'top';
-    if (mode === 'local') { await bootLocal(); return; }
+    if (mode === 'local') mode = 'top';   // 本地小游戏已下架，历史记录里的 local 一律归位上屏
+    localStorage.setItem(K.mode, mode);
+    // 【0.1.261】没载 ROM：不再进小游戏，连上后直接给欢迎页 + 说明（首帧到了自动收起）
+    if (!romLoaded) { await bootWelcome(); return; }
     await loadScreens();
     paintQuick();
     paintProto();
