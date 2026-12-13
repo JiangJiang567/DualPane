@@ -167,8 +167,20 @@ final class Library {
 
         // 4) 【0.1.250-e10】装成标题的 3DS 游戏：源 .cia 可能已经被删（选「装完删源」），
         // 但虚拟 SD 卡上的 title content 还在，库里必须还能看见、还能点进去。
+        // e11：先清历史脏记录（同一款两条 / 名字是 00000000.app），再按 title id 去重。
+        try { RomStore.pruneTitleRecords(context); } catch (Throwable ignored) { }
+        java.util.Set<Long> seenBase = new java.util.HashSet<>();
         for (RomStore.TitleRecord t : RomStore.installedTitles(context)) {
             if (cancelRequested) return -1;
+            // 只有本体（00040000 段）才当一款游戏；更新包 / DLC 归「存储管理」管，
+            // 否则装完补丁库里就多出一行「ACC_amiibo+1.0…」还抢主页「上次」。
+            long hi = (t.titleId >>> 32) & 0xFFFFFFFFL;
+            if (hi != 0x00040000L) {
+                // 顺手清掉历史遗留的"更新包/DLC 也算上次"记录（0.1.250-e11 修）
+                try { RomStore.removeTitleInstallByTitleId(context, t.titleId); } catch (Throwable ignored) { }
+                continue;
+            }
+            if (!seenBase.add(t.titleId)) continue;
             RomEntry r = new RomEntry();
             r.path = t.contentPath;
             r.name = t.name;

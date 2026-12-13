@@ -40,9 +40,19 @@ final class RomStore {
 
     /** 记一条「从本地 roms 目录载入」的 ROM：没有 SAF uri，只存绝对路径。 */
     static void saveLocalRom(Context context, java.io.File file) {
+        saveLocalRom(context, file, null);
+    }
+
+    /**
+     * 【0.1.250-e11】同上，但显示名单独给：装成标题的点进去时文件是
+     * .../title/<hi>/<lo>/content/00000000.app，直接拿文件名会把主页「上次」
+     * 变成「00000000.app」，所以由调用方传游戏名。
+     */
+    static void saveLocalRom(Context context, java.io.File file, String displayName) {
         if (file == null) return;
+        String name = (displayName == null || displayName.isEmpty()) ? file.getName() : displayName;
         prefs(context).edit().putString(KEY_FILE, file.getAbsolutePath())
-                .putString(KEY_NAME, file.getName()).remove(KEY_ROM).apply();
+                .putString(KEY_NAME, name).remove(KEY_ROM).apply();
     }
 
     /** 上次载入的是本地文件时返回它（文件被删掉就返回 null）。 */
@@ -120,6 +130,9 @@ final class RomStore {
         if (name == null || contentPath == null || contentPath.isEmpty()) return;
         List<TitleRecord> list = installedTitles(context);
         list.removeIf(t -> t.name != null && t.name.equals(name));
+        // 【e11】同一款只留一条：以前装跟装更新包/重装会按不同名字各记一条，
+        // 库里就出现「同名游戏两条」，主页「上次」也可能指到旧名字。
+        if (titleId != 0) list.removeIf(t -> t.titleId == titleId);
         list.add(new TitleRecord(name, size, titleId, contentPath));
         StringBuilder sb = new StringBuilder();
         for (TitleRecord t : list) {
@@ -129,8 +142,7 @@ final class RomStore {
         prefs(context).edit().putString(KEY_3DS_TITLES, sb.toString()).apply();
     }
 
-    static void removeTitleInstall(Context context, String name) {
-        List<TitleRecord> list = installedTitles(context);
+    static void removeTitleInstall(Context context, String name) {        List<TitleRecord> list = installedTitles(context);
         list.removeIf(t -> t.name != null && t.name.equals(name));
         StringBuilder sb = new StringBuilder();
         for (TitleRecord t : list) {
@@ -140,9 +152,65 @@ final class RomStore {
         prefs(context).edit().putString(KEY_3DS_TITLES, sb.toString()).apply();
     }
 
+    /** 【e11】按 title id 删记录：存储管理删掉装好的标题后，库里的那行也要跟着消失。 */
+    static void removeTitleInstallByTitleId(Context context, long titleId) {
+        List<TitleRecord> list = installedTitles(context);
+        list.removeIf(t -> t.titleId == titleId);
+        StringBuilder sb = new StringBuilder();
+        for (TitleRecord t : list) {
+            sb.append(t.name).append(RS).append(t.size).append(RS)
+                    .append(t.titleId).append(RS).append(t.contentPath).append('\n');
+        }
+        prefs(context).edit().putString(KEY_3DS_TITLES, sb.toString()).apply();
+    }
+
+    /** 名字看着就是 content 文件名（00000000.app）时算「脏记录」。 */
+    private static boolean bogusTitleName(String name) {
+        if (name == null) return true;
+        String n = name.trim().toLowerCase(java.util.Locale.ROOT);
+        return n.endsWith(".app") || n.isEmpty();
+    }
+
+    /**
+     * 【0.1.250-e11】清历史脏记录：
+     * 1) 同一个 title id 既有游戏名、又有 content 文件名，删掉后者的那条；
+     * 2) 主页「上次」如果记的正是 content 文件名，跟着换成游戏名。
+     */
+    static void pruneTitleRecords(Context context) {
+        List<TitleRecord> list = installedTitles(context);
+        if (list.isEmpty()) return;
+        List<TitleRecord> keep = new ArrayList<>();
+        for (TitleRecord t : list) {
+            if (bogusTitleName(t.name)) {
+                boolean better = false;
+                for (TitleRecord o : list) {
+                    if (o != t && o.titleId == t.titleId && !bogusTitleName(o.name)) { better = true; break; }
+                }
+                if (better) continue;
+            }
+            keep.add(t);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (TitleRecord t : keep) {
+            sb.append(t.name).append(RS).append(t.size).append(RS)
+                    .append(t.titleId).append(RS).append(t.contentPath).append('\n');
+        }
+        prefs(context).edit().putString(KEY_3DS_TITLES, sb.toString()).apply();
+
+        String lastFile = prefs(context).getString(KEY_FILE, null);
+        String lastName = prefs(context).getString(KEY_NAME, "");
+        if (lastFile != null && bogusTitleName(lastName)) {
+            for (TitleRecord t : keep) {
+                if (lastFile.equals(t.contentPath) && !bogusTitleName(t.name)) {
+                    prefs(context).edit().putString(KEY_NAME, t.name).apply();
+                    break;
+                }
+            }
+        }
+    }
+
     /** 全部已装标题（content 文件不在的会被过滤掉）。 */
-    static List<TitleRecord> installedTitles(Context context) {
-        List<TitleRecord> out = new ArrayList<>();
+    static List<TitleRecord> installedTitles(Context context) {        List<TitleRecord> out = new ArrayList<>();
         String raw = prefs(context).getString(KEY_3DS_TITLES, "");
         if (raw == null || raw.isEmpty()) return out;
         for (String line : raw.split("\n")) {

@@ -286,6 +286,14 @@ public class MainActivity extends Activity {
         row3.addView(button("推流诊断", v -> showStreamDiag()));
         sec_game.addView(row3);
 
+        // 【e11】已装标题（本体/更新/DLC）的占用与删除，独立成一页
+        LinearLayout rowStore = new LinearLayout(this);
+        rowStore.setOrientation(LinearLayout.HORIZONTAL);
+        rowStore.setGravity(Gravity.CENTER);
+        rowStore.setPadding(0, 10, 0, 0);
+        rowStore.addView(button("存储管理", v -> showStorageManager()));
+        sec_game.addView(rowStore);
+
         LinearLayout sec_key = beginSection(left, "高级：密钥与种子库", "key");
 
         // 3DS 密钥 / 种子库：只导入用户自己的文件，程序不内置任何密钥
@@ -4639,7 +4647,9 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "文件不在了", Toast.LENGTH_SHORT).show();
                 return;
             }
-            RomStore.saveLocalRom(this, f);
+            // 【e11】装成标题的条目：文件是 content/00000000.app，名字得用游戏名，
+            // 否则主页「上次」会变成「00000000.app」。
+            RomStore.saveLocalRom(this, f, is3dsTitlePath(f) ? e.name : null);
             loadRomFile(f);
         } else if (e.uri != null) {
             RomStore.saveRom(this, Uri.parse(e.uri), e.name);
@@ -4694,8 +4704,305 @@ public class MainActivity extends Activity {
         return String.format(java.util.Locale.US, "%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0);
     }
 
-    private void showSettings() {
-        if (homePage != null) homePage.setVisibility(android.view.View.GONE);
+    // ---------- 【0.1.250-e11】存储管理：已装标题的占用与删除 ----------
+
+    private android.widget.TextView storageHead;
+    private LinearLayout storageList;
+    private android.view.ViewGroup storageOverlay;
+
+    /** 页面：页头（总量/可用）+ 按游戏分组的卡片。删除后就地刷新，不关对话框。 */
+    private void showStorageManager() {
+        android.view.ViewGroup content = findViewById(android.R.id.content);
+        if (content == null || (storageOverlay != null && storageOverlay.getParent() != null)) return;
+
+        android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
+        frame.setBackgroundColor(0xFF0B100D);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView title = new TextView(this);
+        title.setText("存储管理");
+        title.setTextSize(20f);
+        title.setTextColor(0xFFF2F4F2);
+        root.addView(title);
+
+        TextView tip = new TextView(this);
+        tip.setText("点一项可以删掉它的更新包 / DLC，或者整款删掉腾空间。删更新保留本体，删本体默认保留存档。");
+        tip.setTextSize(12f);
+        tip.setTextColor(0xFF93ACA0);
+        tip.setPadding(0, dp(4), 0, dp(8));
+        root.addView(tip);
+
+        storageHead = new TextView(this);
+        storageHead.setTextColor(UI_ACCENT);
+        storageHead.setTextSize(13f);
+        storageHead.setPadding(0, 0, 0, dp(6));
+        root.addView(storageHead);
+
+        storageList = new LinearLayout(this);
+        storageList.setOrientation(LinearLayout.VERTICAL);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(storageList);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        slp.topMargin = dp(4);
+        root.addView(sv, slp);
+
+        Button close = button("关闭", v -> dismissStorageManager());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = dp(10);
+        root.addView(close, clp);
+
+        frame.addView(root, new android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        content.addView(frame, new android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        storageOverlay = frame;
+        refreshStorage();
+    }
+
+    /** 叠在存储页上的一层暗底 + 面板；返回面板本身，按钮往里加。 */
+    private LinearLayout storagePrompt(String title, String body) {
+        if (storageOverlay == null) return null;
+        dismissStoragePanel();
+
+        android.widget.FrameLayout scrim = new android.widget.FrameLayout(this);
+        scrim.setBackgroundColor(0xB3000000);
+        scrim.setClickable(true);
+        scrim.setOnClickListener(v -> dismissStoragePanel());
+        storageOverlay.addView(scrim, new android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setClickable(true);
+        panel.setPadding(dp(14), dp(12), dp(14), dp(12));
+        panel.setBackground(cardBg("#1A2A20", "#15211A"));
+
+        if (title != null) {
+            TextView t = new TextView(this);
+            t.setText(title);
+            t.setTextSize(16f);
+            t.setTextColor(0xFFF2F4F2);
+            panel.addView(t);
+        }
+        if (body != null) {
+            TextView b = new TextView(this);
+            b.setText(body);
+            b.setTextSize(13f);
+            b.setTextColor(0xFFD9E3DC);
+            b.setLineSpacing(dp(2), 1f);
+            b.setPadding(0, dp(6), 0, dp(4));
+            panel.addView(b);
+        }
+
+        android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(24), dp(16), dp(24), dp(16));
+        lp.gravity = Gravity.CENTER;
+        scrim.addView(panel, lp);
+        return panel;
+    }
+
+    private void dismissStoragePanel() {
+        if (storageOverlay == null) return;
+        while (storageOverlay.getChildCount() > 1) {
+            storageOverlay.removeViewAt(storageOverlay.getChildCount() - 1);
+        }
+    }
+
+    private void dismissStorageManager() {
+        dismissStoragePanel();
+        if (storageOverlay != null) {
+            android.view.ViewGroup p = (android.view.ViewGroup) storageOverlay.getParent();
+            if (p != null) p.removeView(storageOverlay);
+        }
+        storageOverlay = null;
+        storageHead = null;
+        storageList = null;
+    }
+
+    private void refreshStorage() {
+        if (storageList == null) return;
+        storageList.removeAllViews();
+        java.util.List<TitleStore.Group> groups = TitleStore.groups(this);
+        long used = 0;
+        for (TitleStore.Group g : groups) used += g.total();
+        int count = 0;
+        for (TitleStore.Group g : groups) if (g.base() != null) count++;
+        if (storageHead != null) {
+            String extra = groups.size() > count
+                    ? "（另有 " + (groups.size() - count) + " 组只有补丁 / DLC）" : "";
+            storageHead.setText("已装 " + count + " 款 · 标题占用 " + formatSize(used) + extra
+                    + "\n可用空间 " + formatSize(TitleStore.freeBytes(this)));
+        }
+        if (groups.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("虚拟 SD 卡上还没有装好的标题。\n从游戏库点 .cia 安装后会出现在这里。");
+            empty.setTextSize(13f);
+            empty.setPadding(0, dp(12), 0, dp(8));
+            storageList.addView(empty);
+            return;
+        }
+        for (TitleStore.Group g : groups) storageList.addView(storageCard(g));
+    }
+
+    private android.view.View storageCard(TitleStore.Group g) {
+        TextView tv = new TextView(this);
+        StringBuilder sb = new StringBuilder(g.name).append('\n');
+        TitleStore.Item base = g.base(), upd = g.update(), dlc = g.dlc();
+        if (base != null) sb.append("本体 ").append(formatSize(base.contentBytes));
+        else sb.append("本体 无");
+        if (upd != null) sb.append(" · 更新 ").append(formatSize(upd.contentBytes));
+        else sb.append(" · 更新 无");
+        if (dlc != null) sb.append(" · DLC ").append(formatSize(dlc.contentBytes));
+        else sb.append(" · DLC 无");
+        sb.append(" · 合计 ").append(formatSize(g.total()));
+        if (base != null) {
+            long save = base.saveBytes + base.extBytes;
+            if (save > 0) sb.append("\n存档 ").append(formatSize(save));
+            sb.append("  ").append(base.titleId);
+        } else {
+            sb.append("\n没有本体，只有补丁 / DLC（可能是给 .3ds 文件直载用的）");
+        }
+        tv.setText(sb.toString());
+        tv.setTextSize(13f);
+        tv.setLineSpacing(dp(2), 1f);
+        tv.setPadding(dp(12), dp(10), dp(12), dp(10));
+        tv.setBackground(cardBg("#16241C", "#121D17"));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        tv.setLayoutParams(lp);
+        tv.setOnClickListener(v -> showStorageActions(g));
+        return tv;
+    }
+
+    /** 单项可删的内容：更新、DLC、整款（保留存档）、彻底删（含存档）。 */
+    private void showStorageActions(TitleStore.Group g) {
+        java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+        java.util.ArrayList<Integer> what = new java.util.ArrayList<>();
+        TitleStore.Item base = g.base(), upd = g.update(), dlc = g.dlc();
+        if (upd != null) {
+            labels.add("删除更新包 · 释放 " + formatSize(upd.contentBytes));
+            what.add(1);
+        }
+        if (dlc != null) {
+            labels.add("删除 DLC · 释放 " + formatSize(dlc.contentBytes));
+            what.add(2);
+        }
+        if (base != null) {
+            labels.add("删除这款游戏（保留存档）· 释放 " + formatSize(storageRelease(g, false)));
+            what.add(3);
+            labels.add("彻底删除（连存档一起）· 释放 " + formatSize(storageRelease(g, true)));
+            what.add(4);
+        }
+        if (labels.isEmpty()) {
+            Toast.makeText(this, "这一项没有可删的内容", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        LinearLayout panel = storagePrompt(g.name, "选一项删掉：");
+        if (panel == null) return;
+        for (int i = 0; i < labels.size(); i++) {
+            final int w = what.get(i);
+            Button b = button(labels.get(i), v -> confirmStorageDelete(g, w));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = dp(4);
+            panel.addView(b, blp);
+        }
+        panel.addView(button("取消", v -> dismissStoragePanel()));
+    }
+
+    private void confirmStorageDelete(TitleStore.Group g, int what) {
+        boolean withSave = what == 4;
+        long release;
+        String body;
+        switch (what) {
+            case 1:
+                release = g.update().contentBytes;
+                body = "将删除更新包（" + g.update().titleId + "）。\n游戏本体和存档保留，但依赖补丁的游戏可能退回旧版本。";
+                break;
+            case 2:
+                release = g.dlc().contentBytes;
+                body = "将删除 DLC（" + g.dlc().titleId + "）。\n游戏本体和存档保留。";
+                break;
+            case 3:
+                release = storageRelease(g, false);
+                body = "将删除这款游戏的本体、更新和 DLC；存档保留，以后重装可以接着玩。";
+                break;
+            default:
+                release = storageRelease(g, true);
+                body = "将删除这款游戏的全部内容，连存档一起。删掉后存档无法恢复。";
+                break;
+        }
+        LinearLayout panel = storagePrompt("删除确认", body + "\n\n释放约 " + formatSize(release));
+        if (panel == null) return;
+        Button del = button("删除", v -> {
+            dismissStoragePanel();
+            doStorageDelete(g, what);
+        });
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(4);
+        panel.addView(del, blp);
+        panel.addView(button("取消", v -> dismissStoragePanel()));
+    }
+
+    private void doStorageDelete(TitleStore.Group g, int what) {
+        boolean withSave = what == 4;
+        long freed = 0;
+        java.util.List<TitleStore.Item> targets = new java.util.ArrayList<>();
+        if (what == 3 || what == 4) targets.addAll(g.items);
+        else if (what == 1) targets.add(g.update());
+        else if (what == 2) targets.add(g.dlc());
+
+        for (TitleStore.Item it : targets) {
+            if (it == null) continue;
+            long before = TitleStore.dirBytes(it.dir);
+            long got = TitleStore.delete(this, it, withSave && it.kind == TitleStore.KIND_BASE);
+            if (got <= 0) got = before;
+            freed += got;
+            try {
+                RomStore.removeTitleInstallByTitleId(this,
+                        Long.parseLong(it.titleId, 16));
+            } catch (Throwable ignored) {
+            }
+        }
+        // 目录还在说明没删干净：把原因说清楚，别只弹一句失败
+        boolean stuck = false;
+        for (TitleStore.Item it : targets) {
+            if (it != null && new File(it.dir, "content").exists()) stuck = true;
+        }
+        if (stuck) {
+            Toast.makeText(this, "部分内容删不掉（可能正在运行这款游戏，先退出再试）"
+                    + "\n已释放 " + formatSize(freed), Toast.LENGTH_LONG).show();
+        } else {
+            Toast.makeText(this, "已删除，释放 " + formatSize(freed), Toast.LENGTH_LONG).show();
+        }
+        refreshStorage();
+        refreshLibrary(true);
+    }
+
+    /** 删这一款能释放多少：withSave=false 只算 content，true 再加存档。 */
+    private long storageRelease(TitleStore.Group g, boolean withSave) {
+        long n = 0;
+        for (TitleStore.Item i : g.items) {
+            n += i.contentBytes;
+            if (withSave) n += i.saveBytes + i.extBytes;
+        }
+        return n;
+    }
+
+    private void showSettings() {        if (homePage != null) homePage.setVisibility(android.view.View.GONE);
         if (pageLibrary != null) pageLibrary.setVisibility(android.view.View.GONE);
         if (pageSettings != null) {
             pageSettings.setVisibility(android.view.View.VISIBLE);
@@ -6589,9 +6896,10 @@ public class MainActivity extends Activity {
             dst.delete();
 
             final boolean okInstall = (st == 0) && new File(pre.contentPath).isFile();
+            final boolean baseInstall = ((pre.titleId >>> 32) & 0xFFFFFFFFL) == 0x00040000L;
             String deletedNote = "";
             if (okInstall) {
-                RomStore.saveTitleInstall(this, label, wantSize, pre.titleId, pre.contentPath);
+                if (baseInstall) RomStore.saveTitleInstall(this, label, wantSize, pre.titleId, pre.contentPath);
                 // 之前按旧路线拷进内部 roms/ 的那份也清掉：装成标题后它只剩占地方。
                 File legacyDir = getExternalFilesDir("roms");
                 if (legacyDir != null) {
@@ -6614,10 +6922,14 @@ public class MainActivity extends Activity {
             final String note = deletedNote;
             runOnUiThread(() -> {
                 try { dialog.dismiss(); } catch (Exception ignored) { }
-                if (okInstall) {
+                if (okInstall && baseInstall) {
                     Toast.makeText(this, "已装成标题，开始启动" + note, Toast.LENGTH_LONG).show();
                     pending3dsLabel = label;
                     loadRomFile(new File(pre.contentPath));
+                } else if (okInstall) {
+                    Toast.makeText(this, "已装好更新包 / DLC（" + String.format("%016X", pre.titleId) + "）"
+                            + note + "\n回游戏库重新启动游戏即可生效。", Toast.LENGTH_LONG).show();
+                    refreshLibrary(true);
                 } else {
                     String text = Emulator3DS.installStatusText(st);
                     if (st == 0) text = "安装返回成功，但没找到装好的内容文件（可能被安全软件拦了）";
@@ -6726,9 +7038,11 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> bar.setProgress(p));
             });
             final boolean ok = (st == 0) && new File(pre.contentPath).isFile();
+            // 更新包 / DLC 不是游戏本体：不记成"上次"，也不自动启动，装完回库重启游戏生效
+            final boolean isBase = ((pre.titleId >>> 32) & 0xFFFFFFFFL) == 0x00040000L;
             String deletedNote = "";
             if (ok) {
-                RomStore.saveTitleInstall(this, label, src.length(), pre.titleId, pre.contentPath);
+                if (isBase) RomStore.saveTitleInstall(this, label, src.length(), pre.titleId, pre.contentPath);
                 if (deleteSource) {
                     boolean gone = false;
                     try {
@@ -6743,9 +7057,13 @@ public class MainActivity extends Activity {
             final String note = deletedNote;
             runOnUiThread(() -> {
                 try { dialog.dismiss(); } catch (Exception ignored) { }
-                if (ok) {
+                if (ok && isBase) {
                     Toast.makeText(this, "已装成标题，开始启动" + note, Toast.LENGTH_LONG).show();
                     load3dsDirect(new File(pre.contentPath), label);
+                } else if (ok) {
+                    Toast.makeText(this, "已装好更新包 / DLC（" + String.format("%016X", pre.titleId) + "）"
+                            + note + "\n回游戏库重新启动游戏即可生效。", Toast.LENGTH_LONG).show();
+                    refreshLibrary(true);
                 } else {
                     String text = Emulator3DS.installStatusText(st);
                     if (st == 0) text = "安装返回成功，但没找到装好的内容文件（可能被安全软件拦了）";
@@ -7527,3 +7845,4 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 }
+
