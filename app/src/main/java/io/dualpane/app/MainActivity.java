@@ -87,6 +87,10 @@ public class MainActivity extends Activity {
     private Button audioBtn;
     private Button portBtn;
     private Button miniUrlBtn;
+    /** 【0.1.252】主页菜单「简单模式」总开关 + 几个只在高级模式里出现的入口 */
+    private Button simpleBtn;
+    private Button allSecBtn;
+    private Button streamDiagBtn;
     private Button devBtn;
     private Button backBtn;
     private android.view.View homePage;
@@ -243,12 +247,24 @@ public class MainActivity extends Activity {
         titleRow.addView(settingsTitle, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button allSecBtn = button("全部展开", v -> {
+        // 【0.1.252】默认「简单模式」：密钥/诊断/副屏布局/输入分工/界面布局这些调试与进阶项整块隐藏，
+        // 只留 游戏与存储 + 手柄模式 + 视频 + 副屏与推流，做到默认就能开玩。要用进阶项点一下这个开关。
+        simpleBtn = button("高级设置：关", v -> {
+            boolean now = simpleUiOn();
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                    .putBoolean("simple_ui", !now).apply();
+            applySimpleUi();
+        });
+        titleRow.addView(simpleBtn);
+
+        allSecBtn = button("全部展开", v -> {
             boolean all = toggleAllSections();
-            ((Button) v).setText(all ? "全部收起" : "全部展开");
+            allSecBtn.setText(all ? "全部收起" : "全部展开");
         });
         titleRow.addView(allSecBtn);
         left.addView(titleRow);
+        // 分区是后面逐段建的，等这一轮布局跑完再统一按模式收一次
+        left.post(this::applySimpleUi);
 
         LinearLayout sec_game = beginSection(left, "游戏与存储", "game");
 
@@ -283,7 +299,9 @@ public class MainActivity extends Activity {
         row3.setPadding(0, 10, 0, 0);
         row3.addView(button("打开游戏画面", v -> openEmulator()));
         row3.addView(button("副机模式", v -> connectAsClient()));
-        row3.addView(button("推流诊断", v -> showStreamDiag()));
+        streamDiagBtn = button("推流诊断", v -> showStreamDiag());
+        streamDiagBtn.setVisibility(simpleUiOn() ? android.view.View.GONE : android.view.View.VISIBLE);
+        row3.addView(streamDiagBtn);
         sec_game.addView(row3);
 
         // 【e11】已装标题（本体/更新/DLC）的占用与删除，独立成一页
@@ -1123,6 +1141,10 @@ public class MainActivity extends Activity {
             }
             return true;
         }
+        // 【0.1.252】菜单遥控：只有上屏小游戏在跑的时候才把手柄按键转给小游戏。
+        // 平时（设置页/游戏库）把方向键和确认键还给系统，Android 自己的焦点导航就能
+        // 用手柄/键盘走菜单；否则手柄一插上，菜单按钮全被这里吞掉，等于动不了。
+        if (!showingTop) return super.dispatchKeyEvent(ev);
         int act = padMapping.actionFor(ev.getKeyCode());
         if (act == 0) return super.dispatchKeyEvent(ev);
         if (ev.getRepeatCount() > 0) return true;
@@ -2482,8 +2504,9 @@ public class MainActivity extends Activity {
      */
     private LinearLayout beginSection(LinearLayout parent, String title, String key) {
         final String prefKey = "sec_" + key;
-        final boolean open = getSharedPreferences("dp_pref", MODE_PRIVATE)
-                .getBoolean(prefKey, false);
+        final android.content.SharedPreferences sp = getSharedPreferences("dp_pref", MODE_PRIVATE);
+        // 「游戏与存储」是主路径，第一次进来就展开；其余分区保持折叠，菜单不糊一屏
+        final boolean open = sp.contains(prefKey) ? sp.getBoolean(prefKey, false) : "game".equals(key);
 
         final LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -2518,6 +2541,34 @@ public class MainActivity extends Activity {
         return body;
     }
 
+    /** 简单模式（默认开）：只露日常要用的分区，调试/进阶整块藏起来 */
+    private boolean simpleUiOn() {
+        return getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("simple_ui", true);
+    }
+
+    private static final String[] ADV_SECTIONS = {"key", "diag", "remote", "input", "layout"};
+
+    private void applySimpleUi() {
+        boolean simple = simpleUiOn();
+        android.content.SharedPreferences sp = getSharedPreferences("dp_pref", MODE_PRIVATE);
+        for (String k : ADV_SECTIONS) {
+            android.view.View[] p = sectionParts.get(k);
+            if (p == null) continue;
+            if (simple) {
+                p[0].setVisibility(android.view.View.GONE);
+                p[1].setVisibility(android.view.View.GONE);
+            } else {
+                p[0].setVisibility(android.view.View.VISIBLE);
+                p[1].setVisibility(sp.getBoolean("sec_" + k, false)
+                        ? android.view.View.VISIBLE : android.view.View.GONE);
+            }
+        }
+        if (simpleBtn != null) simpleBtn.setText(simple ? "高级设置：关" : "高级设置：开");
+        int adv = simple ? android.view.View.GONE : android.view.View.VISIBLE;
+        if (allSecBtn != null) allSecBtn.setVisibility(adv);
+        if (streamDiagBtn != null) streamDiagBtn.setVisibility(adv);
+    }
+
     /** 全部展开 / 全部收起，返回操作后是否全展开 */
     private boolean toggleAllSections() {
         if (sectionParts.isEmpty()) return false;
@@ -2534,6 +2585,8 @@ public class MainActivity extends Activity {
         for (java.util.Map.Entry<String, android.view.View[]> e : sectionParts.entrySet()) {
             TextView head = (TextView) e.getValue()[0];
             android.view.View body = e.getValue()[1];
+            // 简单模式下被整块隐藏的分区不参与「全部展开」，否则会出现没标题只有内容
+            if (head.getVisibility() == android.view.View.GONE) continue;
             body.setVisibility(target ? android.view.View.VISIBLE : android.view.View.GONE);
             String t = head.getText().toString();
             String name = t.length() > 3 ? t.substring(3) : t;
