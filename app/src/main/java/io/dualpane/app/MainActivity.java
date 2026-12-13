@@ -4848,11 +4848,97 @@ public class MainActivity extends Activity {
             TextView empty = new TextView(this);
             empty.setText("虚拟 SD 卡上还没有装好的标题。\n从游戏库点 .cia 安装后会出现在这里。");
             empty.setTextSize(13f);
+            empty.setTextColor(0xFF93ACA0);
             empty.setPadding(0, dp(12), 0, dp(8));
             storageList.addView(empty);
+        } else {
+            for (TitleStore.Group g : groups) storageList.addView(storageCard(g));
+        }
+        storageList.addView(residueCard());
+    }
+
+    /**
+     * 【e11】残留副本区：同一款 ROM 在库根目录和私有 files/roms 里各一份时，
+     * 私有那份是历史拷贝，清掉只留根目录的原件。没有副本时也要说一句，别让人以为漏了。
+     */
+    private android.view.View residueCard() {
+        java.util.List<ResidueStore.Item> items;
+        try {
+            items = ResidueStore.scan(this);
+        } catch (Throwable t) {
+            items = new java.util.ArrayList<>();
+        }
+        boolean empty = items.isEmpty();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(12), dp(10), dp(12), dp(10));
+        box.setBackground(cardBg("#16241C", "#121D17"));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        box.setLayoutParams(lp);
+
+        TextView tv = new TextView(this);
+        if (empty) {
+            tv.setText("残留副本：没有。\n（同一款 ROM 只占一份空间）");
+        } else {
+            tv.setText("残留副本：" + items.size() + " 个重复文件 · 可释放 "
+                    + formatSize(ResidueStore.total(items)) + "\n"
+                    + "只删应用私有目录那份，库根目录原件保留");
+        }
+        tv.setTextSize(13f);
+        tv.setLineSpacing(dp(2), 1f);
+        tv.setTextColor(empty ? 0xFF93ACA0 : 0xFFFFE0A0);
+        box.addView(tv);
+
+        if (!empty) {
+            Button b = button("清理这 " + items.size() + " 个副本", v -> showResidueActions());
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = dp(6);
+            box.addView(b, blp);
+        }
+        return box;
+    }
+
+    private void showResidueActions() {
+        java.util.List<ResidueStore.Item> items;
+        try {
+            items = ResidueStore.scan(this);
+        } catch (Throwable t) {
+            items = new java.util.ArrayList<>();
+        }
+        if (items.isEmpty()) {
+            Toast.makeText(this, "没有残留副本了", Toast.LENGTH_SHORT).show();
+            refreshStorage();
             return;
         }
-        for (TitleStore.Group g : groups) storageList.addView(storageCard(g));
+        StringBuilder body = new StringBuilder("将删掉应用私有目录里的重复副本：\n");
+        int show = Math.min(items.size(), 6);
+        for (int i = 0; i < show; i++) {
+            body.append("· ").append(items.get(i).name)
+                    .append("（").append(formatSize(items.get(i).bytes)).append("）\n");
+        }
+        if (items.size() > show) body.append("· 还有 ").append(items.size() - show).append(" 个…\n");
+        body.append("\n释放约 ").append(formatSize(ResidueStore.total(items)));
+
+        LinearLayout panel = storagePrompt("清理残留副本", body.toString());
+        if (panel == null) return;
+        final java.util.List<ResidueStore.Item> targets = items;
+        Button del = button("清理", v -> {
+            dismissStoragePanel();
+            long freed = ResidueStore.deleteAll(targets);
+            Toast.makeText(this, "已清理 " + targets.size() + " 个副本，释放 "
+                    + formatSize(freed), Toast.LENGTH_LONG).show();
+            refreshStorage();
+            refreshLibrary(true);
+        });
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(4);
+        panel.addView(del, blp);
+        panel.addView(button("取消", v -> dismissStoragePanel()));
     }
 
     private android.view.View storageCard(TitleStore.Group g) {
