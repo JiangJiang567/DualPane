@@ -827,7 +827,7 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
     // 【0.1.242 诊断】覆盖右带（max x >= 180）的多边形：纹理层/尺寸/重复位 + 逐顶点 x/u。
     {
         static int dbgV = 0;
-        if (++dbgV >= 60)
+        if (gDualPaneProbe && (++dbgV >= 60))
         {
             dbgV = 0;
             int printed = 0;
@@ -972,7 +972,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
     // 目的是判断「浅蓝色块」到底是「雾被错误地应用在天空多边形上」还是「深度被算成最远」。
     {
         static int dbgCount = 0;
-        if (++dbgCount >= 120)
+        if (gDualPaneProbe && (++dbgCount >= 120))
         {
             dbgCount = 0;
             int nw = 0, nz = 0, nfog = 0;
@@ -1000,7 +1000,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
     //   档位大量落在 32 ⇒ 表尾饱和，密度=表32（若表32=127 就是纯雾色，正是那片浅蓝）。
     {
         static int dbgCount2 = 0;
-        if (++dbgCount2 >= 120)
+        if (gDualPaneProbe && (++dbgCount2 >= 120))
         {
             dbgCount2 = 0;
             u32 fzmin = 0xFFFFFFFF, fzmax = 0, fwmin = 0xFFFFFFFF, fwmax = 0;
@@ -1049,7 +1049,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
     //   右带赢家是另一条（且 attr bit15 亮、W 很小/很大）→ 就是这条多边形在盖，再顺着它的顶点查投影。
     {
         static int dbgBand = 0;
-        if (++dbgBand >= 60)
+        if (gDualPaneProbe && (++dbgBand >= 60))
         {
             dbgBand = 0;
             int cov = 0;
@@ -1579,7 +1579,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
     // 与雾合成后的 "NDS3D y40" 行对照，用来判定右 64 列到底是「没画」还是「画了被雾吃掉」。
     {
         static int dbgPre = 0;
-        if (++dbgPre >= 40)
+        if (gDualPaneProbe && (++dbgPre >= 40))
         {
             dbgPre = 0;
             GLint pf3 = 0;
@@ -1697,7 +1697,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
     if (gDualPaneProbe)
     {
         static int dbgRow = 0;
-        if (++dbgRow >= 40)
+        if (gDualPaneProbe && (++dbgRow >= 40))
         {
             dbgRow = 0;
             GLint prevFBO2 = 0;
@@ -1756,7 +1756,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
     if (gDualPaneProbe)
     {
         static int dbgDump = 0;
-        if (++dbgDump >= 20)
+        if (gDualPaneProbe && (++dbgDump >= 20))
         {
             dbgDump = 0;
             GLint pf = 0;
@@ -1937,7 +1937,7 @@ void GLRenderer3D::RenderFrame()
     // 【0.1.243 诊断】光栅状态：视口 / 裁剪 / 是否开了 scissor（查「多边形只画到 x=192」）
     {
         static int dbgS = 0;
-        if (++dbgS >= 40)
+        if (gDualPaneProbe && (++dbgS >= 40))
         {
             dbgS = 0;
             GLint vp[4] = {0,0,0,0}; GLint sc[4] = {0,0,0,0};

@@ -26,6 +26,10 @@ namespace melonDS
 using Platform::Log;
 using Platform::LogLevel;
 
+// 【0.1.250-B】诊断探针总开关（定义在 jni_bridge.cpp，默认 0）：渲染路径里的逐帧取样/读回
+// 都由它把关，关闭时一律不执行，避免 glReadPixels 强制管线同步把帧率打下来。
+extern int gDualPaneProbe;
+
 #ifdef __ANDROID__
 // 0.1.92：GLES 没有 A1R5G5B5（GL_UNSIGNED_SHORT_1_5_5_5_REV）这个上传/读回格式，
 // 只有 R5G5B5A1（GL_UNSIGNED_SHORT_5_5_5_1）。两边的 A 与 R 位置正好互换，
@@ -666,6 +670,11 @@ void GLRenderer::RenderScreen(int ystart, int yend)
     // 2D 层是这一帧，跨帧错位导致「末级和 2D 内容对不上」的假象）。
     // 判读口径：右侧 64 列若为一片纯色且本帧 2D 合成是全宽内容 ⇒ 缺陷在本帧最终 pass；
     //           若 2D 合成自己就缺右边一块 ⇒ 缺陷在 melonDS 的 2D/BG 合成。
+    // 【0.1.250-B】这一整块必须由探针总闸把关：它每帧都做一次整行 glReadPixels（强制管线同步）
+    // + 256 列比较 + 落盘，实测把 NDS 内核单帧从 ~14ms 抬到 ~68ms（重装机兵2 只剩 14fps）。
+    // 0.1.230 加它时忘了设开关，这是「探针属性=0 但 NDS 仍然卡」的真正原因。
+    // 需要时 `adb shell setprop debug.dualpane.ndsprobe 1` 再重启 App。
+    if (gDualPaneProbe)
     {
         static GLuint dpFB = 0;
         if (!dpFB) glGenFramebuffers(1, &dpFB);
@@ -814,7 +823,7 @@ void GLRenderer::VBlank()
     //   捕获=1 时 CaptureCnt 的源/目标决定是不是「3D 拷一份到另一屏」的玩法。
     {
         static int dbgV = 0;
-        if (++dbgV >= 60)
+        if (gDualPaneProbe && (++dbgV >= 60))
         {
             dbgV = 0;
             char b[240];

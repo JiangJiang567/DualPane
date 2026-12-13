@@ -29,6 +29,9 @@ namespace melonDS
 using Platform::Log;
 using Platform::LogLevel;
 
+// 【0.1.250-B】诊断探针总开关（定义在 jni_bridge.cpp，默认 0）
+extern int gDualPaneProbe;
+
 #ifdef __ANDROID__
 // 0.1.92：GLES 没有 A1R5G5B5，调色板/精灵位图上传前要重排成 R5G5B5A1
 // （理由同 GPU_OpenGL.cpp 的 GlesSwap1555）
@@ -1819,7 +1822,7 @@ void GLRenderer2D::RenderScreen(int ystart, int yend)
     if ((ystart == 0) || (ystart >= 190))
     {
         static int dbgC[2] = {0,0};
-        if (++dbgC[GPU2D.Num & 1] >= 12)
+        if (gDualPaneProbe && (++dbgC[GPU2D.Num & 1] >= 12))
         {
             dbgC[GPU2D.Num & 1] = 0;
             char b[220];
