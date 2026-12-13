@@ -125,6 +125,9 @@
   #knob { position: absolute; left: 50%; top: 50%; width: 8vmin; height: 8vmin;
     margin: -4vmin 0 0 -4vmin; border-radius: 50%; border: 1px solid #7CFF9B;
     background: rgba(124,255,155,.28); }
+  /* 【0.1.253】键盘/手柄遥控的焦点框：不用触屏也能看出选中了哪颗按钮 */
+  .kbf { outline: 3px solid #F0C060; outline-offset: 2px; border-radius: 10px; }
+
 </style>
 </head>
 <body>
@@ -1991,6 +1994,168 @@
     if (t && t.closest && t.closest('#pad, #quick, #drawer, #quickTab')) return;
     wakeUi();
   }, true);
+
+  // ---------- 【0.1.253】键盘 / 手柄遥控 ----------
+  // 副屏经常挂在没有触屏的显示器/平板上：方向键 + 确认键走菜单，插入的 USB/蓝牙手柄
+  // 走 Gamepad API 同一套逻辑；复古内核开着的时候，键盘和手柄直接当虚拟键发给内核。
+  (function kbPad() {
+    const EMU_KEY = {
+      ArrowUp: 6, ArrowDown: 7, ArrowLeft: 5, ArrowRight: 4,
+      KeyW: 6, KeyS: 7, KeyA: 5, KeyD: 4,
+      KeyZ: 0, KeyX: 1, KeyC: 10, KeyV: 11,
+      KeyQ: 9, KeyE: 8, Digit1: 14, Digit3: 15,
+      Enter: 3, ShiftLeft: 2, ShiftRight: 2
+    };
+    const GP_BIT = { 0: 0, 1: 1, 2: 10, 3: 11, 4: 9, 5: 8, 6: 14, 7: 15, 8: 2, 9: 3,
+                     12: 6, 13: 7, 14: 5, 15: 4 };
+
+    let cur = null;
+
+    function shown(el) {
+      if (!el || el.disabled) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) return false;
+      let p = el;
+      while (p && p !== document.body) {
+        const cs = getComputedStyle(p);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+        p = p.parentElement;
+      }
+      return true;
+    }
+    function items() {
+      const out = [];
+      // 抽屉打开时只在抽屉里转，别让焦点跑到后面被盖住的画面上
+      const scope = drawer.classList.contains('open') ? drawer : document;
+      scope.querySelectorAll('button, input, select, a[href]').forEach(function (el) {
+        if (shown(el) && out.indexOf(el) < 0) out.push(el);
+      });
+      return out;
+    }
+    function mark(el) {
+      // 用全局清一遍：抽屉开关时 cur 会置空，只清 cur 会留下一圈旧框
+      document.querySelectorAll('.kbf').forEach(function (e) { e.classList.remove('kbf'); });
+      cur = el;
+      if (!el) return;
+      el.classList.add('kbf');
+      try { el.focus({ preventScroll: true }); } catch (_) { }
+      try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (_) { }
+    }
+    function step(dir) {
+      const list = items();
+      if (!list.length) return;
+      if (!cur || list.indexOf(cur) < 0 || !shown(cur)) {
+        // 第一次进来从最靠上、最靠左的那颗开始（通常是顶栏的布局/菜单键），
+        // 而不是查询顺序里第一个碰巧可见的虚拟键
+        let first = list[0], bt = Infinity;
+        list.forEach(function (el) {
+          const r = el.getBoundingClientRect();
+          const s = r.top * 1000 + r.left;
+          if (s < bt) { bt = s; first = el; }
+        });
+        mark(first);
+        return;
+      }
+      const a = cur.getBoundingClientRect();
+      const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+      let best = null, bestScore = Infinity;
+      list.forEach(function (el) {
+        if (el === cur) return;
+        const b = el.getBoundingClientRect();
+        const bx = b.left + b.width / 2, by = b.top + b.height / 2;
+        const dx = bx - ax, dy = by - ay;
+        let main, off;
+        if (dir === 'up') { if (dy > -4) return; main = -dy; off = Math.abs(dx); }
+        else if (dir === 'down') { if (dy < 4) return; main = dy; off = Math.abs(dx); }
+        else if (dir === 'left') { if (dx > -4) return; main = -dx; off = Math.abs(dy); }
+        else { if (dx < 4) return; main = dx; off = Math.abs(dy); }
+        const score = main + off * 2.4;
+        if (score < bestScore) { bestScore = score; best = el; }
+      });
+      if (best) mark(best);
+      else mark(dir === 'down' || dir === 'right' ? list[0] : list[list.length - 1]); // 到头绕回另一端
+    }
+    function activate() {
+      if (!cur || !shown(cur)) { step('down'); return; }
+      cur.click();
+    }
+    function leftPad() {
+      if (drawer.classList.contains('open') || quick.classList.contains('dim')) openDrawer(false);
+      else openDrawer(true);
+      cur = null;   // 抽屉一开一关，下一次方向键从新的这一层最左上那颗重新起
+    }
+    // 复古内核里的按键：按下发 bit，抬起再发一遍，和虚拟键同一条链路
+    const held = {};
+    function emuKey(e, down) {
+      const bit = EMU_KEY[e.code];
+      if (bit === undefined) return false;
+      if (down && held[e.code]) return true;
+      held[e.code] = down;
+      if (emuPad(bit, down)) return true;
+      // 内核没在跑：退回老的主机按键位
+      const mask = 1 << bit;
+      if (down) keyMask |= mask; else keyMask &= ~mask;
+      sendInput({ t: 'key', m: keyMask });
+      return true;
+    }
+
+    document.addEventListener('keydown', function (e) {
+      if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      if (emuIsOpen()) {
+        if (e.code === 'Escape') { e.preventDefault(); openDrawer(!drawer.classList.contains('open')); return; }
+        if (emuKey(e, true)) { e.preventDefault(); e.stopPropagation(); }
+        return;
+      }
+      switch (e.key) {
+        case 'ArrowUp': case 'w': case 'W': e.preventDefault(); wakeUi(); step('up'); break;
+        case 'ArrowDown': case 's': case 'S': e.preventDefault(); wakeUi(); step('down'); break;
+        case 'ArrowLeft': case 'a': case 'A': e.preventDefault(); wakeUi(); step('left'); break;
+        case 'ArrowRight': case 'd': case 'D': e.preventDefault(); wakeUi(); step('right'); break;
+        case 'Enter': case ' ': e.preventDefault(); activate(); break;
+        case 'Escape': case 'Backspace': e.preventDefault(); if (drawer.classList.contains('open')) openDrawer(false); else leftPad(); break;
+        case 'm': case 'M': e.preventDefault(); leftPad(); break;
+      }
+    });
+    document.addEventListener('keyup', function (e) {
+      if (emuIsOpen() && emuKey(e, false)) { e.preventDefault(); e.stopPropagation(); }
+    });
+
+    // 手柄：dpad/左摇杆走菜单（按住连发），ABXY 在复古内核里当按键
+    let lastMove = 0, lastOk = 0;
+    const gpPrev = {};
+    function gamepadLoop() {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      for (let i = 0; i < pads.length; i++) {
+        const gp = pads[i];
+        if (!gp) continue;
+        const b = gp.buttons || [];
+        const dz = 0.35;
+        const ax = gp.axes[0] || 0, ay = gp.axes[1] || 0;
+        const dirs = {
+          up: (b[12] && b[12].pressed) || ay < -dz,
+          down: (b[13] && b[13].pressed) || ay > dz,
+          left: (b[14] && b[14].pressed) || ax < -dz,
+          right: (b[15] && b[15].pressed) || ax > dz
+        };
+        const now = Date.now();
+        if (emuIsOpen()) {
+          for (const k in GP_BIT) {
+            const st = !!(b[k] && b[k].pressed);
+            const prev = gpPrev[i] || (gpPrev[i] = {});
+            if (st !== !!prev[k]) { prev[k] = st; emuPad(GP_BIT[k], st); }
+          }
+        } else {
+          for (const d in dirs) {
+            if (dirs[d] && now - lastMove > 260) { lastMove = now; step(d); wakeUi(); }
+          }
+          if ((b[0] && b[0].pressed) && now - lastOk > 400) { lastOk = now; activate(); }
+          if ((b[1] && b[1].pressed) && now - lastOk > 400) { lastOk = now; leftPad(); }
+        }
+      }
+      requestAnimationFrame(gamepadLoop);
+    }
+    requestAnimationFrame(gamepadLoop);
+  })();
 
   boot();
 })();

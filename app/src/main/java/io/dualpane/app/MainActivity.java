@@ -1144,7 +1144,22 @@ public class MainActivity extends Activity {
         // 【0.1.252】菜单遥控：只有上屏小游戏在跑的时候才把手柄按键转给小游戏。
         // 平时（设置页/游戏库）把方向键和确认键还给系统，Android 自己的焦点导航就能
         // 用手柄/键盘走菜单；否则手柄一插上，菜单按钮全被这里吞掉，等于动不了。
-        if (!showingTop) return super.dispatchKeyEvent(ev);
+        if (!showingTop) {
+            int code = ev.getKeyCode();
+            boolean down = ev.getAction() == android.view.KeyEvent.ACTION_DOWN;
+            // 手柄的 A 键在 Android 里不会自动点焦点控件（只有方向键中点/回车会），这里补一刀；
+            // B 键当返回用，和触屏的返回一致。
+            if (down && (code == android.view.KeyEvent.KEYCODE_BUTTON_A
+                    || code == android.view.KeyEvent.KEYCODE_BUTTON_1)) {
+                android.view.View f = getCurrentFocus();
+                if (f != null && f.isClickable()) { f.performClick(); return true; }
+            }
+            if (down && code == android.view.KeyEvent.KEYCODE_BUTTON_B) {
+                onBackPressed();
+                return true;
+            }
+            return super.dispatchKeyEvent(ev);
+        }
         int act = padMapping.actionFor(ev.getKeyCode());
         if (act == 0) return super.dispatchKeyEvent(ev);
         if (ev.getRepeatCount() > 0) return true;
