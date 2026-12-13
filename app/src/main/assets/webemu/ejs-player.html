@@ -107,6 +107,134 @@ pickSource().then(function (src) {
   }).catch(function () { boot(src.blob, src.id ? '/rom/' + encodeURIComponent(src.id) : null); });
 });
 
+// 【0.1.252】菜单残留英文的统一兜底：EJS 语言包（en-US/zh-CN）里同一个键的英文值和中文值
+// 做成「英文→中文」映射表，再叠加一张核心选项（core options）常用词表；
+// 页面上任何文本节点只要整串等于表里的英文，就替换成中文，中文句子不受影响。
+// 语言包覆盖不到的新版本文案不会强翻，保持英文，不至于翻错。
+var ZH_MANUAL = {
+  // 核心选项（snes9x / FCEUmm / mGBA 的 core options 文案，语言包里没有）
+  'Backend Core Options': '核心选项',
+  'RetroArch Options': 'RetroArch 选项',
+  'Show Advanced Settings': '显示高级设置',
+  'Frameskip': '跳帧',
+  'Audio Latency': '音频延迟',
+  'Audio Synchronization': '音频同步',
+  'Video Scale': '画面缩放',
+  'Aspect Ratio': '画面比例',
+  'Bilinear Filtering': '双线性过滤',
+  'Color Depth': '色深',
+  'Use Keyboard': '使用键盘',
+  'Rewind Enabled': '开启倒带',
+  'Rewind Buffer Size': '倒带缓存大小',
+  'Show Graphical Options': '显示图形选项',
+  'Show Frame Rate': '显示帧率',
+  'Turbo Mode': '加速模式',
+  'Auto Save': '自动存档',
+  'Save State': '保存状态',
+  'Load State': '加载状态',
+  'State Slot': '存档位',
+  'Screenshot': '截图',
+  'Volume': '音量',
+  'Controls': '控制',
+  'Network': '网络',
+  'Fullscreen': '全屏',
+  'Exit Emulation': '退出模拟器',
+  'Resume': '继续',
+  'Emulator': '模拟器',
+  'Settings': '设置',
+  'Graphics Settings': '画面设置',
+  'Save': '保存',
+  'Load': '加载',
+  'Reset': '重置',
+  'Restart': '重新开始',
+  'Pause': '暂停',
+  'Play': '开始',
+  'Fast Forward': '快进',
+  'Mute': '静音',
+  'Shaders': '着色器',
+  'Cheats': '金手指',
+  'Netplay': '联机',
+  'Virtual Gamepad': '屏幕手柄',
+  'Menu Bar Button': '菜单栏按钮',
+  'Not Connected': '未连接',
+  'Click to resume Emulator': '点击继续游戏',
+  'Threads': '线程数',
+  'Microphone': '麦克风',
+  'Gamepad': '手柄',
+  'Keyboard': '键盘',
+  'Enabled': '开启',
+  'Disabled': '关闭',
+  'visible': '显示',
+  'hidden': '隐藏',
+  'high': '高',
+  'medium': '中',
+  'low': '低',
+  'default': '默认',
+  'Player 1': '玩家 1',
+  'Player 2': '玩家 2',
+};
+
+var zhMap = null;
+function zhLoad() {
+  var zhP = fetch('/emu/ejs/data/localization/zh-CN.json').then(function (r) { return r.json(); }).catch(function () { return {}; });
+  var enP = fetch('/emu/ejs/data/localization/en-US.json').then(function (r) { return r.json(); }).catch(function () { return {}; });
+  return Promise.all([enP, zhP]).then(function (a) {
+    var en = a[0], zh = a[1], m = {};
+    Object.keys(en || {}).forEach(function (k) {
+      var v = zh && zh[k];
+      if (typeof v === 'string' && v && v !== en[k]) m[en[k]] = v;
+    });
+    Object.keys(ZH_MANUAL).forEach(function (k) {
+      if (m[k] === undefined) m[k] = ZH_MANUAL[k];
+    });
+    zhMap = m;
+    return m;
+  });
+}
+
+function zhText(s) {
+  if (!zhMap || !s) return s;
+  var t = s.trim();
+  if (!t || t.length > 40) return s;          // 长句不碰，避免误翻半句话
+  var v = zhMap[t];
+  if (v === undefined) return s;
+  return s.replace(t, v);
+}
+
+function zhNode(n) {
+  if (!n) return;
+  if (n.nodeType === 3) {                       // 文本节点
+    var v = zhText(n.nodeValue);
+    if (v !== n.nodeValue) n.nodeValue = v;
+    return;
+  }
+  if (n.nodeType !== 1) return;
+  if (n.tagName === 'SCRIPT' || n.tagName === 'STYLE') return;
+  if (n.nodeType === 1) {                       // 元素：title / placeholder 也顺手翻
+    ['title', 'placeholder', 'aria-label'].forEach(function (a) {
+      var v = n.getAttribute && n.getAttribute(a);
+      if (v) { var w = zhText(v); if (w !== v) n.setAttribute(a, w); }
+    });
+  }
+  for (var i = 0; i < n.childNodes.length; i++) zhNode(n.childNodes[i]);
+}
+
+function zhify() {
+  zhLoad().then(function () {
+    zhNode(document.body);
+    // 菜单是点开才动态生成的，挂着观察器边生成边翻
+    try {
+      new MutationObserver(function (ms) {
+        for (var i = 0; i < ms.length; i++) {
+          var m = ms[i];
+          if (m.type === 'characterData') { zhNode(m.target); continue; }
+          for (var j = 0; j < m.addedNodes.length; j++) zhNode(m.addedNodes[j]);
+        }
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    } catch (e) {}
+  });
+}
+
 function boot(blob, romUrl) {
   window.EJS_player = '#ejs';
   window.EJS_core = CORE;          // mgba / snes9x / fceumm，核心资产都在 /emu/ejs/data/cores/
@@ -126,6 +254,14 @@ function boot(blob, romUrl) {
       window.EJS_defaultOptions = { shader: 'bicubic' };
     }
   } catch (e) {}
+  // 【0.1.252】触屏设备上把 EJS 自带的那套虚拟手柄默认打开（桌面浏览器里 EJS 自己会忽略），
+  // 玩家在副屏/iPad 上没有实体手柄时也能玩。
+  window.EJS_defaultOptions = window.EJS_defaultOptions || {};
+  if (window.EJS_defaultOptions['virtual-gamepad'] === undefined) {
+    window.EJS_defaultOptions['virtual-gamepad'] = 'enabled';
+    window.EJS_defaultOptions['menu-bar-button'] = 'visible';
+  }
+  zhify();
   document.getElementById('wait').style.display = 'none';
   document.title = CORE_TITLE + ' · 本机内核';
   var hint = document.getElementById('hint');

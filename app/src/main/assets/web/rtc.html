@@ -27,11 +27,11 @@
     border-radius: 3.5vmin; border: 1px solid #8FA6B8; background: #B31B2129;
     color: #fff; font: calc(2.9vmin)/1 system-ui, sans-serif; pointer-events: auto; touch-action: none; }
   /* 菜单球：圆形入口，点开展开抽屉；再点抽屉遮罩收起 */
-  /* 【0.1.251】从"右缘正中"挪到右上角下方：正中会压到 ABXY 的最外一颗，
-     而且和 3DS 的 ZR/R 是同一竖列，手指从 R 往右下滑就误触菜单。 */
-  #menuBtn { position: absolute; right: 2vmin; top: calc(1.4vmin + 8.4vmin);
-    width: 10.6vmin; height: 10.6vmin; padding: 0; border-radius: 50%; border: 1px solid #8FA6B8;
-    background: #B31B2129; color: #fff; font: calc(4.6vmin)/1 system-ui, sans-serif;
+  /* 【0.1.252】L/R 挪到第二行后，右上角第一行空出来了，菜单球回到这里（它原来卡在
+     右缘正中，会压到 ABXY 最外一颗，也会和 ZR/R 同一竖列误触）。 */
+  #menuBtn { position: absolute; right: 2vmin; top: calc(1.4vmin + 0.4vmin);
+    width: 9vmin; height: 9vmin; padding: 0; border-radius: 50%; border: 1px solid #8FA6B8;
+    background: #B31B2129; color: #fff; font: calc(4.2vmin)/1 system-ui, sans-serif;
     pointer-events: auto; z-index: 16; touch-action: none; }
   #quick button.on { border-color: #7CFF9B; color: #7CFF9B; }
 
@@ -77,9 +77,9 @@
   #drawer .sec.fold.open > .t { margin-bottom: 6px; }
   #drawer .foldMark { color: #71828f; font-weight: 400; font-size: 11px; }
 
-  /* 【0.1.251】HUD 原来钉在 left:10px/top:8px，正好被左上角 L/ZL 那排盖住一半，
-     看着像叠字。现在让它按顶栏高度让出一行，字号也收一档。 */
-  #hud { position: absolute; left: 2vmin; top: calc(1.4vmin + 8.6vmin); z-index: 9; color: #7CFF9B;
+  /* 【0.1.252】HUD 回到左上角第一行；L/R 挪到它下面一行，两者不再互相压。
+     HUD 只显示协议/布局/帧率，短，占不满第一行；菜单球跟着回到右上角第一行。 */
+  #hud { position: absolute; left: 2vmin; top: calc(1.4vmin + 0.6vmin); z-index: 9; color: #7CFF9B;
     font: 11px/1.5 monospace; opacity: .58; pointer-events: none; max-width: 46vmin;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* 复古内核那层自带 HUD / 返回键 / 菜单，副屏这套先收起来，别两套 UI 抢同一块像素 */
@@ -105,15 +105,19 @@
     border-radius: calc(var(--k) * 0.36); font-size: calc(var(--k) * 0.20); }
   #pad #dpad { left: 2.4vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
   #pad #abxy { right: 2.4vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
-  #pad #shoulders { position: absolute; top: calc(1.4vmin + var(--safeT, 0px)); left: 0; right: 0;
+  /* 【0.1.252】L/R 让到 HUD 下面一行（原来和 HUD 抢左上角），菜单球占第一行右侧，
+     这一行从 top 10.8vmin 起，正好落在菜单球下方，不会再压到它。 */
+  #pad #shoulders { position: absolute; top: calc(1.6vmin + 9.6vmin); left: 0; right: 0;
     padding: 0 2.2vmin; display: flex; justify-content: space-between; align-items: center; pointer-events: auto; }
   #pad #shoulders div { display: flex; gap: 1.6vmin; flex: 0 0 auto; }
   #pad #mid { position: absolute; left: 50%; transform: translateX(-50%);
     bottom: calc(2vmin + var(--safeB)); display: flex; gap: 2.6vmin; pointer-events: auto; }
   /* 竖屏（3DS 那种上下屏）可用宽度只有 100vmin，三块并排会撞，按键收一档 */
   body.vert #pad { --k: clamp(42px, 7.8vmin, 84px); }
-  /* 摇杆：3DS 专属，压在十字上方（与主机端左列 [L]→摇杆→十字 同序） */
-  #stick { position: absolute; left: 3.4vmin; bottom: calc(34vmin + var(--safeB));
+  /* 摇杆：3DS 专属，压在十字上方（与主机端左列 [L]→摇杆→十字 同序）
+     【0.1.252】原来写死 bottom:34vmin，横屏时 --k 变大、十字块长到 37vmin 高，
+     摇杆就跟十字的「↑」压在一起（截图里 ↑ 有一半被深色圆盖住）。改成跟着 --k 算。 */
+  #stick { position: absolute; left: 3.4vmin; bottom: calc(2.4vmin + var(--safeB) + 3 * var(--k) + 6.6vmin);
     width: 18vmin; height: 18vmin; border-radius: 50%; border: 1px solid #8FA6B8;
     background: rgba(27,33,41,.70); pointer-events: auto; touch-action: none; }
   #knob { position: absolute; left: 50%; top: 50%; width: 8vmin; height: 8vmin;

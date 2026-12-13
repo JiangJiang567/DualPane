@@ -1193,7 +1193,7 @@ class EmulatorJS {
             this.gamepadLabels[i].innerHTML = ""
             const def = this.createElement("option");
             def.setAttribute("value", "notconnected");
-            def.innerText = "Not Connected";
+            def.innerText = this.localization("Not Connected");
             this.gamepadLabels[i].appendChild(def);
             for (let j = 0; j < this.gamepad.gamepads.length; j++) {
                 const opt = this.createElement("option");
@@ -2882,7 +2882,7 @@ class EmulatorJS {
             });
             const def = this.createElement("option");
             def.setAttribute("value", "notconnected");
-            def.innerText = "Not Connected";
+            def.innerText = this.localization("Not Connected");
             gamepadName.appendChild(def);
             gamepadTitle.appendChild(gamepadName);
             gamepadTitle.classList.add("ejs_gamepad_section");
@@ -2922,7 +2922,7 @@ class EmulatorJS {
                 vgp.appendChild(input);
                 const label = this.createElement("label");
                 label.for = "ejs_vp";
-                label.innerText = "Virtual Gamepad";
+                label.innerText = this.localization("Virtual Gamepad");
                 vgp.appendChild(label);
                 label.addEventListener("click", (e) => {
                     input.checked = !input.checked;
@@ -5188,7 +5188,7 @@ class EmulatorJS {
         const title2 = this.createElement("strong");
         title2.innerText = "{roomname}";
         const password = this.createElement("div");
-        password.innerText = "Password: ";
+        password.innerText = this.localization("Password") + "：";
         const table2 = this.createElement("table");
         table2.classList.add("ejs_netplay_table");
         table2.style.width = "100%";
