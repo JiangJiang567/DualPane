@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.provider.DocumentsContract;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -6248,21 +6249,34 @@ public class MainActivity extends Activity {
                 // 【0.1.168】首次载入先装一份到内部存储，再从内部跑：
                 // 外面那份（下载/解压出来的 .cia/.3ds）装完就能删，空间只占一份，
                 // 也不会再出现「同一款在库里挂三行重复」。
+                // 【0.1.250-e10】例外：路径本身已经是「装好的标题」
+                // （.../title/<hi8>/<lo8>/content/xxxx.app）时不再拷第二份，直接按标题载入。
+                final boolean isTitle3 = is3dsTitlePath(file);
+                if (isTitle3) {
+                    String name = RomStore.displayNameForContent(this, file.getAbsolutePath());
+                    if (name == null || name.isEmpty()) name = file.getName();
+                    if (pending3dsLabel != null && !pending3dsLabel.isEmpty()) name = pending3dsLabel;
+                    return load3dsDirect(file, name);
+                }
+                // 本地 .cia：也走「装成标题」弹窗（源就是这个文件，安装时不用再拷进缓存）
+                if (file.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".cia")) {
+                    String installed = RomStore.installedContentFor(this, file.getName(), file.length());
+                    if (installed != null && new File(installed).isFile()) {
+                        pending3dsLabel = file.getName();
+                        BootTrace.stage(this, "load:3ds 已装标题，直接启动 " + installed);
+                        return load3dsDirect(new File(installed), file.getName());
+                    }
+                    ask3dsInstallModeForFile(file, file.getName());
+                    refreshRomText();
+                    // 安装/选择是异步的，真正的载入在弹窗流程结束后继续
+                    return true;
+                }
                 File installed3 = install3dsIfNeeded(file);
                 if (installed3 == null) {
                     refreshRomText();
                     return false;
                 }
-                final Emulator3DS core3 = new Emulator3DS();
-                final boolean ok3 = core3.loadRom(installed3.getAbsolutePath());
-                BootTrace.stage(this, "load:3ds native-init 返回 " + ok3);
-                if (ok3) attach(core3, installed3.getName());
-                else {
-                    Toast.makeText(this, "3DS 载入失败：" + core3.lastError(), Toast.LENGTH_LONG).show();
-                    core3.release();
-                }
-                refreshRomText();
-                return ok3;
+                return load3dsDirect(installed3, file.getName());
             }
             // 0.1.143：本地文件路径也按 GameCode 应用「存档类型 / 强制载入」
             byte[] hdr = new byte[0x200];
@@ -6356,6 +6370,18 @@ public class MainActivity extends Activity {
         }
         final long wantSize = want;
 
+        // 【0.1.250-e10】.cia 走「装成标题」路线（三选项弹窗在 ask3dsInstallMode 里）。
+        if (label.toLowerCase(java.util.Locale.ROOT).endsWith(".cia")) {
+            prepare3dsCia(uri, label, wantSize);
+            return;
+        }
+
+        copy3dsAndRun(uri, label, wantSize);
+    }
+
+    /** 旧路线：整份拷进 <外部私有>/roms 再按文件运行（.3ds/.cci，或用户明确选「不安装」）。 */
+    private void copy3dsAndRun(Uri uri, String label, long wantSize) {
+        final String safe = label.replaceAll("[\\\\/:*?\"<>|]", "_");
         if (wantSize > 0) {
             long free = freeBytes(getExternalFilesDir(null));
             if (free < wantSize + 64L * 1024 * 1024) {
@@ -6398,6 +6424,342 @@ public class MainActivity extends Activity {
                 refreshRomText();
             });
         }, "rom-copy").start();
+    }
+
+    // ===== 0.1.250-e10：.cia 装成标题到虚拟 SD 卡 =====
+
+    /** 路径本身已经是「装好的标题」：.../title/<hi8>/<lo8>/content/xxxx.app */
+    private static boolean is3dsTitlePath(File f) {
+        if (f == null) return false;
+        String p = f.getAbsolutePath();
+        return f.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".app")
+                && p.contains(java.io.File.separator + "title" + java.io.File.separator);
+    }
+
+    /** 从「装好的标题」启动时的显示名（content 路径是 00000000.app，不能直接当名字给用户看）。 */
+    private String pending3dsLabel = "";
+
+    /**
+     * .cia 的入口：
+     *  - 装过（RomStore 里有记录且 content 还在）→ 直接按标题启动，不再拷、不再装；
+     *  - 没装过 → 弹三选项（装完删源 / 仅安装 / 不安装直载）。
+     */
+    private void prepare3dsCia(Uri uri, String label, long wantSize) {
+        String installed = RomStore.installedContentFor(this, label, wantSize);
+        if (installed != null && new File(installed).isFile()) {
+            BootTrace.stage(this, "load:3ds 已装标题，直接启动 " + installed);
+            pending3dsLabel = label;
+            loadRomFile(new File(installed));
+            return;
+        }
+        ask3dsInstallMode(uri, label, wantSize);
+    }
+
+    private void ask3dsInstallMode(Uri uri, String label, long wantSize) {
+        String[] items = new String[]{
+                "安装并删除源文件（可省 " + mb(Math.max(wantSize, 0)) + "，删了不可恢复）",
+                "仅安装，保留源文件 · 推荐",
+                "不安装，直接按文件运行（会再拷一份到内部）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("安装 " + label)
+                .setItems(items, (dlg, which) -> {
+                    if (which == 0) confirmDeleteSource(uri, label, wantSize);
+                    else if (which == 1) start3dsInstall(uri, label, wantSize, false);
+                    else copy3dsAndRun(uri, label, wantSize);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 选项 1 的二次确认：删源之前把后果讲清楚。 */
+    private void confirmDeleteSource(Uri uri, String label, long wantSize) {
+        new AlertDialog.Builder(this)
+                .setTitle("确认删除源文件")
+                .setMessage("安装成功后会删除：\n" + label + "（" + mb(Math.max(wantSize, 0)) + "）\n\n"
+                        + "删除后无法恢复，要重装只能重新下载。已装好的游戏不受影响。")
+                .setPositiveButton("安装并删除", (d, w) -> start3dsInstall(uri, label, wantSize, true))
+                .setNegativeButton("改成只安装", (d, w) -> start3dsInstall(uri, label, wantSize, false))
+                .setNeutralButton("取消", null)
+                .show();
+    }
+
+    /**
+     * 真正的安装：先拷一份进 cache（内核要真实路径），交给 InstallCIA 写进虚拟 SD 卡，
+     * 装完立刻删掉 cache 里那份 —— 所以这条路线下不会再出现「内部 roms 副本」那第二份占用。
+     * 选 1 的话再把源文件删掉（SAF deleteDocument，失败就退回删内部同名副本）。
+     */
+    private void start3dsInstall(Uri uri, String label, long wantSize, boolean deleteSource) {
+        long free = freeBytes(getExternalFilesDir(null));
+        if (wantSize > 0 && free < wantSize + 64L * 1024 * 1024) {
+            Toast.makeText(this, String.format("空间不足：安装需要先拷一份到缓存，约需 %s，当前可用 %s",
+                    mb(wantSize + 64L * 1024 * 1024), mb(free)), Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        final android.widget.TextView msg = new android.widget.TextView(this);
+        msg.setText("正在准备…");
+        msg.setTextSize(13f);
+        msg.setPadding(dp(16), dp(12), dp(16), dp(6));
+        final android.widget.ProgressBar bar = new android.widget.ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        box.setPadding(dp(8), 0, dp(8), 0);
+        box.addView(msg);
+        box.addView(bar, new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
+        final android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("安装到虚拟 SD 卡 · " + label)
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        dialog.show();
+
+        new Thread(() -> {
+            File dst = new File(getCacheDir(), "install3ds_" + System.currentTimeMillis() + ".cia");
+            String copyErrorText = null;
+            try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                 java.io.OutputStream out = new java.io.FileOutputStream(dst)) {
+                if (in == null) throw new java.io.IOException("打不开源文件");
+                byte[] buf = new byte[4 << 20];
+                int n;
+                long total = 0;
+                int lastPct = -1;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    total += n;
+                    int pct = wantSize > 0 ? (int) (total * 1000 / wantSize) : 0;
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        final int p = pct;
+                        runOnUiThread(() -> {
+                            msg.setText("正在拷贝… " + (p / 10) + "%");
+                            bar.setProgress(Math.min(p, 1000));
+                        });
+                    }
+                }
+            } catch (Exception e) {
+                copyErrorText = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+
+            if (copyErrorText != null) {
+                //noinspection ResultOfMethodCallIgnored
+                dst.delete();
+                final String why = copyErrorText;
+                runOnUiThread(() -> {
+                    try { dialog.dismiss(); } catch (Exception ignored) { }
+                    new AlertDialog.Builder(this)
+                            .setTitle("安装失败")
+                            .setMessage("拷贝源文件失败：" + why)
+                            .setPositiveButton("知道了", null)
+                            .show();
+                });
+                return;
+            }
+
+            // 安装前先把「装好之后 content 会在哪」解析出来：既是校验（解析不了就不是真 CIA），
+            // 也是装完之后唯一的判断依据 —— dst 马上会被删掉，不能再拿它去查。
+            final Emulator3DS.TitleInfo pre =
+                    Emulator3DS.parseTitleInfo(Emulator3DS.installedContent(dst.getAbsolutePath()));
+            if (pre.contentPath == null || pre.contentPath.isEmpty()) {
+                //noinspection ResultOfMethodCallIgnored
+                dst.delete();
+                runOnUiThread(() -> {
+                    try { dialog.dismiss(); } catch (Exception ignored) { }
+                    new AlertDialog.Builder(this)
+                            .setTitle("不能安装")
+                            .setMessage("这个文件解析不出标题（不是可安装的 .cia，或文件已损坏）。\n")
+                            .setPositiveButton("改为按文件运行", (d2, w2) -> copy3dsAndRun(uri, label, wantSize))
+                            .setNegativeButton("取消", null)
+                            .show();
+                });
+                return;
+            }
+
+            runOnUiThread(() -> msg.setText("正在写入虚拟 SD 卡（装成标题）…"));
+            final int st = Emulator3DS.installCia(dst.getAbsolutePath(), (done, totalBytes) -> {
+                if (totalBytes <= 0) return;
+                final int p = (int) (done * 1000 / totalBytes);
+                runOnUiThread(() -> bar.setProgress(p));
+            });
+            //noinspection ResultOfMethodCallIgnored
+            dst.delete();
+
+            final boolean okInstall = (st == 0) && new File(pre.contentPath).isFile();
+            String deletedNote = "";
+            if (okInstall) {
+                RomStore.saveTitleInstall(this, label, wantSize, pre.titleId, pre.contentPath);
+                // 之前按旧路线拷进内部 roms/ 的那份也清掉：装成标题后它只剩占地方。
+                File legacyDir = getExternalFilesDir("roms");
+                if (legacyDir != null) {
+                    File old = new File(legacyDir, label.replaceAll("[\\\\/:*?\"<>|]", "_"));
+                    //noinspection ResultOfMethodCallIgnored
+                    if (old.isFile()) old.delete();
+                }
+                if (deleteSource) {
+                    boolean gone = false;
+                    try {
+                        gone = DocumentsContract.deleteDocument(getContentResolver(), uri);
+                    } catch (Throwable t) {
+                        CrashLog.note("3ds-del-source", t);
+                    }
+                    deletedNote = gone ? "\n\n源文件已删除。"
+                            : "\n\n源文件删不掉（文件管理器不给权限），请手动删除。";
+                }
+            }
+
+            final String note = deletedNote;
+            runOnUiThread(() -> {
+                try { dialog.dismiss(); } catch (Exception ignored) { }
+                if (okInstall) {
+                    Toast.makeText(this, "已装成标题，开始启动" + note, Toast.LENGTH_LONG).show();
+                    pending3dsLabel = label;
+                    loadRomFile(new File(pre.contentPath));
+                } else {
+                    String text = Emulator3DS.installStatusText(st);
+                    if (st == 0) text = "安装返回成功，但没找到装好的内容文件（可能被安全软件拦了）";
+                    new AlertDialog.Builder(this)
+                            .setTitle("安装失败")
+                            .setMessage(text + "\n\n要按文件直接运行吗？")
+                            .setPositiveButton("按文件运行", (d2, w2) -> copy3dsAndRun(uri, label, wantSize))
+                            .setNegativeButton("取消", null)
+                            .show();
+                }
+            });
+        }, "3ds-install").start();
+    }
+
+    /** 直接按给定文件（通常是装好的标题 content）载入，不做任何拷贝。 */
+    private boolean load3dsDirect(File f, String label) {
+        final Emulator3DS core3 = new Emulator3DS();
+        final boolean ok3 = core3.loadRom(f.getAbsolutePath());
+        BootTrace.stage(this, "load:3ds native-init 返回 " + ok3);
+        if (ok3) {
+            attach(core3, label);
+        } else {
+            Toast.makeText(this, "3DS 载入失败：" + core3.lastError(), Toast.LENGTH_LONG).show();
+            core3.release();
+        }
+        refreshRomText();
+        return ok3;
+    }
+
+    /** 本地 .cia（已经落在磁盘上的那个文件）：同样三选项，只是安装时不用再拷进缓存。 */
+    private void ask3dsInstallModeForFile(File src, String label) {
+        String[] items = new String[]{
+                "安装并删除源文件（可省 " + mb(src.length()) + "，删了不可恢复）",
+                "仅安装，保留源文件 · 推荐",
+                "不安装，直接按文件运行（会再拷一份到内部）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("安装 " + label)
+                .setItems(items, (dlg, which) -> {
+                    if (which == 0) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("确认删除源文件")
+                                .setMessage("安装成功后会删除：\n" + label + "（" + mb(src.length()) + "）\n\n"
+                                        + "删除后无法恢复，要重装只能重新下载。已装好的游戏不受影响。")
+                                .setPositiveButton("安装并删除",
+                                        (d, w) -> start3dsInstallFromFile(src, label, true))
+                                .setNegativeButton("改成只安装",
+                                        (d, w) -> start3dsInstallFromFile(src, label, false))
+                                .setNeutralButton("取消", null)
+                                .show();
+                    } else if (which == 1) {
+                        start3dsInstallFromFile(src, label, false);
+                    } else {
+                        File ins = install3dsIfNeeded(src);
+                        if (ins != null) load3dsDirect(ins, label);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 从磁盘上的 .cia 直接装成标题（这个文件本身就是内核要的真实路径，省掉一次缓存拷贝）。 */
+    private void start3dsInstallFromFile(File src, String label, boolean deleteSource) {
+        final android.widget.TextView msg = new android.widget.TextView(this);
+        msg.setText("正在准备…");
+        msg.setTextSize(13f);
+        msg.setPadding(dp(16), dp(12), dp(16), dp(6));
+        final android.widget.ProgressBar bar = new android.widget.ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        box.setPadding(dp(8), 0, dp(8), 0);
+        box.addView(msg);
+        box.addView(bar, new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
+        final android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("安装到虚拟 SD 卡 · " + label)
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        dialog.show();
+
+        new Thread(() -> {
+            final Emulator3DS.TitleInfo pre =
+                    Emulator3DS.parseTitleInfo(Emulator3DS.installedContent(src.getAbsolutePath()));
+            if (pre.contentPath == null || pre.contentPath.isEmpty()) {
+                runOnUiThread(() -> {
+                    try { dialog.dismiss(); } catch (Exception ignored) { }
+                    new AlertDialog.Builder(this)
+                            .setTitle("不能安装")
+                            .setMessage("这个文件解析不出标题（不是可安装的 .cia，或文件已损坏）。\n")
+                            .setPositiveButton("改为按文件运行", (d2, w2) -> {
+                                File ins = install3dsIfNeeded(src);
+                                if (ins != null) load3dsDirect(ins, label);
+                            })
+                            .setNegativeButton("取消", null)
+                            .show();
+                });
+                return;
+            }
+            runOnUiThread(() -> msg.setText("正在写入虚拟 SD 卡（装成标题）…"));
+            final int st = Emulator3DS.installCia(src.getAbsolutePath(), (done, totalBytes) -> {
+                if (totalBytes <= 0) return;
+                final int p = (int) (done * 1000 / totalBytes);
+                runOnUiThread(() -> bar.setProgress(p));
+            });
+            final boolean ok = (st == 0) && new File(pre.contentPath).isFile();
+            String deletedNote = "";
+            if (ok) {
+                RomStore.saveTitleInstall(this, label, src.length(), pre.titleId, pre.contentPath);
+                if (deleteSource) {
+                    boolean gone = false;
+                    try {
+                        gone = src.delete();
+                    } catch (Throwable t) {
+                        CrashLog.note("3ds-del-source-file", t);
+                    }
+                    deletedNote = gone ? "\n\n源文件已删除。"
+                            : "\n\n源文件删不掉（可能没有写权限），请手动删除。";
+                }
+            }
+            final String note = deletedNote;
+            runOnUiThread(() -> {
+                try { dialog.dismiss(); } catch (Exception ignored) { }
+                if (ok) {
+                    Toast.makeText(this, "已装成标题，开始启动" + note, Toast.LENGTH_LONG).show();
+                    load3dsDirect(new File(pre.contentPath), label);
+                } else {
+                    String text = Emulator3DS.installStatusText(st);
+                    if (st == 0) text = "安装返回成功，但没找到装好的内容文件（可能被安全软件拦了）";
+                    new AlertDialog.Builder(this)
+                            .setTitle("安装失败")
+                            .setMessage(text + "\n\n要按文件直接运行吗？")
+                            .setPositiveButton("按文件运行", (d2, w2) -> {
+                                File ins = install3dsIfNeeded(src);
+                                if (ins != null) load3dsDirect(ins, label);
+                            })
+                            .setNegativeButton("取消", null)
+                            .show();
+                }
+            });
+        }, "3ds-install-file").start();
     }
 
     private interface CopyProgress {

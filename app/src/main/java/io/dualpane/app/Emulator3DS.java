@@ -1010,6 +1010,51 @@ public final class Emulator3DS implements CoreSource {
         }
     }
 
+    /**
+     * 【0.1.250-e10】这个 .cia 在虚拟 SD 卡上装成标题了没有。
+     *
+     * 返回 "tid|content 路径|1或0"；解析不了（不是真 CIA / 文件读不了）返回空串。
+     * 只读探针，不写盘。装过一次之后就可以直接拿 content 路径当「rom 路径」载入，
+     * 走的是真机的标题解析链路（tmd / ticket / 更新层都在 title 目录里）。
+     */
+    public static String installedContent(String ciaPath) {
+        if (!ensureLibrary()) return "";
+        try {
+            String s = native3dsInstalledContent(ciaPath, saveDir);
+            return s == null ? "" : s;
+        } catch (Throwable t) {
+            CrashLog.note("3ds-installed-content", t);
+            return "";
+        }
+    }
+
+    /** installedContent() 的三段解析结果。 */
+    public static final class TitleInfo {
+        public final long titleId;
+        public final String contentPath;
+        public final boolean installed;
+        TitleInfo(long titleId, String contentPath, boolean installed) {
+            this.titleId = titleId;
+            this.contentPath = contentPath;
+            this.installed = installed;
+        }
+        static final TitleInfo NONE = new TitleInfo(0, "", false);
+    }
+
+    /** 解析 "tid|path|1/0"，失败返回 {@link TitleInfo#NONE}。 */
+    public static TitleInfo parseTitleInfo(String s) {
+        if (s == null || s.isEmpty()) return TitleInfo.NONE;
+        String[] p = s.split("\\|");
+        if (p.length < 3) return TitleInfo.NONE;
+        try {
+            return new TitleInfo(Long.parseLong(p[0], 16), p[1], "1".equals(p[2]));
+        } catch (Throwable t) {
+            return TitleInfo.NONE;
+        }
+    }
+
+    private static native String native3dsInstalledContent(String path, String saveDir);
+
     private static native int nativeInstallCia(String path, String saveDir, Object cb);
 
     /** 返回 0=正常，1=内核致命（已停帧），-1=未载入。 */

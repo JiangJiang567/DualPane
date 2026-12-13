@@ -95,6 +95,91 @@ final class RomStore {
                 || lower.endsWith(".app") || lower.endsWith(".cia") || lower.endsWith(".3dsx");
     }
 
+    // ===== 0.1.250-e10：3DS「装成标题」记录 =====
+    //
+    // 装到虚拟 SD 卡之后，源文件可以删掉，游戏本体只剩 title/<hi8>/<lo8>/content/xxxx.app。
+    // 这条记录把「用户看到的名字」和「装好的 content 路径」对上，下次点同一款就不用再拷/装。
+
+    private static final String KEY_3DS_TITLES = "3ds_titles";
+
+    /** 一条「已装成标题」的记录。 */
+    static final class TitleRecord {
+        final String name;        // 显示名（通常就是 .cia 原名）
+        final long size;          // 源文件大小，用来判断是不是同一份
+        final long titleId;
+        final String contentPath; // 装好的 <title>/content/xxxx.app
+        TitleRecord(String name, long size, long titleId, String contentPath) {
+            this.name = name; this.size = size; this.titleId = titleId; this.contentPath = contentPath;
+        }
+    }
+
+    private static final char RS = '\u001f';
+
+    static void saveTitleInstall(Context context, String name, long size, long titleId,
+                                 String contentPath) {
+        if (name == null || contentPath == null || contentPath.isEmpty()) return;
+        List<TitleRecord> list = installedTitles(context);
+        list.removeIf(t -> t.name != null && t.name.equals(name));
+        list.add(new TitleRecord(name, size, titleId, contentPath));
+        StringBuilder sb = new StringBuilder();
+        for (TitleRecord t : list) {
+            sb.append(t.name).append(RS).append(t.size).append(RS)
+                    .append(t.titleId).append(RS).append(t.contentPath).append('\n');
+        }
+        prefs(context).edit().putString(KEY_3DS_TITLES, sb.toString()).apply();
+    }
+
+    static void removeTitleInstall(Context context, String name) {
+        List<TitleRecord> list = installedTitles(context);
+        list.removeIf(t -> t.name != null && t.name.equals(name));
+        StringBuilder sb = new StringBuilder();
+        for (TitleRecord t : list) {
+            sb.append(t.name).append(RS).append(t.size).append(RS)
+                    .append(t.titleId).append(RS).append(t.contentPath).append('\n');
+        }
+        prefs(context).edit().putString(KEY_3DS_TITLES, sb.toString()).apply();
+    }
+
+    /** 全部已装标题（content 文件不在的会被过滤掉）。 */
+    static List<TitleRecord> installedTitles(Context context) {
+        List<TitleRecord> out = new ArrayList<>();
+        String raw = prefs(context).getString(KEY_3DS_TITLES, "");
+        if (raw == null || raw.isEmpty()) return out;
+        for (String line : raw.split("\n")) {
+            if (line.isEmpty()) continue;
+            String[] p = line.split(String.valueOf(RS));
+            if (p.length < 4) continue;
+            try {
+                long size = Long.parseLong(p[1]);
+                long tid = Long.parseLong(p[2]);
+                String path = p[3];
+                if (path.isEmpty() || !new java.io.File(path).isFile()) continue;
+                out.add(new TitleRecord(p[0], size, tid, path));
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
+    }
+
+    /** 按「名字 + 源大小」找已装标题的 content 路径；没装过返回 null。 */
+    static String installedContentFor(Context context, String name, long size) {
+        for (TitleRecord t : installedTitles(context)) {
+            if (t.name == null || !t.name.equals(name)) continue;
+            if (size > 0 && t.size > 0 && t.size != size) continue;
+            return t.contentPath;
+        }
+        return null;
+    }
+
+    /** content 路径 → 用户看到的名字（从库里点进装好的标题时用）。 */
+    static String displayNameForContent(Context context, String contentPath) {
+        if (contentPath == null) return null;
+        for (TitleRecord t : installedTitles(context)) {
+            if (contentPath.equals(t.contentPath)) return t.name;
+        }
+        return null;
+    }
+
     static final class Entry {
         final Uri uri;             // SAF 文档 uri；来自本地 roms 目录时为 null
         final java.io.File file;   // 本地 roms 目录里的文件；来自 SAF 时为 null

@@ -165,6 +165,19 @@ final class Library {
             }
         }
 
+        // 4) 【0.1.250-e10】装成标题的 3DS 游戏：源 .cia 可能已经被删（选「装完删源」），
+        // 但虚拟 SD 卡上的 title content 还在，库里必须还能看见、还能点进去。
+        for (RomStore.TitleRecord t : RomStore.installedTitles(context)) {
+            if (cancelRequested) return -1;
+            RomEntry r = new RomEntry();
+            r.path = t.contentPath;
+            r.name = t.name;
+            r.size = t.size;
+            r.system = SystemDef.MODE_3DS;
+            r.romId = fallbackId(r.name, r.size);
+            next.put(r.key(), r);
+        }
+
         // 合并上次的游玩记录 / 收藏 / CRC 缓存
         for (RomEntry e : next.values()) {
             if (cancelRequested) return -1;
