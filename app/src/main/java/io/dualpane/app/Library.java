@@ -323,9 +323,12 @@ final class Library {
         List<RomEntry> out = new ArrayList<>();
         List<RomEntry> ordered = new ArrayList<>(list);
         ordered.sort((a, b) -> {
+            // 【e10-hotfix】「找得到」优先于「装在内部」。
+            // 以前内部副本排最前，源文件删掉后那行只剩「（文件不见了）」，
+            // 而真正能用的「已装成标题」反而被藏到后面 —— 用户看到的就是一条点不了的破行。
+            if (a.missing != b.missing) return a.missing ? 1 : -1;
             boolean ia = isInstalled(a), ib = isInstalled(b);
             if (ia != ib) return ia ? -1 : 1;
-            if (a.missing != b.missing) return a.missing ? 1 : -1;
             if (a.lastPlayed != b.lastPlayed) return Long.compare(b.lastPlayed, a.lastPlayed);
             return 0;
         });
@@ -348,8 +351,14 @@ final class Library {
         return path.startsWith(installedDir().getAbsolutePath() + "/");
     }
 
+    /** 【e10】虚拟 SD 卡上「装成标题」的 content（`.../title/<hi8>/<lo8>/content/*.app`）。 */
+    boolean isTitlePath(String path) {
+        if (path == null) return false;
+        return path.endsWith(".app") && path.contains("/title/");
+    }
+
     boolean isInstalled(RomEntry e) {
-        return e != null && isInstalledPath(e.path);
+        return e != null && (isInstalledPath(e.path) || isTitlePath(e.path));
     }
 
     /** 同内容（romId 相同）且不止一份的分组；清理重复副本用。 */

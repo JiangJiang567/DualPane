@@ -3536,14 +3536,15 @@ public class MainActivity extends Activity {
     private RomEntry pickKeeper(java.util.List<RomEntry> group) {
         RomEntry best = group.get(0);
         for (RomEntry e : group) {
+            // 先保住「找得到」的那份：删了源文件后，内部旧副本只剩「（文件不见了）」
+            if (best.missing != e.missing) {
+                if (best.missing) best = e;
+                continue;
+            }
             boolean bi = library != null && library.isInstalled(e);
             boolean ei = library != null && library.isInstalled(best);
             if (bi != ei) {
                 if (bi) best = e;
-                continue;
-            }
-            if (best.missing != e.missing) {
-                if (best.missing) best = e;
                 continue;
             }
             if (e.lastPlayed > best.lastPlayed) best = e;
