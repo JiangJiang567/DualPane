@@ -81,6 +81,8 @@ public class EmulatorActivity extends Activity {
     private TextView panelTitle;
     /** 0 关闭 / 1 一级 / 2 屏参数 / 3 按键设置 */
     private int panelLevel;
+    /** 【0.1.255】面板遥控：按住的手柄键，用来识别 Start+Select 组合开面板 */
+    private final java.util.HashSet<Integer> heldKeys = new java.util.HashSet<>();
     private int panelSid = AdjustBus.TOP;
     /**
      * 按键布局层（0.1.101）：登记 / 拖动 / 旋转 / 应用偏移全部交给它。
@@ -2027,6 +2029,40 @@ public class EmulatorActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
+        int code = ev.getKeyCode();
+        boolean down = ev.getAction() == KeyEvent.ACTION_DOWN;
+        if (down) heldKeys.add(code);
+        else if (ev.getAction() == KeyEvent.ACTION_UP) heldKeys.remove(code);
+
+        // 【0.1.255】面板开着时按键归面板：方向键走焦点、A 点、B 回上一层，游戏键不再往内核送
+        if (panelLevel != 0) {
+            if (down && (code == KeyEvent.KEYCODE_BUTTON_A || code == KeyEvent.KEYCODE_BUTTON_1
+                    || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_DPAD_CENTER)) {
+                View f = getCurrentFocus();
+                if (f != null && f.isClickable()) { f.performClick(); return true; }
+            }
+            if (down && (code == KeyEvent.KEYCODE_BUTTON_B || code == KeyEvent.KEYCODE_BACK)) {
+                showPanel(panelLevel == 1 ? 0 : 1);
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                    || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                return super.dispatchKeyEvent(ev);   // 系统在面板内部做焦点搜索
+            }
+            if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN
+                    && code != KeyEvent.KEYCODE_VOLUME_MUTE) {
+                return true;   // 别的键一律吞掉，避免面板里误按 ABXY 打到游戏
+            }
+        }
+
+        // Start + Select 同时按 = 呼出面板（手柄上的标准组合键；部分手柄 Start 报成 MENU）
+        if (down && panelLevel == 0 && heldKeys.contains(KeyEvent.KEYCODE_BUTTON_SELECT)
+                && (heldKeys.contains(KeyEvent.KEYCODE_BUTTON_START)
+                || heldKeys.contains(KeyEvent.KEYCODE_MENU))) {
+            showPanel(1);
+            return true;
+        }
+
         if (inputMapping != null && ev.getRepeatCount() == 0) {
             int bit = inputMapping.bitFor(ev);
             if (bit != 0 && (ev.getAction() == KeyEvent.ACTION_DOWN
@@ -2701,6 +2737,7 @@ public class EmulatorActivity extends Activity {
             if (adjustPanel != null) adjustPanel.setVisibility(View.GONE);
             if (dragSid >= 0) setDrag(-1);
             setKeyEdit(false);
+            if (panelBody != null) panelBody.clearFocus();
             return;
         }
         if (adjustPanel == null) return;
@@ -2710,6 +2747,25 @@ public class EmulatorActivity extends Activity {
         else if (level == 2) buildLevel2();
         else if (level == 4) buildLevel4();
         else buildLevel3();
+        // 【0.1.255】开面板就把焦点放到第一颗按钮上，手柄/遥控器一进来就有落脚点
+        ui.post(() -> {
+            View first = firstFocusable(panelBody);
+            if (first != null) first.requestFocus();
+        });
+    }
+
+    private View firstFocusable(android.view.ViewGroup g) {
+        if (g == null) return null;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View c = g.getChildAt(i);
+            if (c.getVisibility() != View.VISIBLE) continue;
+            if (c.isFocusable()) return c;
+            if (c instanceof android.view.ViewGroup) {
+                View r = firstFocusable((android.view.ViewGroup) c);
+                if (r != null) return r;
+            }
+        }
+        return null;
     }
 
     /**
@@ -3165,8 +3221,19 @@ public class EmulatorActivity extends Activity {
         bg.setCornerRadius(dp(8));
         bg.setColor(Color.parseColor(on ? "#337CFF9B" : "#33FFFFFF"));
         bg.setStroke(dp(1), Color.parseColor(on ? "#7CFF9B" : "#40FFFFFF"));
-        b.setBackground(bg);
+        // 【0.1.255】面板也要能用手柄/遥控器走：焦点态给一圈亮黄，不然看不出选中了哪颗
+        GradientDrawable bgFocus = new GradientDrawable();
+        bgFocus.setCornerRadius(dp(8));
+        bgFocus.setColor(Color.parseColor("#4DF0C060"));
+        bgFocus.setStroke(dp(2), Color.parseColor("#F0C060"));
+        android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
+        sld.addState(new int[]{android.R.attr.state_focused}, bgFocus);
+        sld.addState(new int[]{android.R.attr.state_pressed}, bgFocus);
+        sld.addState(new int[]{}, bg);
+        b.setBackground(sld);
         b.setTextColor(Color.parseColor(on ? "#FF7CFF9B" : "#E6FFFFFF"));
+        b.setFocusable(true);
+        b.setFocusableInTouchMode(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(2), dp(2), dp(2), dp(2));
