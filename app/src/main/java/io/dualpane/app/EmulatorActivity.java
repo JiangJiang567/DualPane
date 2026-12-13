@@ -384,10 +384,12 @@ public class EmulatorActivity extends Activity {
         attachTouch(topView, AdjustBus.TOP);
         attachTouch(bottomView, AdjustBus.BOTTOM);
 
-        // 0.1.113：实时帧率角标。贴在「上屏左上角」内侧，跟着布局走（见 positionFpsOverlay）。
-        // 数据来自 PerfProbe 的 0.5s 快照，和 logcat 里的 DPPERF 同一来源，不用额外计时器。
+        // 0.1.113：实时帧率角标（默认关，游戏内 ⚙ → 显示 → 帧率角标 可临时打开自测）。
+        // 【0.1.258】默认改成隐藏：fps / 内核耗时 / 回拷耗时 只有调内核和排查掉帧时才有意义，
+        // 日常玩起来只是压在画面上的一串数字。pref 换新键 fpsOverlay2，升级后一律回到「关」，
+        // 避免沿用旧键导致更新完还显示。开关打开时位置固定见 positionFpsOverlay。
         fpsOverlayOn = getSharedPreferences("dp_pref", MODE_PRIVATE)
-                .getBoolean("fpsOverlay", true);
+                .getBoolean("fpsOverlay2", false);
         fpsOverlay = new TextView(this);
         fpsOverlay.setTextSize(10f);
         fpsOverlay.setTextColor(0xFFCFE8D8);
@@ -972,36 +974,31 @@ public class EmulatorActivity extends Activity {
     }
 
     /**
-     * 0.1.113：角标贴在上屏**右下角**内侧。
-     * 左上角会被「上屏 / L / R」这一排虚拟键徽标压住（真机截图确认过），右下角是画面里
-     * 唯一稳定空着的角落；上屏被隐藏（单屏布局）时退回整个画面的左上角。
+     * 帧率角标位置。【0.1.258】固定成「画面区域右上角内侧」，不再按布局挑黑边/挑右下角。
+     *
+     * 之前 A 双屏并排（上屏左、下屏右）时，角标按上屏那一列居中，看着在左半边；切到
+     * C 单下屏又跑到右边，同一块屏上来回换位。现在统一取所有可见屏的并集矩形，
+     * 贴它的右上角 6dp 内缩 —— 无论上屏、下屏、并排还是掌机，相对位置都一样。
      */
     private void positionFpsOverlay() {
         if (fpsOverlay == null || topView == null || screenLayer == null) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) fpsOverlay.getLayoutParams();
+        fpsOverlay.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int bw = Math.max(fpsOverlay.getMeasuredWidth(), dp(60));
+        int bh = Math.max(fpsOverlay.getMeasuredHeight(), dp(16));
         int left;
         int top;
-        View vis = topView.getVisibility() == View.VISIBLE ? topView : bottomView;
-        if (vis != null && vis.getWidth() > 0) {
-            fpsOverlay.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-            int bw = Math.max(fpsOverlay.getMeasuredWidth(), dp(60));
-            int bh = Math.max(fpsOverlay.getMeasuredHeight(), dp(16));
-            // 【0.1.256】先试画面外的黑边：角标压在画面里会盖住 NDS 底部的战斗指令条
-            // （重装机兵2 用户反馈）。上方或下方黑边能放下一行就挪出去，放不下再退回画面内。
-            int layerH = screenLayer.getHeight();
-            int belowY = vis.getTop() + vis.getHeight();
-            int below = layerH - belowY;
-            int above = vis.getTop();
-            if (below >= bh + dp(4)) {
-                left = Math.max(0, (screenLayer.getWidth() - bw) / 2);
-                top = belowY + Math.max(0, (below - bh) / 2);
-            } else if (above >= bh + dp(4)) {
-                left = Math.max(0, (screenLayer.getWidth() - bw) / 2);
-                top = Math.max(0, vis.getTop() - bh - Math.max(0, (above - bh) / 2));
-            } else {
-                left = Math.max(0, vis.getLeft() + vis.getWidth() - bw - dp(6));
-                top = Math.max(0, vis.getTop() + vis.getHeight() - bh - dp(6));
-            }
+        int x1 = Integer.MAX_VALUE, y1 = Integer.MAX_VALUE, x2 = -1, y2 = -1;
+        for (View v : new View[]{topView, bottomView}) {
+            if (v == null || v.getVisibility() != View.VISIBLE || v.getWidth() <= 0) continue;
+            x1 = Math.min(x1, v.getLeft());
+            y1 = Math.min(y1, v.getTop());
+            x2 = Math.max(x2, v.getLeft() + v.getWidth());
+            y2 = Math.max(y2, v.getTop() + v.getHeight());
+        }
+        if (x2 > x1 && y2 > y1) {
+            left = Math.max(0, x2 - bw - dp(6));
+            top = Math.max(0, y1 + dp(6));
         } else {
             left = dp(8);
             top = dp(8);
@@ -2405,7 +2402,7 @@ public class EmulatorActivity extends Activity {
         fpsBtn.setOnClickListener(v -> {
             fpsOverlayOn = !fpsOverlayOn;
             getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
-                    .putBoolean("fpsOverlay", fpsOverlayOn).apply();
+                    .putBoolean("fpsOverlay2", fpsOverlayOn).apply();
             setQuickText(fpsBtn, "◷", "帧率角标", fpsOverlayOn ? "显示" : "关闭");
             fpsTextLast = "";
             updateFpsOverlay();
