@@ -557,6 +557,157 @@ static bool readGlScreen(GLuint tex, int layer, int w, int h, jint* out, size_t 
 }
 #endif
 
+// ---- 【0.1.269】异步回读：PBO 双缓冲 + BGRA 直出 int 像素 -------------------
+// 0.1.268 每帧两次 glReadPixels 直写 CPU 缓冲：驱动必须等这条管线跑完才返回，
+// 3x 实测内核 23~27ms 里绝大部分是这一下同步（GPU 本身填 768×576×2 只要几毫秒）。
+// 改成：本帧读进 PBO（GL_PIXEL_PACK_BUFFER，不阻塞）→ 下一帧 map 出来，此时
+// 传输早已完成，只剩按行 memcpy。代价是画面延后一帧（16.7ms），换掉的是「渲染 +
+// 回读」串行等待。
+// 另外格式直接要 GL_BGRA：字节序正好等于 Java 的 0xAARRGGBB，原来逐像素拆包
+// 的循环整个删掉，只剩按行 memcpy（顺手把 GL 自下而上的行序翻回来）。
+#if DP_HAS_GL
+namespace {
+
+constexpr int kPboLayers = 2;   // 上屏 / 下屏
+constexpr int kPboBufs   = 2;   // 双缓冲
+
+// GLES3 头里没有 GL_BGRA（那是桌面 GL / EXT_texture_format_BGRA8888 的名字），
+// 但 Android 驱动普遍支持按 BGRA 回读；不支持时 glGetError 会报错，下面会自动
+// 退回 RGBA + 逐点换序（只慢这一条路径，功能不受影响）。
+#ifndef DP_GL_BGRA
+#define DP_GL_BGRA 0x80E1
+#endif
+
+struct AsyncReadState {
+    GLuint pbo[kPboLayers][kPboBufs] = {{0, 0}, {0, 0}};
+    size_t bytes = 0;
+    int w = 0, h = 0;
+    int writeIdx = 0;
+    int readyIdx = -1;    // 已读进 PBO、可 map 的缓冲下标（-1 = 无）
+    bool bgra = false;    // 首次读成功才置 true；失败走 RGBA + 换序
+    bool fmtDecided = false;
+};
+
+AsyncReadState gAsync;
+
+void asyncDrop()
+{
+    for (int s = 0; s < kPboLayers; s++)
+        for (int b = 0; b < kPboBufs; b++) {
+            if (gAsync.pbo[s][b]) glDeleteBuffers(1, &gAsync.pbo[s][b]);
+        }
+    gAsync = AsyncReadState{};
+}
+
+bool asyncEnsure(int w, int h)
+{
+    if (gAsync.pbo[0][0] && gAsync.w == w && gAsync.h == h) return true;
+    const bool keepBgra = gAsync.bgra;
+    const bool keepDecided = gAsync.fmtDecided;
+    asyncDrop();
+    gAsync.bgra = keepBgra;
+    gAsync.fmtDecided = keepDecided;
+    gAsync.w = w;
+    gAsync.h = h;
+    gAsync.bytes = static_cast<size_t>(w) * h * 4;
+    for (int s = 0; s < kPboLayers; s++)
+        for (int b = 0; b < kPboBufs; b++) {
+            glGenBuffers(1, &gAsync.pbo[s][b]);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, gAsync.pbo[s][b]);
+            glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(gAsync.bytes), nullptr,
+                         GL_STREAM_READ);
+        }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    return gAsync.pbo[0][0] && gAsync.pbo[1][0];
+}
+
+/// 取上一帧已读进 PBO 的像素；没有可取的（首帧 / 尺寸刚变）返回 false。
+bool asyncConsume(jint* top, jint* bottom)
+{
+    if (gAsync.readyIdx < 0) return false;
+    const int idx = gAsync.readyIdx;
+    gAsync.readyIdx = -1;
+    const size_t rb = static_cast<size_t>(gAsync.w) * 4;
+    bool ok = true;
+    for (int s = 0; s < kPboLayers && ok; s++) {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, gAsync.pbo[s][idx]);
+        const void* p = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0,
+                                         static_cast<GLsizeiptr>(gAsync.bytes), GL_MAP_READ_BIT);
+        if (!p) { ok = false; break; }
+        const u8* src = static_cast<const u8*>(p);
+        jint* dst = (s == 0) ? top : bottom;
+        if (gAsync.bgra) {
+            // BGRA 的字节序（小端）就是 0xAARRGGBB，整行搬，只翻行序
+            for (int y = 0; y < gAsync.h; y++) {
+                std::memcpy(dst + static_cast<size_t>(y) * gAsync.w,
+                            src + rb * static_cast<size_t>(gAsync.h - 1 - y), rb);
+            }
+        } else {
+            // 驱动不吃 BGRA：RGBA 读回来逐点换序（和 readGlScreen 同一套）
+            for (int y = 0; y < gAsync.h; y++) {
+                const u8* row = src + rb * static_cast<size_t>(gAsync.h - 1 - y);
+                jint* d = dst + static_cast<size_t>(y) * gAsync.w;
+                for (int x = 0; x < gAsync.w; x++) {
+                    d[x] = (static_cast<jint>(row[x * 4 + 3]) << 24)
+                         | (static_cast<jint>(row[x * 4 + 0]) << 16)
+                         | (static_cast<jint>(row[x * 4 + 1]) << 8)
+                         |  static_cast<jint>(row[x * 4 + 2]);
+                }
+            }
+        }
+        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    return ok;
+}
+
+/// 用一个格式把两屏读进 PBO[idx]；false = FBO 建不起来（格式是否被驱动接受另判）。
+bool asyncIssuePair(GLuint tex, int w, int h, int idx, GLenum fmt)
+{
+    if (gReadFbo == 0) glGenFramebuffers(1, &gReadFbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, gReadFbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    bool ok = true;
+    for (int s = 0; s < kPboLayers; s++) {
+        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex, 0, s);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { ok = false; break; }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, gAsync.pbo[s][idx]);
+        glReadPixels(0, 0, w, h, fmt, GL_UNSIGNED_BYTE, nullptr);
+    }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return ok;
+}
+
+/// 发起本帧回读（异步）：两屏各读进当前写缓冲，下一帧 consume。
+void asyncIssue(GLuint tex, int w, int h)
+{
+    if (!asyncEnsure(w, h)) return;
+    const int idx = gAsync.writeIdx;
+    if (gAsync.readyIdx == idx) gAsync.readyIdx = -1;   // 上一帧的还没取走，直接作废
+
+    if (!gAsync.fmtDecided) {
+        // 首帧试 BGRA：字节序就是 Java 的 0xAARRGGBB，整行 memcpy 即可。
+        glGetError();
+        const bool okBgra = asyncIssuePair(tex, w, h, idx, DP_GL_BGRA) && glGetError() == GL_NO_ERROR;
+        gAsync.fmtDecided = true;
+        gAsync.bgra = okBgra;
+        if (!okBgra) {
+            glGetError();
+            nstage("NDS 回读：驱动不支持 BGRA，改走 RGBA 换序（略慢）");
+            asyncIssuePair(tex, w, h, idx, GL_RGBA);
+        }
+    } else {
+        asyncIssuePair(tex, w, h, idx, gAsync.bgra ? DP_GL_BGRA : GL_RGBA);
+    }
+    gAsync.readyIdx = idx;
+    gAsync.writeIdx = idx ^ 1;
+    glFlush();   // 让驱动尽快把 PBO 填完，下一帧 map 才不会白等
+}
+
+} // namespace
+#endif
+
 /// GL 渲染器的两屏尺寸（内部倍率 × 原生）
 static int glScreenW() { return 256 * gQuality; }
 static int glScreenH() { return 192 * gQuality; }
@@ -1741,8 +1892,15 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
             tTopGL.resize(need);
             tBottomGL.resize(need);
         }
-        if (!readGlScreen(tex, 0, w, h, tTopGL.data(), tTopGL.size())) return -1;
-        if (!readGlScreen(tex, 1, w, h, tBottomGL.data(), tBottomGL.size())) return -1;
+        // 【0.1.269】先拿上一帧已经读进 PBO 的像素（纯 memcpy，不等 GPU）；
+        // 首帧或倍率刚变时没有可取的，退回同步读一次，保证不出现黑屏。
+        const bool fresh = asyncConsume(tTopGL.data(), tBottomGL.data());
+        if (!fresh) {
+            if (!readGlScreen(tex, 0, w, h, tTopGL.data(), tTopGL.size())) return -1;
+            if (!readGlScreen(tex, 1, w, h, tBottomGL.data(), tBottomGL.size())) return -1;
+        }
+        // 本帧像素发起异步读，下一帧取；这样 GPU 与 CPU 不再互相等。
+        asyncIssue(tex, w, h);
         seg.t2 = dogNowMs();                          // 回拷结束
         gDogPhase.store(3, std::memory_order_relaxed);   // 3 = 回传
 
@@ -2487,6 +2645,7 @@ Java_io_dualpane_app_EmulatorCore_nativeStop(JNIEnv*, jobject)
         glDeleteFramebuffers(1, &gReadFbo);
         gReadFbo = 0;
     }
+    asyncDrop();   // 【0.1.269】PBO 跟着上下文一起销毁，否则下次载入是野 ID
     dualpane_nds::ReleaseGL();
     gGl = false;
 #endif
