@@ -55,9 +55,13 @@ final class RomStore {
                 .putString(KEY_NAME, name).remove(KEY_ROM).apply();
     }
 
+    /** 【0.1.273】清掉「上次 ROM」：补丁/DLC 不该占这个位置（主页会顶着「继续：ACC…」误导）。 */
+    static void clearRom(Context context) {
+        prefs(context).edit().remove(KEY_ROM).remove(KEY_FILE).remove(KEY_NAME).apply();
+    }
+
     /** 上次载入的是本地文件时返回它（文件被删掉就返回 null）。 */
-    static java.io.File romFile(Context context) {
-        String path = prefs(context).getString(KEY_FILE, null);
+    static java.io.File romFile(Context context) {        String path = prefs(context).getString(KEY_FILE, null);
         if (path == null) return null;
         java.io.File f = new java.io.File(path);
         return f.exists() ? f : null;

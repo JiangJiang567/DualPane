@@ -4269,12 +4269,28 @@ public class MainActivity extends Activity {
 
     /** 上次 ROM 的显示名：RomStore 里存的优先，退到本地文件名。 */
     private String lastRomLabel() {
+        if (storedRomIsNonBase()) return "";   // 【0.1.273】补丁/DLC 不该出现在「上次」
         String name = RomStore.romName(this);
         if (name == null || name.trim().isEmpty()) {
             File f = RomStore.romFile(this);
             name = f != null ? f.getName() : "";
         }
         return name == null ? "" : name.trim();
+    }
+
+    /**
+     * 【0.1.273】本地记录的「上次」如果是个补丁/DLC（或系统标题），直接清掉并返回 true。
+     * 起因：从游戏库点补丁卡时老代码会先把它记成「上次」，主页就顶着
+     * 「继续：ACC_amiboplus… 点「继续」直接载入」，明明它根本不能单独跑。
+     */
+    private boolean storedRomIsNonBase() {
+        File f = RomStore.romFile(this);
+        if (f == null) return false;
+        if (!f.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".cia")) return false;
+        if (classify3dsTitle(RomStore.titleIdFromCia(f)) == 0) return false;
+        BootTrace.stage(this, "上次 ROM 是补丁/DLC，清掉：" + f.getName());
+        RomStore.clearRom(this);
+        return true;
     }
 
     private static String shortName(String s, int max) {
@@ -4964,7 +4980,10 @@ public class MainActivity extends Activity {
             }
             // 【e11】装成标题的条目：文件是 content/00000000.app，名字得用游戏名，
             // 否则主页「上次」会变成「00000000.app」。
-            RomStore.saveLocalRom(this, f, is3dsTitlePath(f) ? e.name : null);
+            // 【0.1.273】补丁/DLC 不记「上次」：记了主页就顶着「继续：XX补丁…」，一点只弹拦截。
+            boolean nonBaseCia = f.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".cia")
+                    && classify3dsTitle(RomStore.titleIdFromCia(f)) != 0;
+            if (!nonBaseCia) RomStore.saveLocalRom(this, f, is3dsTitlePath(f) ? e.name : null);
             loadRomFile(f);
         } else if (e.uri != null) {
             RomStore.saveRom(this, Uri.parse(e.uri), e.name);
