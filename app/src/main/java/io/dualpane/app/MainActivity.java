@@ -71,6 +71,8 @@ public class MainActivity extends Activity {
     private Button flipBtn;
     /** 0.1.239：3DS 渲染后端（GLES / Vulkan）。换库必须重启 App，按钮放在设置页 */
     private Button vkBtn;
+    /** 0.1.272：清 3DS 着色器缓存（冷/热启动对照与卡顿自查用，仅调试项可见） */
+    private Button shaderClearBtn;
     /** 0.1.239：主页主按钮（回到游戏 / 继续上次 / 选择 ROM 三态） */
     private Button startBtn;
     private boolean autoLoadEnabled;
@@ -567,6 +569,26 @@ public class MainActivity extends Activity {
         sec_video.addView(rowQ3);
         dbgAdd(rowQ3);   // 渲染后端 GLES/Vulkan 属调试向，普通玩家不加这一行
         updateVkBtn();
+
+        // 【0.1.272】着色器缓存手动清理。Android 16 上 adb 已经删不了 ext_data_rw
+        // （全部 Permission denied）、release 包又不给 run-as，所以「冷启动没有缓存」
+        // 这件事只能让 App 自己干。清完下次载入就是首次编译（几十秒），
+        // 再载第二次就是热启动（缓存命中，编译 0ms）—— 冷/热对照靠这个入口。
+        LinearLayout rowQ4 = new LinearLayout(this);
+        rowQ4.setOrientation(LinearLayout.HORIZONTAL);
+        rowQ4.setGravity(Gravity.CENTER);
+        rowQ4.setPadding(0, 10, 0, 0);
+        shaderClearBtn = button("清 3DS 着色器缓存", v -> {
+            ShaderCache.clear(0);
+            Toast.makeText(this, String.format("已清 %d 个着色器缓存文件（%.1f MB），下次载入 3DS 会重新编译",
+                    ShaderCache.lastFiles, ShaderCache.lastBytes / 1024.0 / 1024.0), Toast.LENGTH_LONG).show();
+            refreshShaderClearBtn();
+        });
+        rowQ4.addView(shaderClearBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        sec_video.addView(rowQ4);
+        dbgAdd(rowQ4);   // 只给排查/对照用，普通玩家看不到
+        refreshShaderClearBtn();
 
         // 状态行挂在主页，设置页不再重复放一份
 
@@ -6538,6 +6560,19 @@ public class MainActivity extends Activity {
         vkBtn.setText("渲染后端：" + (vk ? "Vulkan" : "GL") + actual);
     }
 
+    /** 【0.1.272】按钮带文件数：让用户一眼看到「现在还有没有缓存」，也能当冷/热对照的判断依据。 */
+    private void refreshShaderClearBtn() {
+        if (shaderClearBtn == null) return;
+        long files = 0;
+        java.io.File base = new java.io.File(getExternalFilesDir(null), "saves/shaders");
+        for (String sub : new String[]{"vulkan/pipeline", "vulkan/transferable"}) {
+            java.io.File d = new java.io.File(base, sub);
+            String[] names = d.list();
+            if (names != null) files += names.length;
+        }
+        shaderClearBtn.setText("清 3DS 着色器缓存（现有 " + files + " 个）");
+    }
+
     /** 【0.1.239】切渲染后端：写偏好 → 确认 → 重启 App（换 so 必须新进程）。 */
     private void cycleRendererBackend() {
         final boolean next = !getSharedPreferences("dp_pref", MODE_PRIVATE)
@@ -7224,8 +7259,49 @@ public class MainActivity extends Activity {
      *  - 装过（RomStore 里有记录且 content 还在）→ 直接按标题启动，不再拷、不再装；
      *  - 没装过 → 弹三选项（装完删源 / 仅安装 / 不安装直载）。
      */
+    /**
+     * 【0.1.272】更新包（补丁/汉化）的 title id 高 32 位固定是 0004000E：
+     * 例 0004000000198D00（动森本体）↔ 0004000E00198D00（它的 v1.5 补丁）。
+     * 这种包没有自己的启动画面，装好后由本体在读取 RomFS 时自动叠上去，
+     * 「不安装，直接按文件运行」必然失败（缺 Secure1 那类报错就是这么来的）。
+     */
+    private static boolean is3dsUpdateTitle(long tid) {
+        return tid != 0 && (tid >>> 32) == 0x0004000EL;
+    }
+
+    /** 更新包点进库里时的说法：已装 → 只解释不运行；没装 → 只给「安装」。 */
+    private void handle3dsUpdateEntry(String label, String installed, Runnable install) {
+        if (installed != null && new File(installed).isFile()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("这是更新包，不能单独运行")
+                    .setMessage("「" + label + "」是对应游戏的更新包（汉化/补丁），不是游戏本体。\n\n"
+                            + "它已经装进虚拟 SD 卡，从游戏本体启动时会自动生效，这里不用点运行。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("这是更新包，要先安装")
+                .setMessage("「" + label + "」是对应游戏的更新包（汉化/补丁），不能单独运行。\n\n"
+                        + "装进虚拟 SD 卡之后，从游戏本体启动时它就会自动生效。")
+                .setPositiveButton("现在安装", (d, w) -> {
+                    if (install != null) install.run();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void prepare3dsCia(Uri uri, String label, long wantSize) {
+        long tid = RomStore.titleIdFor(this, label, wantSize);
         String installed = RomStore.installedContentFor(this, label, wantSize);
+        if (is3dsUpdateTitle(tid)) {
+            BootTrace.stage(this, "load:3ds 更新包（" + String.format("%016X", tid) + "）" + label
+                    + " → 不直接运行");
+            handle3dsUpdateEntry(label, installed,
+                    () -> start3dsInstall(uri, label, wantSize, false));
+            refreshRomText();
+            return;
+        }
         if (installed != null && new File(installed).isFile()) {
             BootTrace.stage(this, "load:3ds 已装标题，直接启动 " + installed);
             pending3dsLabel = label;
@@ -7433,6 +7509,16 @@ public class MainActivity extends Activity {
 
     /** 本地 .cia（已经落在磁盘上的那个文件）：同样三选项，只是安装时不用再拷进缓存。 */
     private void ask3dsInstallModeForFile(File src, String label) {
+        long tid = RomStore.titleIdFor(this, label, src.length());
+        if (is3dsUpdateTitle(tid)) {
+            // 【0.1.272】更新包不给「直接按文件运行」这条路，也不当游戏启动
+            BootTrace.stage(this, "load:3ds 本地更新包（" + String.format("%016X", tid) + "）" + label
+                    + " → 不直接运行");
+            handle3dsUpdateEntry(label, RomStore.installedContentFor(this, label, src.length()),
+                    () -> start3dsInstallFromFile(src, label, false));
+            refreshRomText();
+            return;
+        }
         String[] items = new String[]{
                 "安装并删除源文件（可省 " + mb(src.length()) + "，删了不可恢复）",
                 "仅安装，保留源文件 · 推荐",

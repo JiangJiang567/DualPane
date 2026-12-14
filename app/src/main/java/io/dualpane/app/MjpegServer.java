@@ -1323,6 +1323,23 @@ public final class MjpegServer {
                 // 0.1.194：现场诊断（纯文本，浏览器/主机都能直接取）
                 respond(out, "text/plain; charset=utf-8",
                         diagText().getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/api/clear-shaders")) {
+                // 【0.1.272】清 3DS 着色器缓存（Android 16 上 adb 删不动 ext_data_rw，只能让 App 自己删）。
+                // 冷/热启动对照就靠它：先清 → 载入拿冷数据；不清 → 再载入拿热数据。
+                // ?tid=00040000000AFD00 只清这一款；不带参数或 tid=0 全清。
+                String q = path.contains("?") ? path.substring(path.indexOf('?') + 1) : "";
+                long tid = 0;
+                for (String pair : q.split("&")) {
+                    int eq = pair.indexOf('=');
+                    if (eq <= 0 || !pair.startsWith("tid")) continue;
+                    String v = pair.substring(eq + 1).trim();
+                    try {
+                        tid = v.length() > 8 ? Long.parseUnsignedLong(v, 16) : Long.parseLong(v);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                respond(out, "application/json; charset=utf-8",
+                        ShaderCache.clear(tid).getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/api/probe")) {
                 // 【0.1.202】副屏硬件探测上报。副屏在本地跑 3 秒小基准，把「能不能扛」量成分数，
                 // 主机只存不算。后面接 GBA/SFC 的 WASM 内核时，先看这个数决定跑不跑得动。

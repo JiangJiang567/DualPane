@@ -239,6 +239,16 @@ final class RomStore {
         return null;
     }
 
+    /** 【0.1.272】按「名字 + 源大小」取已装标题的 title id；没装过返回 0。 */
+    static long titleIdFor(Context context, String name, long size) {
+        for (TitleRecord t : installedTitles(context)) {
+            if (t.name == null || !t.name.equals(name)) continue;
+            if (size > 0 && t.size > 0 && t.size != size) continue;
+            return t.titleId;
+        }
+        return 0L;
+    }
+
     /** content 路径 → 用户看到的名字（从库里点进装好的标题时用）。 */
     static String displayNameForContent(Context context, String contentPath) {
         if (contentPath == null) return null;
