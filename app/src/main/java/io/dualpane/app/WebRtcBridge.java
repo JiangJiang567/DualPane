@@ -6,8 +6,8 @@ import android.graphics.Bitmap;
 import org.webrtc.CapturerObserver;
 import org.webrtc.DataChannel;
 import org.webrtc.DefaultVideoDecoderFactory;
-import org.webrtc.DefaultVideoEncoderFactory;
 import org.webrtc.EglBase;
+import org.webrtc.HardwareVideoEncoderFactory;
 import org.webrtc.IceCandidate;
 import org.webrtc.JavaI420Buffer;
 import org.webrtc.MediaConstraints;
@@ -21,7 +21,11 @@ import org.webrtc.RtpSender;
 import org.webrtc.SdpObserver;
 import org.webrtc.SessionDescription;
 import org.webrtc.SurfaceTextureHelper;
+import org.webrtc.SoftwareVideoEncoderFactory;
 import org.webrtc.VideoCapturer;
+import org.webrtc.VideoCodecInfo;
+import org.webrtc.VideoEncoder;
+import org.webrtc.VideoEncoderFactory;
 import org.webrtc.VideoFrame;
 import org.webrtc.VideoSource;
 import org.webrtc.VideoTrack;
@@ -70,7 +74,11 @@ final class WebRtcBridge {
                         .createInitializationOptions());
         eglBase = EglBase.create();
         factory = PeerConnectionFactory.builder()
-                .setVideoEncoderFactory(new DefaultVideoEncoderFactory(eglBase.getEglBaseContext(), true, true))
+                // 【0.1.270】只报 H264、优先 MediaCodec 硬编。
+                // 以前用 DefaultVideoEncoderFactory：浏览器 offer 里 VP8 排在前面，libwebrtc
+                // 就选了软件 VP8 —— 768×576 一帧 30ms 起，一路副屏把 NDS 3x 从 60fps
+                // 拖到 12fps（实测 帧间隔 47~80ms、内核 13→37ms）。硬编把这笔开销交给 DSP。
+                .setVideoEncoderFactory(new H264HardEncoderFactory(eglBase.getEglBaseContext()))
                 .setVideoDecoderFactory(new DefaultVideoDecoderFactory(eglBase.getEglBaseContext()))
                 .createPeerConnectionFactory();
     }
@@ -91,12 +99,12 @@ final class WebRtcBridge {
         for (Session s : sessions) {
             if (s.key.equals(key)) {
                 sessions.remove(s);
-                s.close();
+                retire(s);
             }
         }
         while (sessions.size() >= MAX_SESSIONS) {
             Session old = sessions.remove(0);
-            old.close();
+            retire(old);
         }
 
         Session session = new Session(key, sid);
@@ -118,6 +126,7 @@ final class WebRtcBridge {
             captureHelper = helper;   // 多路会话共用一条采集线程
         }
         VideoSource source = factory.createVideoSource(false);
+        session.source = source;
         session.capturer = new BitmapCapturer(sid);
         session.capturer.initialize(helper, appContext, source.getCapturerObserver());
         CoreSource current = EmulatorCoreHolder.core();
@@ -127,6 +136,7 @@ final class WebRtcBridge {
 
         VideoTrack track = factory.createVideoTrack("dp-" + sid, source);
         track.setEnabled(true);
+        session.track = track;
         RtpSender sender = session.pc.addTrack(track, new ArrayList<>());
         applyBitrate(sender, w, h);
         ensurePump();   // 会话一建就起推帧线程（空闲时会自己退出）
@@ -137,7 +147,8 @@ final class WebRtcBridge {
         session.pc.setRemoteDescription(new SimpleSdpObserver(setRemote, remoteOk),
                 new SessionDescription(SessionDescription.Type.OFFER, offerSdp));
         if (!setRemote.await(5, TimeUnit.SECONDS) || !remoteOk[0]) {
-            session.close();
+            sessions.remove(session);
+            retire(session);
             return null;
         }
 
@@ -163,7 +174,8 @@ final class WebRtcBridge {
 
         answerLatch.await(5, TimeUnit.SECONDS);
         if (!answerOk[0]) {
-            session.close();
+            sessions.remove(session);
+            retire(session);
             return null;
         }
 
@@ -230,9 +242,10 @@ final class WebRtcBridge {
 
     /** 推帧线程：独立于 MJPEG 的 30fps 产帧节拍，按采集帧率从内核取最新一帧。 */
     private static void ensurePump() {
-        Thread t = pump;
-        if (t != null && t.isAlive()) return;
-        t = new Thread(() -> {
+        synchronized (WebRtcBridge.class) {
+            Thread t = pump;
+            if (t != null && t.isAlive()) return;
+            t = new Thread(() -> {
             long next = System.nanoTime();
             while (!sessions.isEmpty()) {
                 CoreSource core = EmulatorCoreHolder.core();
@@ -250,18 +263,27 @@ final class WebRtcBridge {
                 long frameNs = 1_000_000_000L / Math.max(fps, 1);
                 if (core != null && core.isReady()) {
                     long t0 = System.nanoTime();
+                    int fi = core.frameIndex();
                     for (Session s : sessions) {
                         try {
+                            if (s.closed) continue;
+                            // 【0.1.270】内核这一拍没出新帧就不重复压：以前按 60Hz 硬推，
+                            // 内核只有 45fps 时等于每 3 帧白编 1 帧，编码线程白白抢 CPU。
+                            // 静默太久（>1s）才补一帧，免得副屏在静态菜单上被当成断流。
+                            if (fi >= 0 && fi == s.lastPushedFrame
+                                    && t0 - s.lastPushNs < 1_000_000_000L) continue;
                             Bitmap src = core.frame(s.sid);
                             if (src == null) src = core.top();
                             if (src != null && s.capturer != null) {
                                 FlashMark.apply(src);
                                 s.capturer.push(src, System.nanoTime());
+                                s.lastPushedFrame = fi;
+                                s.lastPushNs = t0;
+                                pushes++;
                             }
                         } catch (Throwable ignored) {}
                     }
                     pushMs = (System.nanoTime() - t0) / 1_000_000;
-                    pushes++;
                 }
                 next += frameNs;
                 long sleepNs = next - System.nanoTime();
@@ -272,11 +294,16 @@ final class WebRtcBridge {
                     return;
                 }
             }
-            pump = null;
+            // 【0.1.270】退出时的竞态：上一路刚断、新一路刚连上，ensurePump 看到
+            // 老线程还活着就返回，老线程随后退出并置空 —— 结果一个推帧线程都没有，
+            // 副屏永远停在「协商中…」（真机复现：RTC=1 但 推帧 计数不再增长）。
+            synchronized (WebRtcBridge.class) { pump = null; }
+            if (!sessions.isEmpty()) ensurePump();
         }, "rtc-pump");
         t.setDaemon(true);
         pump = t;
         t.start();
+        }
     }
 
     /** 最近一批推帧耗时（ms）与次数，perf 里显示用。 */
@@ -293,6 +320,7 @@ final class WebRtcBridge {
         if (pump != null && pump.isAlive()) return; // 0.1.136：推帧已交给 rtc-pump
         long ts = System.nanoTime();
         for (Session s : sessions) {
+            if (s.closed) continue;
             Bitmap src = core.frame(s.sid);
             if (src == null) src = core.top();
             if (src != null && s.capturer != null) s.capturer.push(src, ts);
@@ -300,8 +328,42 @@ final class WebRtcBridge {
     }
 
     static void closeAll() {
-        for (Session s : sessions) s.close();
+        for (Session s : sessions) retire(s);
         sessions.clear();
+    }
+
+    /**
+     * 【0.1.270】一路副屏断线：先把会话从表里摘掉，再关编码器。
+     *
+     * 以前的坑：浏览器关掉/刷新后 ICE 早就是 FAILED，但 observer 是个空实现，
+     * sessions 里那一路永远留着 —— perf 行 `RTC=1` 一直卡着，rtc-pump 还在往里塞帧，
+     * 主线程被编码线程抢 CPU，帧率从 60 一路掉到 12，只有重载 ROM 才复位。
+     */
+    private static void killSession(Session s, String why) {
+        if (s == null) return;
+        if (sessions.remove(s)) {
+            try { MjpegServer.diag("副屏: RTC 断开（" + why + "）剩余=" + sessions.size()); } catch (Throwable ignored) {}
+        }
+        retire(s);
+    }
+
+    /**
+     * 【0.1.270-fix】退休一路会话：先让推帧线程立刻停止投喂，再延迟 250ms 在单线程上拆。
+     *
+     * 真机踩到的崩溃：浏览器刷新页（同 cid 重建）时，旧会话在 ICE 回调线程里直接
+     * stopCapture + pc.close，而 rtc-pump 正好在 MediaCodec 里编帧 ——
+     * MediaCodec 在自己的 output 线程上被释放，进程 SIGSEGV（exit-info status=11）。
+     * 现在统一走这条通道：closed 置位 → 等一拍 → 顺序 track/source/capturer/pc 释放。
+     */
+    private static void retire(Session s) {
+        if (s == null || s.closed) return;
+        s.closed = true;                    // 推帧线程看到就跳过
+        Thread t = new Thread(() -> {
+            try { Thread.sleep(250); } catch (InterruptedException ignored) {}
+            s.close();
+        }, "rtc-retire");
+        t.setDaemon(true);
+        t.start();
     }
 
     /** 当前在线副屏路数（主机设备页用来显示「画面正在被谁看」）。 */
@@ -315,7 +377,7 @@ final class WebRtcBridge {
         for (Session s : sessions) {
             if (s.key.equals(key)) {
                 sessions.remove(s);
-                s.close();
+                retire(s);
             }
         }
     }
@@ -367,16 +429,31 @@ final class WebRtcBridge {
         final String sid;
         PeerConnection pc;
         BitmapCapturer capturer;
+        /** 0.1.270：最近一次 ICE 状态是不是「活」的，给 DISCONNECTED 的 3s 宽限期用 */
+        volatile boolean reconnected;
+        /** 0.1.270：最近推出去的内核帧号与时间，用来跳掉重复帧 */
+        volatile int lastPushedFrame = -1;
+        volatile long lastPushNs;
+        /** 0.1.270-fix：已退休的会话，推帧线程看到就跳过，close 只跑一次 */
+        volatile boolean closed;
+        VideoTrack track;
+        VideoSource source;
 
         Session(String key, String sid) { this.key = key; this.sid = sid; }
 
-        void close() {
-            try {
-                if (capturer != null) { capturer.stopCapture(); capturer.dispose(); }
-            } catch (Throwable ignored) {}
-            try {
-                if (pc != null) pc.close();
-            } catch (Throwable ignored) {}
+        /**
+         * 释放顺序有讲究：先停采集（不再有帧进来），再摘轨道、关视频源（在这里
+         * 释放 MediaCodec），最后才关 PeerConnection。历史上这把顺序搞反过一次，
+         * 编码器在自己 output 线程上被释放，进程直接 SIGSEGV。
+         */
+        synchronized void close() {
+            try { if (capturer != null) { capturer.stopCapture(); capturer.dispose(); } } catch (Throwable ignored) {}
+            try { if (track != null) { track.setEnabled(false); track.dispose(); } } catch (Throwable ignored) {}
+            try { if (source != null) source.dispose(); } catch (Throwable ignored) {}
+            try { if (pc != null) { pc.close(); pc.dispose(); } } catch (Throwable ignored) {}
+            track = null;
+            source = null;
+            capturer = null;
         }
     }
 
@@ -385,7 +462,31 @@ final class WebRtcBridge {
         PeerObserver(Session session) { this.session = session; }
 
         @Override public void onSignalingChange(PeerConnection.SignalingState newState) {}
-        @Override public void onIceConnectionChange(PeerConnection.IceConnectionState newState) {}
+        @Override public void onIceConnectionChange(PeerConnection.IceConnectionState newState) {
+            // 【0.1.270】断线回收：FAILED/CLOSED 立刻摘；DISCONNECTED 先记一笔，
+            // 3 秒后还没回到 CONNECTED 再摘（局域网偶发一次抖动不该直接掐流）。
+            if (newState == PeerConnection.IceConnectionState.FAILED
+                    || newState == PeerConnection.IceConnectionState.CLOSED) {
+                WebRtcBridge.killSession(session, "ice=" + newState);
+            } else if (newState == PeerConnection.IceConnectionState.DISCONNECTED) {
+                final Session s = session;
+                new Thread(() -> {
+                    try { Thread.sleep(3000); } catch (InterruptedException ignored) { return; }
+                    if (sessions.contains(s) && !s.reconnected) {
+                        WebRtcBridge.killSession(s, "ice=DISCONNECTED 超 3s");
+                    }
+                }, "rtc-dead-check").start();
+            } else if (newState == PeerConnection.IceConnectionState.CONNECTED
+                    || newState == PeerConnection.IceConnectionState.COMPLETED) {
+                session.reconnected = true;
+            }
+        }
+        @Override public void onConnectionChange(PeerConnection.PeerConnectionState newState) {
+            if (newState == PeerConnection.PeerConnectionState.FAILED
+                    || newState == PeerConnection.PeerConnectionState.CLOSED) {
+                WebRtcBridge.killSession(session, "pc=" + newState);
+            }
+        }
         @Override public void onIceConnectionReceivingChange(boolean receiving) {}
         @Override public void onIceGatheringChange(PeerConnection.IceGatheringState newState) {}
         @Override public void onIceCandidate(IceCandidate candidate) {}
@@ -406,6 +507,58 @@ final class WebRtcBridge {
         }
         @Override public void onRenegotiationNeeded() {}
         @Override public void onAddTrack(RtpReceiver receiver, MediaStream[] mediaStreams) {}
+    }
+
+    /**
+     * 【0.1.270】副屏编码器工厂：SDP 里只报 H264，编码交给 MediaCodec（DSP 硬编）。
+     *
+     * 为什么只报 H264：libwebrtc 是「浏览器 offer 支持的 + 我们能编的交集」里选，
+     * 浏览器 offer 里 VP8 通常排第一，于是历史版本一直在跑软件 VP8。
+     * 把能力表收窄成 H264 一项，SDP 谈出来必然是 H264 → HardwareVideoEncoderFactory
+     * 调 MediaCodec AVC 编码器，CPU 只负责 I420 一次转换（libyuv，1~3ms）。
+     *
+     * 硬编不可用（个别机型没有 AVC 编码器）时退回软件工厂，绝不把整条流谈死。
+     */
+    private static final class H264HardEncoderFactory implements VideoEncoderFactory {
+        private final VideoEncoderFactory hw;
+        private final VideoEncoderFactory sw = new SoftwareVideoEncoderFactory();
+        private final VideoCodecInfo h264;
+
+        H264HardEncoderFactory(EglBase.Context ctx) {
+            VideoEncoderFactory hardware;
+            VideoCodecInfo found = null;
+            try {
+                hardware = new HardwareVideoEncoderFactory(ctx, false, true);
+                for (VideoCodecInfo c : hardware.getSupportedCodecs()) {
+                    if (c != null && "H264".equalsIgnoreCase(c.name)) { found = c; break; }
+                }
+            } catch (Throwable t) {
+                hardware = null;
+            }
+            this.hw = hardware;
+            this.h264 = found;
+            try {
+                MjpegServer.diag(hw != null && h264 != null
+                        ? "副屏: 编码器 = H264 硬编（MediaCodec），SDP 只报 H264"
+                        : "副屏: 没有 H264 硬编，退回软件编码");
+            } catch (Throwable ignored) {}
+        }
+
+        @Override public VideoEncoder createEncoder(VideoCodecInfo info) {
+            if (hw != null && h264 != null && info != null && "H264".equalsIgnoreCase(info.name)) {
+                try {
+                    VideoEncoder e = hw.createEncoder(info);
+                    if (e != null) return e;
+                } catch (Throwable ignored) {}
+            }
+            try { return sw.createEncoder(info); } catch (Throwable ignored) { return null; }
+        }
+
+        @Override public VideoCodecInfo[] getSupportedCodecs() {
+            if (hw != null && h264 != null) return new VideoCodecInfo[]{h264};
+            VideoCodecInfo[] all = sw.getSupportedCodecs();
+            return all == null ? new VideoCodecInfo[0] : all;
+        }
     }
 
     private static final class SimpleSdpObserver implements SdpObserver {

@@ -738,6 +738,9 @@ public final class MjpegServer {
             if (clients.get() <= 0) {
                 if (!producerIdle) {
                     producerIdle = true;
+                    // 【0.1.270】暂停时把「编码」耗时清零：以前留着上一批的旧值，
+                    // perf 角标上一直挂个「编码=12ms」，看的时候会误以为是当前开销。
+                    diagEncMs = 0;
                     diag("帧生产 暂停：没有副屏在看（视口=" + viewW + "x" + viewH + "）");
                 }
                 next = System.currentTimeMillis();
