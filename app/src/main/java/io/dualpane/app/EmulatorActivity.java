@@ -207,6 +207,10 @@ public class EmulatorActivity extends Activity {
     private long autoQCheckAt;
     private int autoQHits;
     private boolean autoQFloorNoted;
+    /** 【0.1.265】NDS 自动档探针：计时起点 / 上次采样 / 是否已判定（只测一次） */
+    private long ndsProbeStart;
+    private long ndsProbeSampleAt;
+    private boolean ndsProbeDone;
     /** 顶部提示条的临时文案（自动降档等），到点自动回到常规「帧 N」 */
     private String notice;
     private long noticeUntil;
@@ -269,6 +273,8 @@ public class EmulatorActivity extends Activity {
                     if ((++compilePollTick % 8) == 0) updateCompileNotice();
                     // 0.1.144+lib26：掉帧守卫（内部 1 秒一次，几乎不占时间）
                     autoQualityGuard();
+                    // 【0.1.265】NDS 自动档探针（只在本机第一次跑 NDS 时有一次）
+                    ndsAutoProbe();
                 }
             } else if (c instanceof Emulator3DS && !fatalShown) {
                 // 0.1.96：内核异常后已停帧，给个明确提示，别让用户以为画面只是卡了。
@@ -1152,6 +1158,79 @@ public class EmulatorActivity extends Activity {
                     + Thermo.summary()));
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * 【0.1.265】NDS 自动档探针：这台机器到底该用 GL 2x 还是软 1x。
+     *
+     * 依据（0.1.264 真机判别实验）：GL 1x 内核 12~13ms / 60fps / 回拷 0.2ms，和软渲染 1x 打平；
+     * GL 2x 内核 22~29ms / 33~47fps —— 多出的 9~16ms 全在「4 倍像素的填充与合成」上，
+     * 异步回拷最多省 1ms，救不回来。所以能不能 2x 只看这台机的 GPU 填充率。
+     *
+     * 做法：本机第一次跑 NDS 时用 GL 2x 起跑，跳过着色器编译（攒够 3.5 秒样本）后判两次：
+     *   内核 p50 &gt; 14ms 或 fps &lt; 56  → 记「本机只能软 1x」，自动重载一次生效；
+     *   5 秒时仍合格                    → 记「本机可 2x」，以后都直接 2x，不再测。
+     * 渲染器在 loadRom 里建好就换不了，所以降级必须重载（走「重载 ROM」同一条链路）。
+     */
+    private void ndsAutoProbe() {
+        CoreSource c = core;
+        if (c == null || !(c instanceof EmulatorCore) || c instanceof Emulator3DS) return;
+        if (ndsProbeDone) return;
+        if (!NdsAutoTier.armed(this)) return;
+        long now = SystemClock.uptimeMillis();
+        if (ndsProbeStart == 0) {
+            // 起点按「第一帧真的出来」算，别把内核初始化/着色器编译算进采样
+            ndsProbeStart = now;
+            ndsProbeSampleAt = now;
+            PerfProbe.reset();
+            return;
+        }
+        long el = now - ndsProbeStart;
+        if (el < 3500) return;
+        if (now - ndsProbeSampleAt < 1000) return;
+        ndsProbeSampleAt = now;
+        PerfProbe.refreshSnapshot();
+        long coreUs = PerfProbe.coreP50Us();
+        long fps10 = PerfProbe.fps10();
+        if (coreUs <= 0 || fps10 <= 0) return;      // 还没攒够样本，下秒再看
+        boolean tooSlow = coreUs > NdsAutoTier.PROBE_CORE_LIMIT_US
+                || fps10 < NdsAutoTier.PROBE_FPS_LIMIT_10;
+        if (tooSlow) {
+            ndsProbeDone = true;
+            NdsAutoTier.setTier(this, NdsAutoTier.TIER_SOFT1X);
+            NdsAutoTier.setArmed(this, false);
+            String why = "内核 " + (coreUs / 1000) + "ms · " + (fps10 / 10.0) + "fps";
+            try {
+                CrashLog.note("nds-auto", new RuntimeException(
+                        "本机 2x 撑不住（" + why + "）→ 软 1x" + Thermo.summary()));
+            } catch (Throwable ignored) {
+            }
+            showNotice("NDS 自动档：这台机 2x 只有 " + (fps10 / 10.0) + "fps（内核 "
+                    + (coreUs / 1000) + "ms），已切软渲染 1x，马上自动重载");
+            // 只有降级才需要重载（渲染器载入时定死）；留 2 秒让用户看清这句话
+            ui.postDelayed(this::reloadAfterAutoTier, 2000);
+            return;
+        }
+        if (el >= 5000) {
+            ndsProbeDone = true;
+            NdsAutoTier.setTier(this, NdsAutoTier.TIER_GL2X);
+            NdsAutoTier.setArmed(this, false);
+            showNotice("本机 NDS 2x 稳 " + (fps10 / 10.0) + "fps（内核 " + (coreUs / 1000)
+                    + "ms），以后都用 2x");
+        }
+    }
+
+    /** 自动档判定「这台机吃不住 2x」后重载一次，让软渲染真正生效（同「重载 ROM」链路） */
+    private void reloadAfterAutoTier() {
+        if (isFinishing() || isDestroyed()) return;
+        Intent i = new Intent(this, MainActivity.class);
+        i.putExtra("dp_reload_rom", true);
+        // 【0.1.265】自动重载不许再弹「继续游戏」：用户正在玩，替他把上次进度接上。
+        // 这是个纯机器动作，让人再点一次按钮就是打扰（也容易误点「从新游戏开始」丢进度）。
+        i.putExtra("dp_auto_continue", true);
+        i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        startActivity(i);
+        finish();
     }
 
     /** 临时提示条：8 秒后自动收起（底部状态行平时不显示） */

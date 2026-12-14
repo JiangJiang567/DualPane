@@ -65,6 +65,8 @@ public class MainActivity extends Activity {
     private Button aaBtn;
     private Button texBtn;
     private Button ndsQBtn;
+    /** 【0.1.265】NDS 渲染档：自动 / 画质优先 / 帧率优先（自动档按本机实测档位选渲染器） */
+    private Button ndsRenderBtn;
     private Button rotBtn;
     private Button flipBtn;
     /** 0.1.239：3DS 渲染后端（GLES / Vulkan）。换库必须重启 App，按钮放在设置页 */
@@ -532,6 +534,18 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         ndsQBtn = button("", v -> cycleNdsQuality());
         rowQ2.addView(ndsQBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        // 【0.1.265】NDS 渲染档。NDS 侧快不快只看 GPU 填充率（2x 比 1x 多 9~16ms），
+        // 旗舰机能 2x 拿 3D 细节，中低端机软 1x 才稳 60fps —— 所以默认交给自动档实测。
+        ndsRenderBtn = button("", v -> cycleNdsRenderMode());
+        ndsRenderBtn.setOnLongClickListener(v -> {
+            NdsAutoTier.clear(this);
+            updateQualityBtn();
+            Toast.makeText(this, "已清除本机 NDS 探测结果，下次载入 NDS 会重新测一遍",
+                    Toast.LENGTH_LONG).show();
+            return true;
+        });
+        rowQ2.addView(ndsRenderBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         sec_video.addView(rowQ2);
 
@@ -3903,7 +3917,9 @@ public class MainActivity extends Activity {
         // 【0.1.175】3D 兼容渲染按 ROM 记：上屏几何破碎时开它排雷。
         EmulatorCore.set3DCompat(ndsPrefs().getBoolean("compat3d_" + gc, false));
         // 【0.1.180】强制软渲染按 ROM 记：画面错误归属判定（GL 侧 vs 3D 核心侧）。
-        EmulatorCore.setNdsSoft(ndsPrefs().getBoolean("soft_" + gc, false));
+        // 【0.1.265】不再只看这个开关：没手设的 ROM 交给「自动档 + 本机实测档位」决定，
+        // 见 applyNdsRenderChoice（渲染器在 loadRom 时定死，必须先于载入写静态字段）。
+        applyNdsRenderChoice(gc, ndsPrefs().getBoolean("soft_" + gc, false));
         // 【0.1.181】深度相等测试按 ROM 记：塞尔达上屏色块的头号嫌疑。
         EmulatorCore.setDepthEqStrict(ndsPrefs().getBoolean("deq_" + gc, false));
         // 【0.1.182】雾效 / 边缘标记按 ROM 记：两个最后的全屏 3D 处理遍，逐个 A/B。
@@ -3911,6 +3927,69 @@ public class MainActivity extends Activity {
         EmulatorCore.setNoEdge(ndsPrefs().getBoolean("noedge_" + gc, false));
         // 【0.1.185】"雾效"这一项现在三档：0=开 1=关 2=看雾密度（诊断）
         EmulatorCore.setFogDebug(ndsPrefs().getInt("fogdbg_" + gc, 0));
+    }
+
+    /**
+     * 【0.1.265】这颗 NDS ROM 用哪个渲染器、多少倍率。
+     *
+     * 为什么必须在这里定：jni_bridge 在 loadRom 里建渲染器（软 / GL 二选一），之后换不了；
+     * 而 2x 撑不撑得住只看 GPU 填充率（0.1.264 实测：1x 12~13ms、2x 22~29ms），
+     * 所以「自动」档按本机实测档位选：旗舰机（tier=1）用 GL 2x，中低端机（tier=2）走软 1x。
+     */
+    private void applyNdsRenderChoice(String gc, boolean romSoft) {
+        int mode = NdsAutoTier.mode(this);
+        int modeQ = ndsPrefs().getInt("qnds", 2);
+        boolean soft;
+        int quality;
+        if (romSoft) {
+            // ROM 体检页的「兼容渲染（软）」是用户显式选择，优先级最高
+            soft = true;
+            quality = 1;
+        } else if (mode == NdsAutoTier.MODE_FPS) {
+            soft = true;
+            quality = 1;
+        } else if (mode == NdsAutoTier.MODE_QUALITY) {
+            soft = false;
+            quality = modeQ;
+        } else {
+            int tier = NdsAutoTier.tier(this);
+            if (tier == NdsAutoTier.TIER_SOFT1X) {
+                soft = true;
+                quality = 1;
+            } else {
+                // tier=1 已知能 2x；tier=0 先按 2x 起跑，由探针在这台机上实测一次
+                soft = false;
+                quality = 2;
+                if (tier == NdsAutoTier.TIER_UNKNOWN) NdsAutoTier.setArmed(this, true);
+            }
+        }
+        EmulatorCore.setNdsSoft(soft);
+        EmulatorCore.setQuality(quality);
+        BootTrace.stage(this, "nds-render: " + (soft ? "软 1x" : ("GL " + quality + "x"))
+                + "（" + NdsAutoTier.modeLabel(this) + "）");
+    }
+
+    /**
+     * 【0.1.265】切 NDS 渲染档：自动 → 画质优先 → 帧率优先 → 自动。
+     * 渲染器载入时定死，所以三档都提示「重载 ROM 生效」。
+     */
+    private void cycleNdsRenderMode() {
+        int m = NdsAutoTier.mode(this);
+        m = (m == NdsAutoTier.MODE_AUTO) ? NdsAutoTier.MODE_QUALITY
+                : (m == NdsAutoTier.MODE_QUALITY ? NdsAutoTier.MODE_FPS : NdsAutoTier.MODE_AUTO);
+        NdsAutoTier.setMode(this, m);
+        if (m == NdsAutoTier.MODE_AUTO) NdsAutoTier.setArmed(this, true);
+        updateQualityBtn();
+        String tail;
+        if (m == NdsAutoTier.MODE_FPS) {
+            tail = "软渲染 1x，最快最稳（重载 ROM 生效）";
+        } else if (m == NdsAutoTier.MODE_QUALITY) {
+            tail = "GL 渲染 + 下面那个倍率，画面最细（重载 ROM 生效）";
+        } else {
+            tail = "按本机实测结果自动选（重载 ROM 生效）";
+        }
+        Toast.makeText(this, "NDS 渲染：" + NdsAutoTier.modeLabel(this) + " —— " + tail,
+                Toast.LENGTH_LONG).show();
     }
 
     /** 库页 ⋮ → ROM 体检：从「游戏库」的完整清单里选一颗 NDS ROM。 */
@@ -6591,6 +6670,15 @@ public class MainActivity extends Activity {
      * 软渲染下这个开关不改变任何东西（写死 256×192），日志里会显示「渲染：软 256×192」。
      */
     private void cycleNdsQuality() {
+        // 【0.1.265】自动/帧率档下点倍率 = 明确要画质：先切「画质优先」，再按老规矩循环
+        if (NdsAutoTier.mode(this) != NdsAutoTier.MODE_QUALITY) {
+            NdsAutoTier.setMode(this, NdsAutoTier.MODE_QUALITY);
+            EmulatorCore.setNdsSoft(false);
+            Toast.makeText(this, "已切到「画质优先」（GL 渲染）：再点一下换倍率，重载 ROM 生效",
+                    Toast.LENGTH_SHORT).show();
+            updateQualityBtn();
+            return;
+        }
         int q = EmulatorCore.quality() + 1;
         if (q > 4) q = 1;
         EmulatorCore.setQuality(q);
@@ -6610,7 +6698,23 @@ public class MainActivity extends Activity {
             texBtn.setText("纹理：" + texFilterName(Emulator3DS.textureFilter()));
         }
         if (ndsQBtn != null) {
-            ndsQBtn.setText("NDS 画质：" + EmulatorCore.quality() + "x");
+            // 【0.1.265】显示「此刻真的会生效的」组合，而不是干巴巴一个倍率：
+            // 软渲染时倍率无意义（内核写死 256×192），标出来免得用户以为 2x 生效了
+            int m = NdsAutoTier.mode(this);
+            String qLabel;
+            if (m == NdsAutoTier.MODE_FPS) {
+                qLabel = "1x（软）";
+            } else if (m == NdsAutoTier.MODE_QUALITY) {
+                qLabel = EmulatorCore.quality() + "x";
+            } else {
+                int tier = NdsAutoTier.tier(this);
+                qLabel = (tier == NdsAutoTier.TIER_SOFT1X) ? "1x（软）"
+                        : (tier == NdsAutoTier.TIER_GL2X ? "2x" : "2x（首局实测）");
+            }
+            ndsQBtn.setText("NDS 画质：" + qLabel);
+        }
+        if (ndsRenderBtn != null) {
+            ndsRenderBtn.setText("NDS 渲染：" + NdsAutoTier.modeLabel(this));
         }
         if (aaBtn != null) {
             int a = Emulator3DS.aa();
@@ -6935,6 +7039,11 @@ public class MainActivity extends Activity {
 
     /** 进程内只自动进一次游戏画面，之后由按钮控制。 */
     private static boolean viewOpened = false;
+    /**
+     * 【0.1.265】自动档降级后的机器重载：跳过「继续游戏」询问，直接接上次进度。
+     * 只在 reloadAfterAutoTier 带的 dp_auto_continue 生效一次。
+     */
+    private boolean autoContinueQuiet = false;
 
     /**
      * 打开游戏画面。可以从任何线程调用（内部切主线程）。
@@ -7610,6 +7719,13 @@ public class MainActivity extends Activity {
             return;
         }
         BootTrace.stage(this, "auto-resume: 候选 " + f.getName() + " " + f.length() + "B");
+        // 【0.1.265】自动档降级后的机器重载：直接接上次进度，不再弹框
+        if (autoContinueQuiet) {
+            autoContinueQuiet = false;
+            BootTrace.stage(this, "auto-resume: 自动档重载，直接接上次进度");
+            doAutoResume(core, f, next);
+            return;
+        }
         handler.post(() -> {
             if (isFinishing() || isDestroyed() || emulator != core) { next.run(); return; }
             new AlertDialog.Builder(this)
@@ -7842,6 +7958,9 @@ public class MainActivity extends Activity {
                 || intent.getBooleanExtra("dp_restart_rom", false)) {
             intent.removeExtra("dp_reload_rom");
             intent.removeExtra("dp_restart_rom");
+            // 【0.1.265】NDS 自动档降级后的机器重载：别把「继续游戏」再弹一遍
+            autoContinueQuiet = intent.getBooleanExtra("dp_auto_continue", false);
+            intent.removeExtra("dp_auto_continue");
             // attach() 里只自动进一次游戏画面；重载后要允许它再进一次
             viewOpened = false;
             releaseEmulatorSaving();
