@@ -62,6 +62,14 @@ public interface CoreSource {
     default void applyCheats(java.util.List<CheatEntry> list) {
     }
 
+    /**
+     * 【0.1.267】扫一遍用户投放目录（<库根>/cheats/…），把新条目并进本机库。
+     * 返回本次新增多少条；内核不支持时返回 0。载入 ROM 与打开面板时都会顺手调一次。
+     */
+    default int importCheats() {
+        return 0;
+    }
+
     /** 内存读：width 1/2/4 字节；失败返回 0。 */
     default int readMem(int addr, int width) {
         return 0;

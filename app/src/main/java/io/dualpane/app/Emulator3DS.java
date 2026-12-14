@@ -353,7 +353,44 @@ public final class Emulator3DS implements CoreSource {
     public java.util.List<CheatEntry> loadCheats() {
         java.io.File dir = saveDirFile();
         if (dir == null || romKey().isEmpty()) return new java.util.ArrayList<>();
-        return CheatStore.load(CheatStore.dirOf(dir), romKey());
+        java.util.List<CheatEntry> list = CheatStore.load(CheatStore.dirOf(dir), romKey());
+        // 【0.1.267】投放目录 cheats/3ds/<TID>.txt 顺手扫一遍（放在这儿而不是 saveDir/cheats，
+        // 是为了不被我们生成给内核的那份同名文件覆盖掉）
+        importCheats(list);
+        return list;
+    }
+
+    @Override
+    public int importCheats() {
+        java.util.List<CheatEntry> list = new java.util.ArrayList<>(
+                CheatStore.load(CheatStore.dirOf(saveDirFile()), romKey()));
+        return importCheats(list);
+    }
+
+    private int importCheats(java.util.List<CheatEntry> list) {
+        java.io.File dir = saveDirFile();
+        String key = romKey();
+        if (dir == null || key.isEmpty()) return 0;
+        int before = list.size();
+        try {
+            java.util.List<CheatEntry> incoming = CheatImporter.scan3ds(titleId());
+            if (CheatImporter.merge(list, incoming)) {
+                CheatStore.save(CheatStore.dirOf(dir), key, list);
+            }
+        } catch (Throwable ignored) {
+        }
+        return list.size() - before;
+    }
+
+    /** 当前标题的 title id（金手指文件名用它）。取不到返回 0。 */
+    public long titleId() {
+        String pid = romKey();
+        if (pid == null || pid.isEmpty()) return 0L;
+        try {
+            return Long.parseUnsignedLong(pid, 16);
+        } catch (Throwable t) {
+            return 0L;
+        }
     }
 
     @Override

@@ -125,7 +125,51 @@ public final class EmulatorCore implements CoreSource {
     public java.util.List<CheatEntry> loadCheats() {
         java.io.File dir = saveDirFile();
         if (dir == null) return new java.util.ArrayList<>();
-        return CheatStore.load(CheatStore.dirOf(dir), romKey);
+        java.util.List<CheatEntry> list = CheatStore.load(CheatStore.dirOf(dir), romKey);
+        // 【0.1.267】每次取列表顺手扫一遍用户投放目录：放了文件就能用，不用记「点一下导入」。
+        // 文本文件几十 KB，解析在毫秒级；usrcheat.dat 走内核自己的索引，只解这游戏那一段。
+        importCheats(list);
+        return list;
+    }
+
+    @Override
+    public int importCheats() {
+        java.util.List<CheatEntry> list = new java.util.ArrayList<>(
+                CheatStore.load(CheatStore.dirOf(saveDirFile()), romKey));
+        return importCheats(list);
+    }
+
+    /** 把投放目录里的文件并进本机库；库有变化就回写 json。返回新导入多少条。 */
+    private int importCheats(java.util.List<CheatEntry> list) {
+        java.io.File dir = saveDirFile();
+        if (dir == null) return 0;
+        int before = list.size();
+        try {
+            java.util.List<CheatEntry> incoming = CheatImporter.scanNds(romKey, gameCode());
+            if (CheatImporter.merge(list, incoming)) {
+                CheatStore.save(CheatStore.dirOf(dir), romKey, list);
+            }
+        } catch (Throwable ignored) {
+            // 导入失败就当没有：金手指不能拖垮载入
+        }
+        return list.size() - before;
+    }
+
+    /** 本机卡带头的 4 字符游戏码（'B','K','I','J'），没载入时为空串。 */
+    public String gameCode() {
+        if (!ready) return "";
+        try {
+            int v = nativeGameCode();
+            if (v == 0) return "";
+            char[] c = {
+                    (char) (v & 0xFF), (char) ((v >> 8) & 0xFF),
+                    (char) ((v >> 16) & 0xFF), (char) ((v >> 24) & 0xFF)
+            };
+            for (char ch : c) if (ch < 0x20 || ch > 0x7E) return "";
+            return new String(c);
+        } catch (Throwable t) {
+            return "";
+        }
     }
 
     @Override
@@ -685,6 +729,16 @@ public final class EmulatorCore implements CoreSource {
     // ---- 0.1.114 工具 ----
     /** 金手指：names[i] 与 codes[i] 一一对应，只传启用项；空数组等于全关。 */
     private native void nativeSetCheats(String[] names, String[] codes);
+
+    /**
+     * 【0.1.267】R4/AK 金手指库（usrcheat.dat）取当前游戏的那一段。
+     * 返回每项一行 `名字\u0001代码(8+8 每行)`；库格式不对或没有这个游戏码时返回 null。
+     * 解析走内核的 ARDatabaseDAT，Java 侧不重复实现二进制格式。
+     */
+    static native String[] nativeCheatDb(String path, int gameCode);
+
+    /** 【0.1.267】卡带头里的游戏码（内存序 u32，'B','K','I','J' → 0x4A494B42）。 */
+    private native int nativeGameCode();
 
     /** 内存读写（ARM9 总线），width = 1/2/4。 */
     private native int nativeReadMem(int addr, int width);

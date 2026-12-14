@@ -29,6 +29,7 @@
 #include <array>
 
 #include "NDS.h"
+#include "ARDatabaseDAT.h"   // 【0.1.267】usrcheat.dat 金手指库（按游戏码取那一段）
 #include "ARMJIT.h"   // 【0.1.223-dev】dump JIT 块用
 #include "Platform.h"
 #include "NDSCart.h"
@@ -1939,6 +1940,86 @@ Java_io_dualpane_app_EmulatorCore_nativeSetCheats(JNIEnv* env, jobject, jobjectA
         if (jname) env->DeleteLocalRef(jname);
     }
     return JNI_TRUE;
+}
+
+/// 【0.1.267】卡带头的游戏码（`'B','K','I','J'` → 0x4A494B42，和 ROMList / AR Database
+/// 用的是同一个内存序）。没载入或取不到时返回 0，Java 侧据此放弃按游戏码找金手指。
+extern "C" JNIEXPORT jint JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeGameCode(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(gNdsLock);
+    if (!gNds) return 0;
+    const auto* cart = gNds->GetNDSCart();
+    if (!cart) return 0;
+    // 注意不能用 cart->ID()：那是卡带类型编号，不是游戏码。游戏码在头里 0x0C，
+    // GameCodeAsU32() 按内存序拼成 u32，和 ROMList / AR Database 索引的表示一致。
+    return static_cast<jint>(cart->GetHeader().GameCodeAsU32());
+}
+
+// ---- 【0.1.267】R4/AK 金手指库（usrcheat.dat） ----
+// 一个 43MB 的库不可能整库搬进 Java 内存：这里常驻一份 ARDatabaseDAT（它自己会按游戏码
+// 建目录索引），每次只把「当前这个游戏码」下的条目展开成文本数组交给 Java。
+static std::unique_ptr<melonDS::ARDatabaseDAT> gCheatDb;
+static std::string gCheatDbPath;
+
+static void collectArCodes(const melonDS::ARCodeCat& cat, const std::string& prefix,
+                           std::vector<std::string>& out) {
+    for (const auto& item : cat.Children) {
+        if (const auto* code = std::get_if<melonDS::ARCode>(&item)) {
+            if (code->Code.size() < 2) continue;
+            std::string name = prefix.empty() ? code->Name : prefix + " · " + code->Name;
+            if (name.empty()) name = "cheat";
+            std::string row = name;
+            row.push_back('\x01');
+            for (size_t i = 0; i + 1 < code->Code.size(); i += 2) {
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%08X %08X",
+                              (unsigned)code->Code[i], (unsigned)code->Code[i + 1]);
+                row += buf;
+                row += '\n';
+            }
+            out.push_back(std::move(row));
+        } else if (const auto* sub = std::get_if<melonDS::ARCodeCat>(&item)) {
+            std::string p = prefix.empty() ? sub->Name : prefix + " · " + sub->Name;
+            collectArCodes(*sub, p, out);
+        }
+    }
+}
+
+/// 返回每项一行 `名字\x01代码(8+8 每行)`；库格式不对 / 没有这个游戏码 / 读不到时返回 null。
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_io_dualpane_app_EmulatorCore_nativeCheatDb(JNIEnv* env, jclass, jstring jpath,
+                                                jint jgameCode) {
+    if (!jpath || jgameCode == 0) return nullptr;
+    const char* p = env->GetStringUTFChars(jpath, nullptr);
+    std::string path = p ? p : "";
+    if (p) env->ReleaseStringUTFChars(jpath, p);
+    if (path.empty()) return nullptr;
+
+    if (!gCheatDb || gCheatDbPath != path) {
+        gCheatDb.reset();
+        gCheatDbPath = path;
+        gCheatDb = std::make_unique<melonDS::ARDatabaseDAT>(path);
+        __android_log_print(ANDROID_LOG_INFO, "DualPane",
+                            "cheat-db load %s error=%d", path.c_str(), gCheatDb ? gCheatDb->Error : 1);
+    }
+    if (!gCheatDb || gCheatDb->Error) return nullptr;
+
+    std::vector<std::string> rows;
+    auto entries = gCheatDb->GetEntriesByGameCode(static_cast<u32>(jgameCode));
+    for (auto& e : entries) collectArCodes(e.RootCat, "", rows);
+    __android_log_print(ANDROID_LOG_INFO, "DualPane",
+                        "cheat-db code=%08X games=%d rows=%d",
+                        (unsigned)jgameCode, (int)entries.size(), (int)rows.size());
+    if (rows.empty()) return nullptr;
+
+    jclass scls = env->FindClass("java/lang/String");
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(rows.size()), scls, nullptr);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        jstring s = env->NewStringUTF(rows[i].c_str());
+        env->SetObjectArrayElement(arr, static_cast<jsize>(i), s);
+        env->DeleteLocalRef(s);
+    }
+    return arr;
 }
 
 /// 内存读：width 1/2/4，地址走 ARM9 总线（主内存/VRAM/IO 都能取到）。

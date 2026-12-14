@@ -97,8 +97,14 @@ final class ToolPanels {
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         box.addView(body(a, is3ds
-                ? "3DS：Gateway 格式（8+8 十六进制，如 D3000000 00000000）。改完立刻生效，无需重载。"
-                : "NDS：ARDS 格式（8+8 十六进制，如 02000000 00000063）。改完立刻生效。", false));
+                ? "放文件：cheats/3ds/〈游戏ID 16 位〉.txt —— Gateway 格式，[名字] 一行标题，下面每行 8+8。"
+                : "放文件：cheats/nds/〈ROM 名〉.txt 或 usrcheat.dat —— AR 码，每行 8+8 十六进制。", false));
+        // 【0.1.267】把「该往哪儿放」直接写在面板上：找不到目录是这套功能唯一的学习成本
+        TextView dirText = body(a, "目录：" + CheatImporter.dirHint(is3ds), true);
+        dirText.setTextSize(10f);
+        dirText.setTextColor(Color.parseColor("#8FA0B4"));
+        box.addView(dirText);
+        box.addView(body(a, "点一行 = 勾选/取消（立刻生效，并记在这台机器上）；长按看代码或删掉自己加的。", false));
 
         final LinearLayout rows = new LinearLayout(a);
         rows.setOrientation(LinearLayout.VERTICAL);
@@ -109,40 +115,60 @@ final class ToolPanels {
         rebuild[0] = () -> {
             rows.removeAllViews();
             if (list.isEmpty()) {
-                rows.addView(body(a, "还没有金手指。点「新增」粘贴代码。", false));
+                rows.addView(body(a, "还没有金手指。往上面的目录放一份文件，或点「新增」粘贴代码。", false));
+                return;
             }
-            for (int i = 0; i < list.size(); i++) {
-                final int idx = i;
-                final CheatEntry e = list.get(i);
-                TextView row = body(a, (e.enabled ? "✓ " : "✗ ") + e.name
-                        + "（" + e.lineCount() + " 行）", false);
-                row.setTextSize(13f);
-                row.setTextColor(e.enabled ? Color.parseColor("#9CFFC4")
-                        : Color.parseColor("#9AA6B2"));
-                row.setPadding(dp(a, 6), dp(a, 9), dp(a, 6), dp(a, 9));
-                row.setOnClickListener(v -> {
-                    e.enabled = !e.enabled;
-                    core.applyCheats(list);
-                    rebuild[0].run();
-                });
-                // 长按删除（先确认）
-                row.setOnLongClickListener(v -> {
-                    new AlertDialog.Builder(a)
-                            .setTitle("删除金手指")
-                            .setMessage(e.name)
-                            .setPositiveButton("删除", (d, w) -> {
-                                list.remove(idx);
-                                core.applyCheats(list);
-                                rebuild[0].run();
-                            })
-                            .setNegativeButton("取消", null)
-                            .show();
-                    return true;
-                });
-                rows.addView(row);
+            // 【0.1.267】按来源分组：同一份文件里的条目排在一起，用户才能对上「我放的那份」
+            java.util.LinkedHashSet<String> sources = new java.util.LinkedHashSet<>();
+            for (CheatEntry e : list) sources.add(e.source == null ? "" : e.source);
+            for (String src : sources) {
+                String head = src.isEmpty() ? "我手动加的" : ("来自 " + src);
+                int n = 0;
+                for (CheatEntry e : list) {
+                    if (src.isEmpty() ? e.source == null : src.equals(e.source)) n++;
+                }
+                TextView groupTitle = title(a, head + "（" + n + " 条）");
+                groupTitle.setTextColor(Color.parseColor("#C8D2DC"));
+                rows.addView(groupTitle);
+                for (int i = 0; i < list.size(); i++) {
+                    final CheatEntry e = list.get(i);
+                    boolean inGroup = src.isEmpty() ? e.source == null : src.equals(e.source);
+                    if (!inGroup) continue;
+                    TextView row = body(a, (e.enabled ? "✓ " : "✗ ") + e.name
+                            + "（" + e.lineCount() + " 行）", false);
+                    row.setTextSize(13f);
+                    row.setTextColor(e.enabled ? Color.parseColor("#9CFFC4")
+                            : Color.parseColor("#9AA6B2"));
+                    row.setPadding(dp(a, 6), dp(a, 9), dp(a, 6), dp(a, 9));
+                    row.setOnClickListener(v -> {
+                        e.enabled = !e.enabled;
+                        core.applyCheats(list);
+                        rebuild[0].run();
+                    });
+                    row.setOnLongClickListener(v -> {
+                        showCheatDetail(a, core, list, e, rebuild[0]);
+                        return true;
+                    });
+                    rows.addView(row);
+                }
             }
         };
         rebuild[0].run();
+
+        // 【0.1.267】手动重扫：用户刚把文件推进去又不想退出游戏时用
+        Button rescan = new Button(a);
+        rescan.setText("重扫目录");
+        rescan.setAllCaps(false);
+        rescan.setOnClickListener(v -> {
+            int added = core.importCheats();
+            list.clear();
+            list.addAll(core.loadCheats());
+            rebuild[0].run();
+            dirText.setText("目录：" + CheatImporter.dirHint(is3ds));
+            Toast.makeText(a, added > 0 ? ("新导入 " + added + " 条") : "目录里没有新条目",
+                    Toast.LENGTH_SHORT).show();
+        });
+        box.addView(rescan);
 
         Button add = new Button(a);
         add.setText("新增");
@@ -189,9 +215,28 @@ final class ToolPanels {
         holder[0].show();
     }
 
-    // ========================================================================
-    // 内存修改器
-    // ========================================================================
+    /**
+     * 【0.1.267】长按一条金手指：看完整代码，或删掉本机这条。
+     * 文件来源的条目删了也只是「本机不再列出」，文件还在，重扫目录会再导进来（默认不勾）。
+     */
+    private static void showCheatDetail(Activity a, CoreSource core, List<CheatEntry> list,
+                                        CheatEntry e, Runnable rebuild) {
+        String code = e.code == null ? "" : e.code;
+        String preview = code.length() > 800 ? code.substring(0, 800) + "\n…" : code;
+        String msg = (e.source == null ? "来源：手动添加" : "来源：" + e.source) + "\n\n" + preview;
+        new AlertDialog.Builder(a)
+                .setTitle(e.name)
+                .setMessage(msg)
+                .setPositiveButton("删除这条", (d, w) -> {
+                    list.remove(e);
+                    core.applyCheats(list);
+                    rebuild.run();
+                    Toast.makeText(a, e.source == null ? "已删除"
+                            : "已删除（文件还在，重扫目录会再列出来）", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
 
     /**
      * 0.1.115：CE 风格的内存扫描面板。

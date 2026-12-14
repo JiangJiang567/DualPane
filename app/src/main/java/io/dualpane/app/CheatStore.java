@@ -22,6 +22,12 @@ final class CheatEntry {
     String name = "";
     String code = "";
     boolean enabled = true;
+    /**
+     * 【0.1.267】来源：`nds/BKEE.txt` / `nds/usrcheat.dat` / `3ds/00040000000AFD00.txt`，
+     * 手动粘贴的条目为 null。有了它，面板才能按来源分组，也才能在用户换库之后判断
+     * 「这条是文件来的（可以跟着文件更新）还是我自己写的（别动）」。
+     */
+    String source = null;
 
     CheatEntry() {
     }
@@ -48,6 +54,7 @@ final class CheatEntry {
             o.put("name", name);
             o.put("code", code);
             o.put("enabled", enabled);
+            if (source != null && !source.isEmpty()) o.put("src", source);
         } catch (Exception ignored) {
         }
         return o;
@@ -58,6 +65,7 @@ final class CheatEntry {
         e.name = o.optString("name", "");
         e.code = o.optString("code", "");
         e.enabled = o.optBoolean("enabled", true);
+        e.source = o.optString("src", null);
         return e;
     }
 }

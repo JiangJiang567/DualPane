@@ -1,0 +1,295 @@
+package io.dualpane.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Environment;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 【0.1.267】把「放在约定目录里的金手指文件」导进本机库。
+ *
+ * 目录（跟库根同级，库根可自定义，所以不写死外部盘路径）：
+ *   <库根>/cheats/3ds/<16 位 TITLEID>.txt      —— Citra/Azahar/CTRPF 通用的 [名字] + 8+8 段落
+ *   <库根>/cheats/nds/<ROM 文件名>.txt         —— melonDS 的 CAT/CODE 格式，或上面的 [名字] 格式
+ *   <库根>/cheats/nds/<4 字符游戏码>.txt       —— 同上，按卡带头 0x0C 的游戏码命名
+ *   <库根>/cheats/nds/usrcheat.dat             —— R4/AK 金手指库（按游戏码取，一次管几百款）
+ *
+ * 为什么是「追加 + 原地更新」而不是「每次覆盖」：
+ *   用户勾没勾是人工决定，只能由用户改。文件只是来源，导入时：
+ *     新条目 → 默认不勾（安全，惊喜全开容易一进去就卡死）；
+ *     同名但代码变了 → 只换代码，保留勾选（用户换了新版库不至于白勾一遍）；
+ *     文件删了 → 已导入的条目保留（用户可能正靠它通关）。
+ *
+ * 解析是纯文本，不碰内核；usrcheat.dat 是二进制，交给 melonDS 自己的 ARDatabaseDAT
+ * （它按游戏码建索引，只解当前这一段，43MB 的库也不会整库进内存）。
+ */
+final class CheatImporter {
+
+    /** 8 位十六进制 + 空白 + 8 位十六进制 = 一行 AR/Gateway 码（NDS 与 3DS 同形） */
+    private static final Pattern CODE_LINE =
+            Pattern.compile("^[0-9A-Fa-f]{8}[ \\t]+[0-9A-Fa-f]{8}\\s*$");
+
+    private static Context app;
+
+    private CheatImporter() {
+    }
+
+    static void init(Context c) {
+        if (c != null) app = c.getApplicationContext();
+        // 顺手把两个目录建出来：用户第一次想放文件时，目录已经在那儿，省一次「目录不存在」的困惑
+        try {
+            dropDir(false);
+            dropDir(true);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 库根（和 roms/saves 同级）。库根被用户改过就用改过的。 */
+    static File root() {
+        Context c = app;
+        if (c == null) return null;
+        SharedPreferences sp = c.getSharedPreferences("dualpane_library", Context.MODE_PRIVATE);
+        String p = sp.getString("root_path", "");
+        if (p != null && !p.isEmpty()) return new File(p);
+        if (Library.hasAllFiles()) {
+            File ext = Environment.getExternalStorageDirectory();
+            if (ext != null) return new File(ext, Library.DIR_NAME);
+        }
+        File base = c.getExternalFilesDir(null);
+        return new File(base != null ? base : c.getFilesDir(), Library.DIR_NAME);
+    }
+
+    /** 用户投放目录：<库根>/cheats/{3ds,nds}，顺手建出来，省得用户自己猜。 */
+    static File dropDir(boolean is3ds) {
+        File r = root();
+        if (r == null) return null;
+        File d = new File(new File(r, "cheats"), is3ds ? "3ds" : "nds");
+        if (!d.isDirectory() && !d.mkdirs()) return d;
+        return d;
+    }
+
+    /** 给面板显示的一句话：目录在哪、放了几个文件。 */
+    static String dirHint(boolean is3ds) {
+        File d = dropDir(is3ds);
+        if (d == null) return "";
+        String[] names = d.list();
+        int n = names == null ? 0 : names.length;
+        return d.getAbsolutePath() + "（" + n + " 个文件）";
+    }
+
+    // ------------------------------------------------------------------
+    // 文本解析
+    // ------------------------------------------------------------------
+
+    /**
+     * 两种写法一起认：
+     *   [名字] / {名字}      段落标题（Citra、Azahar、Sharkive、CTRPF 都用这个）
+     *   CAT 0 分类 / CODE 0 名字 / DESC 说明    melonDS 自己的金手指文件
+     * `[+ 分类]` `[--]` `[-]` `[^颜色]` 这些是分组/收尾/染色标记，不是金手指，跳过。
+     */
+    static List<CheatEntry> parseText(String text, String source) {
+        List<CheatEntry> out = new ArrayList<>();
+        if (text == null || text.isEmpty()) return out;
+        String curName = null;
+        String curCat = "";
+        StringBuilder curCode = new StringBuilder();
+
+        for (String raw : text.split("\n")) {
+            String line = raw.trim();
+            if (line.isEmpty()) continue;
+            if (line.startsWith("*")) continue;                 // *citra_enabled 之类
+            if (line.startsWith("//")) continue;
+
+            // melonDS 三段指令
+            if (line.length() > 3 && line.regionMatches(true, 0, "CAT", 0, 3)) {
+                flush(out, curName, curCat, curCode, source);
+                curName = null;
+                curCode.setLength(0);
+                String rest = line.substring(3).trim();
+                // "CAT 0 名字" 或老格式 "CAT 名字"
+                Matcher m = Pattern.compile("(?:0|1)\\s+(.+)").matcher(rest);
+                curCat = m.matches() ? m.group(1).trim() : rest;
+                continue;
+            }
+            if (line.length() > 4 && line.regionMatches(true, 0, "CODE", 0, 4)) {
+                flush(out, curName, curCat, curCode, source);
+                curCode.setLength(0);
+                String rest = line.substring(4).trim();
+                Matcher m = Pattern.compile("(?:0|1)\\s+(.+)").matcher(rest);
+                curName = m.matches() ? m.group(1).trim() : rest;
+                continue;
+            }
+            if (line.length() > 4 && line.regionMatches(true, 0, "DESC", 0, 4)) continue;
+
+            // 段落标题
+            char open = line.charAt(0);
+            if ((open == '[' || open == '{') && line.length() >= 2) {
+                char close = open == '[' ? ']' : '}';
+                if (line.charAt(line.length() - 1) == close) {
+                    String inner = line.substring(1, line.length() - 1).trim();
+                    flush(out, curName, curCat, curCode, source);
+                    curCode.setLength(0);
+                    curName = null;
+                    if (inner.isEmpty() || inner.startsWith("+") || inner.startsWith("-")
+                            || inner.startsWith("^") || inner.equals("--")) {
+                        continue;                                // 分组标记，不是金手指
+                    }
+                    curName = inner;
+                    continue;
+                }
+            }
+
+            if (curName != null && CODE_LINE.matcher(line).matches()) {
+                if (curCode.length() > 0) curCode.append('\n');
+                curCode.append(line);
+            }
+            // 其余是说明文字，丢掉（内核也不认）
+        }
+        flush(out, curName, curCat, curCode, source);
+        return out;
+    }
+
+    private static void flush(List<CheatEntry> out, String name, String cat, StringBuilder code,
+                              String source) {
+        if (name == null || code.length() == 0) return;
+        String full = (cat == null || cat.isEmpty()) ? name : cat + " · " + name;
+        CheatEntry e = new CheatEntry(full, code.toString(), false);
+        e.source = source;
+        out.add(e);
+        code.setLength(0);
+    }
+
+    private static List<CheatEntry> readTextFile(File f, String source) {
+        List<CheatEntry> out = new ArrayList<>();
+        if (f == null || !f.isFile()) return out;
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[(int) Math.min(f.length(), 2L * 1024 * 1024)];
+            int n = in.read(buf);
+            if (n <= 0) return out;
+            String text = new String(buf, 0, n, StandardCharsets.UTF_8);
+            // 有些库是 GBK 名字，UTF-8 解出来会一片问号；退回按 ISO-8859-1 只求代码行正确
+            if (text.indexOf('\uFFFD') >= 0) {
+                text = new String(buf, 0, n, StandardCharsets.ISO_8859_1);
+            }
+            return parseText(text, source);
+        } catch (Throwable ignored) {
+            return out;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 合并
+    // ------------------------------------------------------------------
+
+    /**
+     * 把导入项并进本机库：新条目默认不勾；同名但代码变了只更新代码，保留用户的勾选。
+     * 返回 true 表示库有变化（调用方决定要不要回写 json）。
+     */
+    static boolean merge(List<CheatEntry> list, List<CheatEntry> incoming) {
+        boolean changed = false;
+        for (CheatEntry in : incoming) {
+            CheatEntry hit = null;
+            for (CheatEntry e : list) {
+                if (e.name != null && e.name.equals(in.name)) {
+                    hit = e;
+                    break;
+                }
+            }
+            if (hit == null) {
+                list.add(in);          // enabled=false 已在解析时置好
+                changed = true;
+            } else if (in.code != null && !in.code.equals(hit.code)) {
+                hit.code = in.code;    // 库更新了代码，勾选状态留给用户
+                if (hit.source == null) hit.source = in.source;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    // ------------------------------------------------------------------
+    // 两个机种各自的扫描
+    // ------------------------------------------------------------------
+
+    /** NDS：romKey 文本 + 游戏码文本 + usrcheat.dat 三路，全都并进来。 */
+    static List<CheatEntry> scanNds(String romKey, String gameCode) {
+        List<CheatEntry> out = new ArrayList<>();
+        File dir = dropDir(false);
+        if (dir == null) return out;
+        if (romKey != null && !romKey.isEmpty()) {
+            File f = new File(dir, romKey + ".txt");
+            out.addAll(readTextFile(f, "nds/" + f.getName()));
+        }
+        if (gameCode != null && !gameCode.isEmpty() && !gameCode.equals(romKey)) {
+            File f = new File(dir, gameCode.toUpperCase(Locale.US) + ".txt");
+            if (f.isFile()) out.addAll(readTextFile(f, "nds/" + f.getName()));
+        }
+        for (String dbName : new String[]{"usrcheat.dat", "cheat.dat"}) {
+            File db = new File(dir, dbName);
+            if (!db.isFile()) continue;
+            out.addAll(readCheatDb(db, gameCode));
+        }
+        return out;
+    }
+
+    /**
+     * R4/AK 二进制库：交给 melonDS 的 ARDatabaseDAT（按游戏码建索引，只解这一段）。
+     * 失败（格式不对/库损坏）就返回空，不能因为金手指把游戏拖慢或拖挂。
+     */
+    private static List<CheatEntry> readCheatDb(File db, String gameCode) {
+        List<CheatEntry> out = new ArrayList<>();
+        if (db == null || !db.isFile()) return out;
+        int code = gameCodeToInt(gameCode);
+        if (code == 0) return out;
+        try {
+            String[] rows = EmulatorCore.nativeCheatDb(db.getAbsolutePath(), code);
+            if (rows == null) return out;
+            for (String row : rows) {
+                if (row == null) continue;
+                int sep = row.indexOf('\u0001');
+                if (sep <= 0) continue;
+                String name = row.substring(0, sep).trim();
+                String codes = row.substring(sep + 1).trim();
+                if (name.isEmpty() || codes.isEmpty()) continue;
+                CheatEntry e = new CheatEntry(name, codes, false);
+                e.source = "nds/" + db.getName();
+                out.add(e);
+                if (out.size() >= 400) break;      // 一个游戏上千条也没人翻得动，防 UI 卡死
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /** 4 字符游戏码 → melonDS 的 u32（内存序：'B','K','I','J' → 0x4A494B42）。 */
+    static int gameCodeToInt(String code) {
+        if (code == null || code.length() < 4) return 0;
+        int c0 = code.charAt(0), c1 = code.charAt(1), c2 = code.charAt(2), c3 = code.charAt(3);
+        return (c3 << 24) | (c2 << 16) | (c1 << 8) | c0;
+    }
+
+    /** 3DS：cheats/3ds/<TITLEID>.txt（大小写都认）。 */
+    static List<CheatEntry> scan3ds(long titleId) {
+        List<CheatEntry> out = new ArrayList<>();
+        File dir = dropDir(true);
+        if (dir == null || titleId <= 0) return out;
+        String upper = String.format(Locale.US, "%016X", titleId);
+        String lower = String.format(Locale.US, "%016x", titleId);
+        for (String n : new String[]{upper + ".txt", lower + ".txt"}) {
+            File f = new File(dir, n);
+            if (f.isFile()) {
+                out.addAll(readTextFile(f, "3ds/" + f.getName()));
+                break;
+            }
+        }
+        return out;
+    }
+}

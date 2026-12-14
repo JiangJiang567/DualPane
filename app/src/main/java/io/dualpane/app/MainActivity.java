@@ -208,6 +208,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         BootTrace.stage(this, "onCreate:开始");
+        // 【0.1.267】金手指投放目录要知道库根在哪，先给导入器一个 Context
+        CheatImporter.init(this);
         // 布局规格先读出来：设置页的按钮文案、主页预览、进游戏后的摆放都用它
         spec = LayoutSpec.load(this);
         // 游戏库索引：先读盘上的 library.json，界面上立刻有东西，扫描随后在后台补
@@ -325,6 +327,7 @@ public class MainActivity extends Activity {
         rowStore.setGravity(Gravity.CENTER);
         rowStore.setPadding(0, 10, 0, 0);
         rowStore.addView(button("存储管理", v -> showStorageManager()));
+        rowStore.addView(button("金手指目录", v -> showCheatDirs()));
         sec_game.addView(rowStore);
 
         LinearLayout sec_key = beginSection(left, "高级：密钥与种子库", "key");
@@ -539,9 +542,11 @@ public class MainActivity extends Activity {
         // 旗舰机能 2x 拿 3D 细节，中低端机软 1x 才稳 60fps —— 所以默认交给自动档实测。
         ndsRenderBtn = button("", v -> cycleNdsRenderMode());
         ndsRenderBtn.setOnLongClickListener(v -> {
+            // 【0.1.266】长按 = 我想重新测：档位和模式一起归位（模式若被锁在画质优先，
+            // 单清档位是不会重新探测的），提示里把「回到自动」说出来
             NdsAutoTier.clear(this);
             updateQualityBtn();
-            Toast.makeText(this, "已清除本机 NDS 探测结果，下次载入 NDS 会重新测一遍",
+            Toast.makeText(this, "已清除本机探测结果并回到「自动」，下次载入 NDS 会重新测一遍",
                     Toast.LENGTH_LONG).show();
             return true;
         });
@@ -3938,7 +3943,10 @@ public class MainActivity extends Activity {
      */
     private void applyNdsRenderChoice(String gc, boolean romSoft) {
         int mode = NdsAutoTier.mode(this);
-        int modeQ = ndsPrefs().getInt("qnds", 2);
+        // 【0.1.266】qnds 只有一处写入（cycleNdsQuality 写进 dp_pref），这里原来从
+        // dualpane_nds 读，等于永远拿默认 2 —— 「画质优先」下用户选的倍率在重载后丢失。
+        // 统一读 dp_pref（启动时的 restore 也是从这里读的）。
+        int modeQ = getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("qnds", EmulatorCore.quality());
         boolean soft;
         int quality;
         if (romSoft) {
@@ -3978,7 +3986,14 @@ public class MainActivity extends Activity {
         m = (m == NdsAutoTier.MODE_AUTO) ? NdsAutoTier.MODE_QUALITY
                 : (m == NdsAutoTier.MODE_QUALITY ? NdsAutoTier.MODE_FPS : NdsAutoTier.MODE_AUTO);
         NdsAutoTier.setMode(this, m);
-        if (m == NdsAutoTier.MODE_AUTO) NdsAutoTier.setArmed(this, true);
+        // 【0.1.266】只有「回到自动 + 本机还没测过」才置探针位。原来切档时无条件置位：
+        // 已记档（tier=2）的设备切回自动会再测一遍，而那次是在软 1x 上测的（60fps），
+        // 结果把档位翻成 tier=1，下次又掉回 2x 的 38fps。
+        if (m == NdsAutoTier.MODE_AUTO) {
+            NdsAutoTier.setArmed(this, NdsAutoTier.tier(this) == NdsAutoTier.TIER_UNKNOWN);
+        } else {
+            NdsAutoTier.setArmed(this, false);
+        }
         updateQualityBtn();
         String tail;
         if (m == NdsAutoTier.MODE_FPS) {
@@ -4980,6 +4995,51 @@ public class MainActivity extends Activity {
         if (bytes < 1024L * 1024L * 1024L) return String.format(java.util.Locale.US,
                 "%.1f MB", bytes / 1024.0 / 1024.0);
         return String.format(java.util.Locale.US, "%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0);
+    }
+
+    // ---------- 【0.1.267】金手指投放目录说明 ----------
+
+    /**
+     * 告诉用户两个目录在哪、放什么文件、怎么命名。不放上传和删除按钮 —— 这里只是「说明书」，
+     * 真要放文件用系统文件管理器更顺手，所以给了「复制路径」省得一层层点。
+     */
+    private void showCheatDirs() {
+        java.io.File d3 = CheatImporter.dropDir(true);
+        java.io.File dn = CheatImporter.dropDir(false);
+        String p3 = d3 == null ? "（库目录不可用）" : d3.getAbsolutePath();
+        String pn = dn == null ? "（库目录不可用）" : dn.getAbsolutePath();
+        String[] l3 = d3 == null ? null : d3.list();
+        String[] ln = dn == null ? null : dn.list();
+        int n3 = l3 == null ? 0 : l3.length;
+        int nn = ln == null ? 0 : ln.length;
+
+        String msg = "放进去就能用，不用点「导入」。\n\n"
+                + "【3DS】  " + p3 + "\n"
+                + "  · 文件名 = 游戏 ID（16 位），如 00040000000AFD00.txt\n"
+                + "  · 内容 = Gateway 格式：[名字] 一行标题，下面每行 8+8\n"
+                + "  · 现有 " + n3 + " 个文件\n\n"
+                + "【NDS】  " + pn + "\n"
+                + "  · 文件名 = ROM 名（塞尔达传说 灵魂轨迹.nds.txt）或 4 位游戏码（BKIJ.txt）\n"
+                + "  · 也可以直接丢 usrcheat.dat 整库，只会取当前这款游戏的条目\n"
+                + "  · 现有 " + nn + " 个文件\n\n"
+                + "导入的条目一律默认不勾：进游戏 → 工具 → 金手指，逐条勾上即生效，勾选记在本机。\n"
+                + "想换新版金手指就覆盖原文件，重扫目录只更新代码，不会清掉你已经勾好的。";
+
+        new AlertDialog.Builder(this)
+                .setTitle("金手指目录")
+                .setMessage(msg)
+                .setPositiveButton("复制路径", (d, w) -> {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(
+                                    android.content.Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                                "DualPane cheats", p3 + "\n" + pn));
+                        Toast.makeText(MainActivity.this, "路径已复制",
+                                Toast.LENGTH_SHORT).show();                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     // ---------- 【0.1.250-e11】存储管理：已装标题的占用与删除 ----------
