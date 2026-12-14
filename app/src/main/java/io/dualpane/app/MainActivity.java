@@ -7070,6 +7070,27 @@ public class MainActivity extends Activity {
                 }
                 // 本地 .cia：也走「装成标题」弹窗（源就是这个文件，安装时不用再拷进缓存）
                 if (file.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".cia")) {
+                    // 【0.1.272】更新包要最先判：库里点卡片时，下面那条「已装 → 直接启动」
+                    // 会把补丁当成游戏本体跑起来（漏判就出这个错）。
+                    long tidCard = RomStore.titleIdFor(this, file.getName(), file.length());
+                    if (tidCard == 0) {
+                        // 记录里没有（补丁常落这条缝）→ 直接读 CIA 自己的 TMD
+                        tidCard = RomStore.titleIdFromCia(file);
+                    }
+                    BootTrace.stage(this, "3ds-cia 卡片查表 " + file.getName() + " size=" + file.length()
+                            + " tid=" + String.format("%016X", tidCard)
+                            + " installed=" + RomStore.installedContentFor(this, file.getName(), file.length())
+                            + " | 记录=" + RomStore.debugRecords(this));
+                    if (classify3dsTitle(tidCard) != 0) {
+                        int kindCard = classify3dsTitle(tidCard);
+                        BootTrace.stage(this, "load:3ds 卡片是非本体（kind=" + kindCard + " "
+                                + String.format("%016X", tidCard) + "）" + file.getName() + " → 不直接运行");
+                        handle3dsNonBaseEntry(kindCard, tidCard, file.getName(),
+                                RomStore.installedContentFor(this, file.getName(), file.length()),
+                                () -> ask3dsInstallModeForFile(file, file.getName()));
+                        refreshRomText();
+                        return true;
+                    }
                     String installed = RomStore.installedContentFor(this, file.getName(), file.length());
                     if (installed != null && new File(installed).isFile()) {
                         pending3dsLabel = file.getName();
@@ -7080,6 +7101,14 @@ public class MainActivity extends Activity {
                     refreshRomText();
                     // 安装/选择是异步的，真正的载入在弹窗流程结束后继续
                     return true;
+                }
+                // 【0.1.272】裸档直接读，不装：.cci/.3ds/.cxi 本身就是一个完整镜像，
+                // 内核能直接从路径读，拷一份进内部只是白占一倍空间（也拖慢首次启动）。
+                String lower3 = file.getName().toLowerCase(java.util.Locale.ROOT);
+                if (lower3.endsWith(".cci") || lower3.endsWith(".3ds") || lower3.endsWith(".cxi")) {
+                    BootTrace.stage(this, "load:3ds 直读（不安装）" + file.getName()
+                            + " size=" + file.length());
+                    return load3dsDirect(file, file.getName());
                 }
                 File installed3 = install3dsIfNeeded(file);
                 if (installed3 == null) {
@@ -7114,8 +7143,10 @@ public class MainActivity extends Activity {
     }
 
     private void attach(CoreSource core, String name) {        emulator = core;
+        // 【0.1.272】别再写「软渲染」：3DS 走的是 GPU 后端（GL/Vulkan 两版 so 之一），
+        // 这个字符串只是主界面副标题，写错会让人以为性能全在 CPU 上。
         kernelLabel = core instanceof Emulator3DS
-                ? "Azahar（软渲染 · 3DS · 音频待接）"
+                ? "Azahar（3DS · GPU 后端 · 音频待接）"
                 : "melonDS（软渲染 · 存档自动回写）";
         audio.start(core);
         EmulatorCoreHolder.set(core);
@@ -7260,30 +7291,46 @@ public class MainActivity extends Activity {
      *  - 没装过 → 弹三选项（装完删源 / 仅安装 / 不安装直载）。
      */
     /**
-     * 【0.1.272】更新包（补丁/汉化）的 title id 高 32 位固定是 0004000E：
-     * 例 0004000000198D00（动森本体）↔ 0004000E00198D00（它的 v1.5 补丁）。
-     * 这种包没有自己的启动画面，装好后由本体在读取 RomFS 时自动叠上去，
-     * 「不安装，直接按文件运行」必然失败（缺 Secure1 那类报错就是这么来的）。
+     * 【0.1.272】按 title id 高位分类 —— 补丁/DLC 都不能单独运行：
+     *  00040000 本体（唯一能直接启动的）
+     *  0004000E 更新包（汉化/补丁），低 32 位 = 本体低 32 位
+     *  0004008C 追加内容（DLC），必须有本体
+     *  其余（00040010 系统程序 / 0004001B 系统数据 / 00048005 TWL 等）也不是游戏
+     * 返回 0 = 本体或未知（放行），1 = 更新包，2 = DLC，3 = 系统标题。
      */
-    private static boolean is3dsUpdateTitle(long tid) {
-        return tid != 0 && (tid >>> 32) == 0x0004000EL;
+    private static int classify3dsTitle(long tid) {
+        if (tid == 0) return 0;
+        int hi = (int) (tid >>> 32);
+        if (hi == 0x00040000) return 0;
+        if (hi == 0x0004000E) return 1;
+        if (hi == 0x0004008C) return 2;
+        return 3;
     }
 
-    /** 更新包点进库里时的说法：已装 → 只解释不运行；没装 → 只给「安装」。 */
-    private void handle3dsUpdateEntry(String label, String installed, Runnable install) {
+    /** 不是本体时点进库里/安装包时的说法：已装 → 只解释不运行；没装 → 只给「安装」。 */
+    private void handle3dsNonBaseEntry(int kind, long tid, String label, String installed, Runnable install) {
+        if (installed == null) {
+            // 安装记录会丢，但虚拟 SD 卡目录不会：按 title id 反查一次再决定说「已装」还是「要先装」
+            installed = RomStore.installedContentByTitleId(this, tid);
+        }
+        String what = kind == 1 ? "更新包（汉化/补丁）" : kind == 2 ? "追加内容（DLC）" : "系统标题";
+        String tail = kind == 1
+                ? "它装好后由游戏本体在读取内容时自动叠加，从本体启动就会生效。"
+                : kind == 2
+                ? "它必须跟着本体一起用：先装本体，再从本体启动，追加内容才会被读到。"
+                : "系统程序/系统数据不是游戏，装进虚拟 SD 卡也不会出现在游戏列表里。";
         if (installed != null && new File(installed).isFile()) {
             new AlertDialog.Builder(this)
-                    .setTitle("这是更新包，不能单独运行")
-                    .setMessage("「" + label + "」是对应游戏的更新包（汉化/补丁），不是游戏本体。\n\n"
-                            + "它已经装进虚拟 SD 卡，从游戏本体启动时会自动生效，这里不用点运行。")
+                    .setTitle("这是" + what + "，不能单独运行")
+                    .setMessage("「" + label + "」是对应游戏的" + what + "，不是游戏本体。\n\n"
+                            + tail + "\n\n它已经装进虚拟 SD 卡了，这里不用点运行。")
                     .setPositiveButton("知道了", null)
                     .show();
             return;
         }
         new AlertDialog.Builder(this)
-                .setTitle("这是更新包，要先安装")
-                .setMessage("「" + label + "」是对应游戏的更新包（汉化/补丁），不能单独运行。\n\n"
-                        + "装进虚拟 SD 卡之后，从游戏本体启动时它就会自动生效。")
+                .setTitle("这是" + what + "，要先安装")
+                .setMessage("「" + label + "」是对应游戏的" + what + "，不能单独运行。\n\n" + tail)
                 .setPositiveButton("现在安装", (d, w) -> {
                     if (install != null) install.run();
                 })
@@ -7293,11 +7340,18 @@ public class MainActivity extends Activity {
 
     private void prepare3dsCia(Uri uri, String label, long wantSize) {
         long tid = RomStore.titleIdFor(this, label, wantSize);
+        if (tid == 0) tid = RomStore.titleIdFromCiaUri(this, uri);
         String installed = RomStore.installedContentFor(this, label, wantSize);
-        if (is3dsUpdateTitle(tid)) {
-            BootTrace.stage(this, "load:3ds 更新包（" + String.format("%016X", tid) + "）" + label
-                    + " → 不直接运行");
-            handle3dsUpdateEntry(label, installed,
+        // 【0.1.272】查表结果写进 boot-trace：补丁卡没被拦住时要能立刻看出
+        // 「是名字/大小对不上记录」还是「记录里 titleId 是 0」。
+        BootTrace.stage(this, "3ds-cia 查表 " + label + " want=" + wantSize
+                + " tid=" + String.format("%016X", tid) + " installed=" + installed
+                + " | 记录=" + RomStore.debugRecords(this));
+        if (classify3dsTitle(tid) != 0) {
+            int kind = classify3dsTitle(tid);
+            BootTrace.stage(this, "load:3ds 非本体（kind=" + kind + " "
+                    + String.format("%016X", tid) + "）" + label + " → 不直接运行");
+            handle3dsNonBaseEntry(kind, tid, label, installed,
                     () -> start3dsInstall(uri, label, wantSize, false));
             refreshRomText();
             return;
@@ -7312,17 +7366,17 @@ public class MainActivity extends Activity {
     }
 
     private void ask3dsInstallMode(Uri uri, String label, long wantSize) {
+        // 【0.1.272】CIA 只走安装：「不安装直接跑」那条路会让补丁/本体都以裸文件方式读，
+        // 缺 Secure1、DLC 读不到之类的问题全来自这里，干脆去掉这个选项。
         String[] items = new String[]{
                 "安装并删除源文件（可省 " + mb(Math.max(wantSize, 0)) + "，删了不可恢复）",
-                "仅安装，保留源文件 · 推荐",
-                "不安装，直接按文件运行（会再拷一份到内部）"
+                "仅安装，保留源文件 · 推荐"
         };
         new AlertDialog.Builder(this)
                 .setTitle("安装 " + label)
                 .setItems(items, (dlg, which) -> {
                     if (which == 0) confirmDeleteSource(uri, label, wantSize);
-                    else if (which == 1) start3dsInstall(uri, label, wantSize, false);
-                    else copy3dsAndRun(uri, label, wantSize);
+                    else start3dsInstall(uri, label, wantSize, false);
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -7507,22 +7561,23 @@ public class MainActivity extends Activity {
         return ok3;
     }
 
-    /** 本地 .cia（已经落在磁盘上的那个文件）：同样三选项，只是安装时不用再拷进缓存。 */
+    /** 本地 .cia（已经落在磁盘上的那个文件）：只装，安装时不用再拷进缓存。 */
     private void ask3dsInstallModeForFile(File src, String label) {
         long tid = RomStore.titleIdFor(this, label, src.length());
-        if (is3dsUpdateTitle(tid)) {
-            // 【0.1.272】更新包不给「直接按文件运行」这条路，也不当游戏启动
-            BootTrace.stage(this, "load:3ds 本地更新包（" + String.format("%016X", tid) + "）" + label
-                    + " → 不直接运行");
-            handle3dsUpdateEntry(label, RomStore.installedContentFor(this, label, src.length()),
+        if (tid == 0) tid = RomStore.titleIdFromCia(src);
+        if (classify3dsTitle(tid) != 0) {
+            // 【0.1.272】非本体（补丁/DLC/系统标题）不给「直接按文件运行」这条路，也不当游戏启动
+            int kindFile = classify3dsTitle(tid);
+            BootTrace.stage(this, "load:3ds 本地非本体（kind=" + kindFile + " "
+                    + String.format("%016X", tid) + "）" + label + " → 不直接运行");
+            handle3dsNonBaseEntry(kindFile, tid, label, RomStore.installedContentFor(this, label, src.length()),
                     () -> start3dsInstallFromFile(src, label, false));
             refreshRomText();
             return;
         }
         String[] items = new String[]{
                 "安装并删除源文件（可省 " + mb(src.length()) + "，删了不可恢复）",
-                "仅安装，保留源文件 · 推荐",
-                "不安装，直接按文件运行（会再拷一份到内部）"
+                "仅安装，保留源文件 · 推荐"
         };
         new AlertDialog.Builder(this)
                 .setTitle("安装 " + label)
@@ -7538,11 +7593,8 @@ public class MainActivity extends Activity {
                                         (d, w) -> start3dsInstallFromFile(src, label, false))
                                 .setNeutralButton("取消", null)
                                 .show();
-                    } else if (which == 1) {
-                        start3dsInstallFromFile(src, label, false);
                     } else {
-                        File ins = install3dsIfNeeded(src);
-                        if (ins != null) load3dsDirect(ins, label);
+                        start3dsInstallFromFile(src, label, false);
                     }
                 })
                 .setNegativeButton("取消", null)

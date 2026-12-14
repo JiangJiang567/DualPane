@@ -239,6 +239,17 @@ final class RomStore {
         return null;
     }
 
+    /** 【0.1.272】给 boot-trace 用的记录摘要：排查「更新包没被识别」时才看。 */
+    static String debugRecords(Context context) {
+        StringBuilder sb = new StringBuilder();
+        for (TitleRecord t : installedTitles(context)) {
+            if (sb.length() > 0) sb.append(" ; ");
+            sb.append(t.name).append('|').append(t.size).append('|')
+                    .append(String.format(java.util.Locale.ROOT, "%016X", t.titleId));
+        }
+        return sb.toString();
+    }
+
     /** 【0.1.272】按「名字 + 源大小」取已装标题的 title id；没装过返回 0。 */
     static long titleIdFor(Context context, String name, long size) {
         for (TitleRecord t : installedTitles(context)) {
@@ -247,6 +258,127 @@ final class RomStore {
             return t.titleId;
         }
         return 0L;
+    }
+
+    /**
+     * 【0.1.272】直接从 CIA 文件头读 title id —— 不依赖安装记录。
+     *
+     * 结构：文件头 0x2020（内含证书链 + 票据）→ TMD → 私有 content → meta。
+     * 头部字段：0x00 header_size，0x08 cert_size，0x0C ticket_size；
+     * TMD 里 title id 在 0x1DC（大端 8 字节）。只读 20 字节，不进内存。
+     *
+     * 为什么要这么判：补丁（0004000E…）装过之后，RomStore 里那条记录可能
+     * 因为改名、或装的时候走的是别的路子而缺失（真机实测：动森补丁已装在
+     * 虚拟 SD 卡里，记录里却只有本体）。这时只能信文件自己。
+     */
+    static long titleIdFromCia(java.io.File f) {
+        if (f == null || !f.isFile() || f.length() < 0x3000) return 0L;
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+            byte[] h = new byte[16];
+            raf.seek(0);
+            raf.readFully(h);
+            // 【0.1.272】CIA 头这三项是小端，别按大端读（读错会把 header 读成 0x20200000）
+            long headerSize = le32(h, 0);
+            long certSize = le32(h, 8);
+            long ticketSize = le32(h, 12);
+            long tmd = headerSize + certSize + ticketSize;
+            if (headerSize <= 0 || headerSize > 0x4000 || tmd + 0x1E4 > f.length()) return 0L;
+            byte[] tid = new byte[8];
+            raf.seek(tmd + 0x1DC);
+            raf.readFully(tid);
+            long v = be32(tid, 0) & 0xFFFFFFFFL;      // TMD 里的 title id 是大端
+            v = (v << 32) | (be32(tid, 4) & 0xFFFFFFFFL);
+            return v;
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    /** 同上，但源是 SAF 的 content Uri（用户从文件管理器选进来的那种）。 */
+    static long titleIdFromCiaUri(Context context, android.net.Uri uri) {
+        if (context == null || uri == null) return 0L;
+        try (java.io.InputStream in = context.getContentResolver().openInputStream(uri)) {
+            if (in == null) return 0L;
+            byte[] h = new byte[16];
+            int n = 0;
+            while (n < 16) {
+                int r = in.read(h, n, 16 - n);
+                if (r <= 0) return 0L;
+                n += r;
+            }
+            long headerSize = le32(h, 0);
+            long certSize = le32(h, 8);
+            long ticketSize = le32(h, 12);
+            long tmd = headerSize + certSize + ticketSize;
+            if (headerSize <= 0 || headerSize > 0x4000) return 0L;
+            // InputStream 只能顺序跳：票据+证书就是这几千字节，直接把 tmd+0x1DC 之前的读完扔掉。
+            long need = tmd + 0x1DC - 16;
+            while (need > 0) {
+                long s = in.skip(need);
+                if (s <= 0) {
+                    if (in.read() < 0) return 0L;   // skip 不支持时逐字节退让
+                    s = 1;
+                }
+                need -= s;
+            }
+            byte[] tid = new byte[8];
+            int m = 0;
+            while (m < 8) {
+                int r = in.read(tid, m, 8 - m);
+                if (r <= 0) return 0L;
+                m += r;
+            }
+            long v = be32(tid, 0) & 0xFFFFFFFFL;
+            return (v << 32) | (be32(tid, 4) & 0xFFFFFFFFL);
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static long be32(byte[] b, int off) {
+        return ((b[off] & 0xFFL) << 24) | ((b[off + 1] & 0xFFL) << 16)
+                | ((b[off + 2] & 0xFFL) << 8) | (b[off + 3] & 0xFFL);
+    }
+
+    private static long le32(byte[] b, int off) {
+        return (b[off] & 0xFFL) | ((b[off + 1] & 0xFFL) << 8)
+                | ((b[off + 2] & 0xFFL) << 16) | ((b[off + 3] & 0xFFL) << 24);
+    }
+
+    /**
+     * 【0.1.272】虚拟 SD 卡里按 title id 反查「已经装上了吗」，返回 content 下的 .app 路径。
+     *
+     * 存在的意义：安装记录会丢（补丁那条就丢过），但目录不会骗人。
+     * 非本体（补丁/DLC）提示「已装好、不用再点安装」全靠这个。
+     */
+    static String installedContentByTitleId(Context context, long tid) {
+        if (context == null || tid == 0) return null;
+        java.io.File files = context.getExternalFilesDir(null);
+        java.io.File base = files != null ? files : context.getFilesDir();
+        java.io.File root = new java.io.File(base, "saves/sdmc/Nintendo 3DS");
+        String hi = String.format(java.util.Locale.ROOT, "%08x", tid >>> 32);
+        String lo = String.format(java.util.Locale.ROOT, "%08x", tid & 0xFFFFFFFFL);
+        java.io.File[] systems = root.listFiles();
+        if (systems == null) return null;
+        for (java.io.File sys : systems) {
+            java.io.File[] cards = sys.listFiles();
+            if (cards == null) continue;
+            for (java.io.File card : cards) {
+                java.io.File content = new java.io.File(
+                        new java.io.File(new java.io.File(new java.io.File(card, "title"), hi), lo), "content");
+                if (!content.isDirectory()) continue;
+                java.io.File[] apps = content.listFiles();
+                if (apps != null) {
+                    for (java.io.File a : apps) {
+                        if (a.isFile() && a.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".app")) {
+                            return a.getAbsolutePath();
+                        }
+                    }
+                }
+                return content.getAbsolutePath();   // 目录在但没 .app：也算“装过”
+            }
+        }
+        return null;
     }
 
     /** content 路径 → 用户看到的名字（从库里点进装好的标题时用）。 */
