@@ -3719,6 +3719,9 @@ public class MainActivity extends Activity {
         // 文件已经不在的条目：删无可删，但记录还挂在库里（重复标记也因此一直在），
         // 这里顺手把它们从库里抹掉，否则用户会看到「已删除 0 份」而列表毫无变化。
         java.util.List<RomEntry> staleEntries = new java.util.ArrayList<>();
+        // 【0.1.264】删成功了也要把记录从库里摘掉，否则列表里那个「重复」还在，
+        // 用户看到计数不变会以为没执行（真机 0.1.263 复现：删了 1 份，库仍是 19 款）。
+        java.util.List<RomEntry> removedEntries = new java.util.ArrayList<>();
         for (java.util.List<RomEntry> g : groups) {
             RomEntry keep = pickKeeper(g);
             for (RomEntry e : g) {
@@ -3728,6 +3731,7 @@ public class MainActivity extends Activity {
                     if (e.uri != null && deleteByUri(e.uri)) {
                         deleted++;
                         freed += e.size;
+                        removedEntries.add(e);
                         BootTrace.stage(this, "dedupe: 删除(SAF) " + e.uri);
                     } else {
                         skippedUri++;
@@ -3751,6 +3755,7 @@ public class MainActivity extends Activity {
                     if (got > 0) {
                         deleted++;
                         freed += got;
+                        removedEntries.add(e);
                         BootTrace.stage(this, "dedupe: 卸载标题副本 " + e.path);
                     } else {
                         failed++;
@@ -3761,6 +3766,7 @@ public class MainActivity extends Activity {
                 if (f.delete()) {
                     deleted++;
                     freed += len;
+                    removedEntries.add(e);
                     BootTrace.stage(this, "dedupe: 删除 " + e.path);
                 } else {
                     failed++;
@@ -3768,11 +3774,27 @@ public class MainActivity extends Activity {
                 }
             }
         }
-        if (!staleEntries.isEmpty() && library != null) library.forget(staleEntries);
-        String msg = "已删除 " + deleted + " 份，释放 " + formatSize(freed)
-                + (stale > 0 ? "；清理 " + stale + " 条失效记录（文件已不在）" : "")
-                + (failed > 0 ? "；" + failed + " 份删不掉（可能被别的应用占用）" : "")
-                + (skippedUri > 0 ? "；" + skippedUri + " 份在授权目录里删不掉，需你自己删" : "");
+        if (library != null) {
+            if (!staleEntries.isEmpty()) library.forget(staleEntries);
+            if (!removedEntries.isEmpty()) library.forget(removedEntries);
+        }
+        // 文案按实际情况拼，别再出现「已删除 0 份，释放 大小未知」这种看着像没执行的话。
+        StringBuilder sb = new StringBuilder();
+        if (deleted > 0) sb.append("已删除 ").append(deleted).append(" 份，释放 ").append(formatSize(freed));
+        if (stale > 0) {
+            if (sb.length() > 0) sb.append("；");
+            sb.append("清理 ").append(stale).append(" 条失效记录（文件已不在）");
+        }
+        if (failed > 0) {
+            if (sb.length() > 0) sb.append("；");
+            sb.append(failed).append(" 份删不掉（可能被别的应用占用）");
+        }
+        if (skippedUri > 0) {
+            if (sb.length() > 0) sb.append("；");
+            sb.append(skippedUri).append(" 份在授权目录里删不掉，需你自己删");
+        }
+        if (sb.length() == 0) sb.append("没有可清理的重复副本");
+        String msg = sb.toString();
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
         refreshLibrary(true);
         refreshRomText();
