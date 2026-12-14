@@ -26,7 +26,8 @@ import java.util.regex.Pattern;
  *   用户勾没勾是人工决定，只能由用户改。文件只是来源，导入时：
  *     新条目 → 默认不勾（安全，惊喜全开容易一进去就卡死）；
  *     同名但代码变了 → 只换代码，保留勾选（用户换了新版库不至于白勾一遍）；
- *     文件删了 → 已导入的条目保留（用户可能正靠它通关）。
+ *     来源文件被删/被移走 → 它导进来的条目一起清掉（换库时不会中英两套并排重复）；
+ *     手动粘贴的条目（没有来源）永远不动。
  *
  * 解析是纯文本，不碰内核；usrcheat.dat 是二进制，交给 melonDS 自己的 ARDatabaseDAT
  * （它按游戏码建索引，只解当前这一段，43MB 的库也不会整库进内存）。
@@ -190,11 +191,38 @@ final class CheatImporter {
     // ------------------------------------------------------------------
 
     /**
+     * 导入条目的来源文件是否还在投放目录里（用户换库/删库时用它清掉残留）。
+     * 目录本身不可用（比如 SD 卡没挂上、库根暂时读不到）时一律当作「还在」——
+     * 宁可留着旧条目，也不能因为一次读不到就把用户勾好的金手指删光。
+     */
+    static boolean sourceExists(String src) {
+        if (src == null || src.isEmpty()) return true;       // 手动粘贴条目没有来源，不动
+        int slash = src.indexOf('/');
+        if (slash <= 0) return true;
+        File dir = dropDir(!"nds".equals(src.substring(0, slash)));
+        if (dir == null || !dir.isDirectory()) return true;
+        return new File(dir, src.substring(slash + 1)).isFile();
+    }
+
+    /** 来源文件没了 → 它导进来的条目一起删（换库不重复、删库不残留）。 */
+    private static boolean pruneStale(List<CheatEntry> list) {
+        boolean changed = false;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            CheatEntry e = list.get(i);
+            if (e.source != null && !e.source.isEmpty() && !sourceExists(e.source)) {
+                list.remove(i);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /**
      * 把导入项并进本机库：新条目默认不勾；同名但代码变了只更新代码，保留用户的勾选。
      * 返回 true 表示库有变化（调用方决定要不要回写 json）。
      */
     static boolean merge(List<CheatEntry> list, List<CheatEntry> incoming) {
-        boolean changed = false;
+        boolean changed = pruneStale(list);
         for (CheatEntry in : incoming) {
             CheatEntry hit = null;
             for (CheatEntry e : list) {
