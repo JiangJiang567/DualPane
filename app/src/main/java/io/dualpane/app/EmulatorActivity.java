@@ -211,6 +211,8 @@ public class EmulatorActivity extends Activity {
     private long ndsProbeStart;
     private long ndsProbeSampleAt;
     private boolean ndsProbeDone;
+    /** 【0.1.266】探针判「2x 撑不住」时问用户要不要切 1x 的对话框（只弹一次） */
+    private android.app.AlertDialog ndsTierDlg;
     /** 顶部提示条的临时文案（自动降档等），到点自动回到常规「帧 N」 */
     private String notice;
     private long noticeUntil;
@@ -1168,15 +1170,26 @@ public class EmulatorActivity extends Activity {
      * 异步回拷最多省 1ms，救不回来。所以能不能 2x 只看这台机的 GPU 填充率。
      *
      * 做法：本机第一次跑 NDS 时用 GL 2x 起跑，跳过着色器编译（攒够 3.5 秒样本）后判两次：
-     *   内核 p50 &gt; 14ms 或 fps &lt; 56  → 记「本机只能软 1x」，自动重载一次生效；
+     *   内核 p50 &gt; 14ms 或 fps &lt; 56  → 弹一次「NDS 渲染建议」让用户选（0.1.266 改）；
      *   5 秒时仍合格                    → 记「本机可 2x」，以后都直接 2x，不再测。
      * 渲染器在 loadRom 里建好就换不了，所以降级必须重载（走「重载 ROM」同一条链路）。
+     *
+     * 【0.1.266】为什么不再静默降级：判错一次就把这台设备永久记成「只能软 1x」，
+     * 用户没有现场否决的机会，只能长按设置项清缓存自救。而探针只看首局头几秒，
+     * 首局正逢 CG 解码/首次载图时本来就更慢，误判概率不为零；更常见的是「我就是
+     * 想要 2x 的清晰度、接受 40fps」这种偏好，机器不该替人做。所以：判不合格 →
+     * 报两个具体数字 → 用户点「切到 1x」（重载一次）或「保持 2x」（锁画质优先、不再问）。
      */
     private void ndsAutoProbe() {
         CoreSource c = core;
         if (c == null || !(c instanceof EmulatorCore) || c instanceof Emulator3DS) return;
         if (ndsProbeDone) return;
         if (!NdsAutoTier.armed(this)) return;
+        // 【0.1.266】只有「自动档 + 真在跑 GL」时探测才有意义。少了这两条守卫，
+        // 用户从中途切档再回来时残留的 armed 会让探针在软 1x 上测一次，
+        // 而软 1x 永远 60fps → 把设备误记成「能 2x」，下次自动档又掉回 38fps。
+        if (NdsAutoTier.mode(this) != NdsAutoTier.MODE_AUTO) return;
+        if (EmulatorCore.isNdsSoft()) return;
         long now = SystemClock.uptimeMillis();
         if (ndsProbeStart == 0) {
             // 起点按「第一帧真的出来」算，别把内核初始化/着色器编译算进采样
@@ -1197,18 +1210,17 @@ public class EmulatorActivity extends Activity {
                 || fps10 < NdsAutoTier.PROBE_FPS_LIMIT_10;
         if (tooSlow) {
             ndsProbeDone = true;
-            NdsAutoTier.setTier(this, NdsAutoTier.TIER_SOFT1X);
             NdsAutoTier.setArmed(this, false);
             String why = "内核 " + (coreUs / 1000) + "ms · " + (fps10 / 10.0) + "fps";
             try {
                 CrashLog.note("nds-auto", new RuntimeException(
-                        "本机 2x 撑不住（" + why + "）→ 软 1x" + Thermo.summary()));
+                        "本机 2x 撑不住（" + why + "），交给用户选" + Thermo.summary()));
             } catch (Throwable ignored) {
             }
-            showNotice("NDS 自动档：这台机 2x 只有 " + (fps10 / 10.0) + "fps（内核 "
-                    + (coreUs / 1000) + "ms），已切软渲染 1x，马上自动重载");
-            // 只有降级才需要重载（渲染器载入时定死）；留 2 秒让用户看清这句话
-            ui.postDelayed(this::reloadAfterAutoTier, 2000);
+            // 【0.1.266】这里必须回到 UI 线程再弹框：本方法由 tick 驱动
+            final long fpsArg = fps10;
+            final long coreArg = coreUs;
+            ui.post(() -> showNdsTierAsk(fpsArg, coreArg));
             return;
         }
         if (el >= 5000) {
@@ -1218,6 +1230,61 @@ public class EmulatorActivity extends Activity {
             showNotice("本机 NDS 2x 稳 " + (fps10 / 10.0) + "fps（内核 " + (coreUs / 1000)
                     + "ms），以后都用 2x");
         }
+    }
+
+    /**
+     * 【0.1.266】探针判「这台机 2x 撑不住」后，把选择权交给用户。
+     *
+     * 为什么要问这一次：判错就把设备永久记成 1x，用户没有现场否决的机会，
+     * 只能长按设置项清缓存自救；而首局正逢 CG 解码/首次载图时本来就慢，
+     * 误判概率不为零。更常见的是「我就要 2x 的清晰度、接受 40fps」这种偏好，
+     * 机器不该替人做——两个明确落点，一次点击的成本换一个不会记错的档位。
+     *
+     * 只在首局弹一次：
+     *   切到 1x  → 写 tier=2（以后都软 1x）+ 静默重载一次生效；
+     *   保持 2x  → 模式锁「画质优先」（= 不再探测、不再问），不重载、不掉帧。
+     */
+    private void showNdsTierAsk(long fps10, long coreUs) {
+        if (isFinishing() || isDestroyed()) return;
+        if (ndsTierDlg != null && ndsTierDlg.isShowing()) return;
+        final String fps = String.format(java.util.Locale.US, "%.1f", fps10 / 10.0);
+        final String coreMs = String.valueOf(coreUs / 1000);
+        final String msg = "这台机跑 GL 2x 只有 " + fps + " fps（内核 " + coreMs
+                + " ms），切成软渲染 1x 能回到 60 fps。\n\n"
+                + "2D 文字和贴图不会更清楚也不会更糊（它们本来就按 1x 画），"
+                + "只有 3D 的边缘会软一点。\n\n"
+                + "随时可以在 设置 → 视频 →「NDS 渲染」改回来，长按那里可以重新测一遍。";
+        ndsTierDlg = new android.app.AlertDialog.Builder(this)
+                .setTitle("NDS 渲染建议")
+                .setMessage(msg)
+                .setCancelable(false)
+                .setPositiveButton("切到 1x（推荐）", (d, w) -> {
+                    NdsAutoTier.setTier(this, NdsAutoTier.TIER_SOFT1X);
+                    try {
+                        CrashLog.note("nds-auto", new RuntimeException(
+                                "用户选择：切软 1x（2x 实测 " + fps + "fps / 内核 " + coreMs + "ms）"));
+                    } catch (Throwable ignored) {
+                    }
+                    showNotice("已切软渲染 1x，马上自动重载（几秒黑屏，直接接上次进度）");
+                    ui.postDelayed(this::reloadAfterAutoTier, 1500);
+                })
+                .setNegativeButton("保持 2x", (d, w) -> {
+                    // 「我就要清晰」是明确偏好：模式锁到画质优先，等于记档不再探测
+                    NdsAutoTier.setMode(this, NdsAutoTier.MODE_QUALITY);
+                    // 画质优先按 dp_pref 里的倍率载入，这里按此刻实际生效的倍率写一遍，
+                    // 免得下次载入从别的档位起（用户看到的和下次拿到的必须一致）
+                    int q = EmulatorCore.quality();
+                    getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("qnds", q).apply();
+                    try {
+                        CrashLog.note("nds-auto", new RuntimeException(
+                                "用户选择：保持 GL " + q + "x（实测 " + fps + "fps / 内核 "
+                                        + coreMs + "ms），模式→画质优先"));
+                    } catch (Throwable ignored) {
+                    }
+                    showNotice("已保持 GL " + q + "x：模式锁「画质优先」，"
+                            + "设置 → 视频 →「NDS 渲染」可改回自动");
+                })
+                .show();
     }
 
     /** 自动档判定「这台机吃不住 2x」后重载一次，让软渲染真正生效（同「重载 ROM」链路） */
@@ -3918,6 +3985,10 @@ public class EmulatorActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        // 【0.1.266】渲染建议框是「不许点外面关掉」的，Activity 走了必须自己收掉，
+        // 否则窗口会挂在已销毁的 Activity 上（真机表现为黑屏 + 只能杀进程）
+        if (ndsTierDlg != null && ndsTierDlg.isShowing()) ndsTierDlg.dismiss();
+        ndsTierDlg = null;
         super.onDestroy();
         CrashLog.note("activity-destroy", new RuntimeException(
                 "onDestroy：模拟器页面被销毁 finishing=" + isFinishing()));

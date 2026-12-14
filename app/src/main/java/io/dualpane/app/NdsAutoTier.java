@@ -80,9 +80,16 @@ final class NdsAutoTier {
         p(c).edit().putInt("ndstier", t).putString("ndstierdev", deviceKey()).apply();
     }
 
-    /** 清掉这台机的测量结果（设置页长按）：下次载入 NDS 重新测一遍 */
+    /**
+     * 清掉这台机的测量结果（设置页长按）：下次载入 NDS 重新测一遍。
+     *
+     * 【0.1.266】模式一起退回「自动」。只清档位不致命，但如果用户是在「保持 2x」之后
+     * 长按（那时模式被锁成画质优先），单清档位不会重新探测 —— 提示说「会重新测一遍」
+     * 却测不了。长按的语义就是「我想重新测」，所以顺手把模式也归位。
+     */
     static void clear(Context c) {
-        p(c).edit().remove("ndstier").remove("ndstierdev").remove("ndsarmed").apply();
+        p(c).edit().remove("ndstier").remove("ndstierdev").remove("ndsarmed")
+                .remove("ndsmode").apply();
     }
 
     /**
