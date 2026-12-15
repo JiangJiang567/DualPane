@@ -94,13 +94,7 @@
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
-        <!-- 彩蛋小游戏：内嵌旧单文件 game.html + 虚拟键 + 物理键映射 -->
-        <activity
-            android:name=".MiniGameActivity"
-            android:exported="false"
-            android:screenOrientation="landscape"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+        <!-- 【0.1.278】内置彩蛋小游戏已彻底撤除，MiniGameActivity 不再注册 -->
 
         <!-- 【0.1.239】换渲染后端后的「重启垫片」：刻意放在独立进程 :restart，
              它做前台可见窗口，再替我们把主进程的 MainActivity 拉起来，

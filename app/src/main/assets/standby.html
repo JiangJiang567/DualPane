@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DualPane 待机</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0d10;color:#8b95a1;
+    font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;
+    display:flex;align-items:center;justify-content:center;}
+  .box{text-align:center;padding:24px;max-width:520px}
+  .logo{font-size:26px;font-weight:600;color:#e6e9ef;letter-spacing:.5px}
+  .bar{width:120px;height:3px;margin:18px auto;border-radius:2px;background:#20262e}
+  .bar i{display:block;height:100%;width:40%;border-radius:2px;background:#3b82f6;
+    animation:run 1.6s ease-in-out infinite}
+  @keyframes run{0%{transform:translateX(-40%)}100%{transform:translateX(200%)}}
+  p{margin:6px 0}
+  .hint{color:#5f6b7a;font-size:12px}
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="logo">DualPane</div>
+    <div class="bar"><i></i></div>
+    <p>还没有载入游戏</p>
+    <p class="hint">在下屏菜单选 ROM 或点「继续」，画面会自动接到这块上屏</p>
+  </div>
+</body>
+</html>

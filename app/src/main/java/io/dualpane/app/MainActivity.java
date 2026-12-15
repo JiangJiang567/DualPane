@@ -365,18 +365,8 @@ public class MainActivity extends Activity {
         sec_diag.addView(rowLab);
         dbgAdd(rowLab);
 
-        // 彩蛋小游戏（0.1.81）：已常驻上屏自动开局，这里只提供切屏入口
-        LinearLayout rowEgg = new LinearLayout(this);
-        rowEgg.setOrientation(LinearLayout.HORIZONTAL);
-        rowEgg.setGravity(Gravity.CENTER);
-        rowEgg.addView(button("切到上屏（小游戏）", v -> {
-            if (!showingTop) switchScreen();
-        }));
-        rowEgg.addView(button("切到下屏（菜单）", v -> {
-            if (showingTop) switchScreen();
-        }));
-        sec_diag.addView(rowEgg);
-        dbgAdd(rowEgg);   // 与「主机手柄模式」里的全局上/下屏切换重复，玩家不用看
+        // 【0.1.278】内置小游戏彻底撤除：这里原来放「切到上屏（小游戏）/切到下屏（菜单）」两颗按钮。
+        // 切屏入口在「主机手柄模式」里有全局的一份，这里不再重复摆。
 
         // 界面布局：主副屏怎么摆、单屏时是否铺满高度、接副屏是否自动切
         LinearLayout sec_layout = beginSection(left, "界面布局", "layout");
@@ -794,8 +784,7 @@ public class MainActivity extends Activity {
         topInner.addView(gameWeb, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-        // 0.1.84：原生菜单/说明/排行浮层，压在上屏画面之上
-        buildMgUi();
+        // 【0.1.278】内置小游戏撤除：上屏原来的菜单/说明/排行浮层不再创建。
         topScreen.addView(topInner, new android.widget.FrameLayout.LayoutParams(0, 0));
 
         screenHost = new android.widget.FrameLayout(this);
@@ -1260,43 +1249,12 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new android.webkit.WebViewClient() {
             @Override
             public void onPageFinished(android.webkit.WebView v, String url) {
+                // 【0.1.278】内置小游戏彻底撤除：上屏改成待机页，不再有小游戏那套
+                // 「页面就绪 → 静默开局 → 弹难度」的链路。
                 gameReady = true;
-                // 0.1.84：网页里的菜单/排行/说明改成原生浮层了，这里把网页那三块藏掉，
-                // 免得出现两套菜单（原生一套 + 网页一套）互相打架
-                js("var s=document.createElement('style');"
-                        + "s.textContent='#dp-menu,#dp-scores,#dp-help{display:none!important}';"
-                        + "document.head.appendChild(s);");
-                // 页面里 DP 就绪后自动开局（不要求用户去点）。
-                // 0.1.143：一定带难度。没选过就先弹原生难度选择，不要拿默认档直接开局
-                // —— 以前这里 DP.start() 无参，玩家永远看不到难度选项。
-                // 0.1.144：用户要求「难度每局都要选」，所以每次进页面都弹，不再沿用上次。
-                // 0.1.147：只在「用户真的在上屏」时弹。上次进模拟器后回来，这里无条件弹了
-                // 一个难度框盖在画面上，用户什么都没点就被挡住 —— 改成按切屏时机问。
-                handler.postDelayed(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    mgTierAsked = false;
-                    if (showingTop && uiForeground) {
-                        enterMinigame(false);
-                    } else {
-                        // 用户还在下屏菜单（或已经去了模拟器）：静默开局，副屏照样有画面，
-                        // 但不弹任何窗。真正切到上屏时再问难度。
-                        startMiniGameSilently();
-                    }
-                }, 1200);
             }
         });
-        web.addJavascriptInterface(new GameBridge(), "DPBridge");
-        web.loadUrl("file:///android_asset/minigame/game.html");
-
-        // 副屏：上屏帧源换成小游戏画面。
-        // 注意：这里**不能**直接 attach —— server.start() 还没调用，MjpegServer.current() 是 null。
-        // 真正的挂载在 server.start() 之后由 attachMiniGameSource() 完成。
-        try {
-            RemoteProfile rp = RemoteProfile.get();
-            rp.setFromHost(() -> rp.sid = RemoteProfile.SID_TOP);
-        } catch (Throwable e) {
-            CrashLog.note("minigame-core", e);
-        }
+        web.loadUrl("file:///android_asset/standby.html");
         return web;
     }
 
@@ -1353,13 +1311,7 @@ public class MainActivity extends Activity {
             topScreen.setTranslationZ(1f);
         }
         refreshPadHint();
-        if (showingTop) {
-            // 0.1.147：切到上屏才算「进小游戏」，这时候才问难度（后台刚开的那局先暂停）
-            handler.postDelayed(() -> enterMinigame(true), 60);
-        } else {
-            // 离开上屏就把「问过」清掉，下一局进来还会问（用户的「每局都要选」）
-            mgTierAsked = false;
-        }
+        // 【0.1.278】内置小游戏撤除后，切屏只换层级，不再触发「进小游戏 / 弹难度」。
     }
 
     private void refreshPadHint() {
@@ -8151,10 +8103,8 @@ public class MainActivity extends Activity {
                 CrashLog.note("release-core", e);
             }
         }
-        // 退出游戏回到掌机界面：帧源还原成上屏小游戏，副屏不会停留在测试图案
-        if (server != null && miniCore != null) {
-            attachMiniGameSource();
-        }
+        // 【0.1.278】内置小游戏撤除：退出游戏后不再把上屏帧源还原成小游戏，
+        // 无 ROM 时副屏统一看到 test 桩 / 欢迎页。
     }
 
     /**

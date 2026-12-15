@@ -410,7 +410,7 @@
   let watchTimer = 0;           // 1 秒轮询 /api/state 的定时器
   // 【0.1.277 / #168】进游戏后 WebRTC 断、回落 MJPEG，若 sid 对不上就一直黑屏不重试。
   // 这里用主机 /api/state 的 frames 做看门狗：载了 ROM 还连续 12 秒没有新帧就强制重开流，最多 3 次。
-  let lastHostFrames = -1, stallSec = 0, stallTries = 0;
+  let lastHostFrames = -1, stallSec = 0, stallTries = 0, clientStallSec = 0;
 
   function setHud(t) { hud.textContent = t; }
 
@@ -887,6 +887,7 @@
   }
 
   async function connect() {
+    try {
     const degraded = localStorage.getItem('dp.degraded') === '1';
     // 【0.1.218】auto 一律先试 WebRTC（双屏也试：主机给每块屏各开一路会话）。
     // 以前「多槽就走 MJPEG」等于 3DS 双屏永远不试 RTC，是"要点协议"的另一半原因。
@@ -895,14 +896,27 @@
       + ' slots=' + slots.length + ' sid0=' + (slots[0] ? slots[0].sid : '-'));
     if (want === 'rtc') {
       setHud('协商中…');
-      const ok = await startRtc();
-      if (!ok) { scheduleFallback('WebRTC 协商失败', true); return; }
+      // 【0.1.278 / #168】真机实测：ROM 载入后重连的那次 startRtc() 会一直挂着不返回
+      // （客户端日志只停在 "connect … want=rtc"，主机侧压根没收到新的流请求），
+      // 于是既不出画、也永远走不到降级分支。这里给协商加 8 秒硬超时，超时按失败处理，
+      // 直接降级到 MJPEG（MJPEG 是纯 HTTP，实测新连接能被主机正常接住）。
+      const ok = await Promise.race([
+        startRtc(),
+        new Promise(function (r) { setTimeout(function () { r(false); }, 8000); }),
+      ]);
+      if (!ok) { pushLog('rtc 协商 8s 超时 → 降级 MJPEG'); scheduleFallback('WebRTC 协商超时', true); return; }
       rtcStartedAt = Date.now();
       rtcFrames = 0;
     } else {
       startMjpeg();
     }
     paintQuick();
+    } catch (e) {
+      // 【0.1.278 / #168】ROM 载入后 startRtc 会抛异常（不是返回 false），以前这个异常
+      // 直接把整个看门狗 tick 打死，既不出画也不降级，表现就是 clients 永远 0。
+      pushLog('connect 异常：' + (e && e.message ? e.message : e) + ' → 降级 MJPEG');
+      scheduleFallback('connect 异常', true);
+    }
   }
 
   // ---------- 模式 ----------
@@ -1837,26 +1851,38 @@
         paintQuick();
         showConnBanner(hubOn ? '中枢模式：电视请在浏览器打开 /emu' : '中枢模式已关');
       }
-      // 【0.1.277 / #168】看门狗：已载 ROM 但主机 12 秒没出新帧（sid 对不上 / 会话死掉），
-      // 强制重开一次流；最多连续 3 次，出帧后自动复位，避免死循环。
+      // 【0.1.277/0.1.278 / #168】看门狗：已载 ROM 时，(a) 副屏一条连接都没有持续 6 秒，
+      // 或 (b) 主机 12 秒没出新帧（sid 对不上 / 会话死掉），都强制重开一次流；
+      // 最多连续 5 次，出帧后自动复位，避免死循环。
       const hf = s.frames | 0;
+      const noClient = !!(romLoaded && (s.clients | 0) === 0);
       if (hf !== lastHostFrames) {
         lastHostFrames = hf;
         stallSec = 0;
         stallTries = 0;
-      } else if (romLoaded) {
-        stallSec++;
-        if (stallSec >= 12 && stallTries < 3) {
-          stallSec = 0;
-          stallTries++;
-          pushLog('主机 12s 无新帧（' + activeProto + '）→ 重开流 #' + stallTries);
-          try {
-            await loadScreens();
-            layoutSlots();
-            stopStreams();
-            await connect();
-          } catch (_) {}
+      }
+      if (noClient) clientStallSec++; else { clientStallSec = 0; stallTries = 0; }
+      if (romLoaded && !noClient) stallSec++;
+      const needReset = (noClient && clientStallSec >= 6) || (romLoaded && stallSec >= 12);
+      if (needReset && stallTries < 5) {
+        stallSec = 0;
+        clientStallSec = 0;
+        stallTries++;
+        // 【0.1.278 / #168】RTC 屡次连上却一帧都没有（主机侧压根没建流）时，用 MJPEG 兜底：
+        // MJPEG 是纯 HTTP，实测新连接能被主机正常接住。不这样锁，就会一直在
+        // 「connect(want=rtc) → 重置 rtcStartedAt → 12s 计时永远到不了」里空转。
+        if (stallTries >= 2) {
+          try { localStorage.setItem('dp.degraded', '1'); } catch (_) {}
+          pushLog('RTC 屡次无帧 → 锁定 MJPEG');
         }
+        pushLog('看门狗触发（' + activeProto + '，clients=' + (s.clients | 0)
+          + '）→ 重开流 #' + stallTries);
+        try {
+          await loadScreens();
+          layoutSlots();
+          stopStreams();
+          await connect();
+        } catch (_) {}
       }
       if (now === romLoaded) return;
       romLoaded = now;
@@ -1864,14 +1890,20 @@
         // 【0.1.277 / #168】进游戏瞬间 kernel 还报 "-"，这时 loadScreens 拿到的是默认/旧 sid
         // （nds.top），主机根本没有这条流 → 一直黑屏、clients=0，而且再也不重试。
         // 先等 kernel 定型（最多 6 秒），拿到真 sid 再挂流。
-        for (let t = 0; t < 15; t++) {
-          const s2 = await readState();
-          if (s2 && s2.kernel) {
-            lastKernel = s2.kernel;
-            break;
-          }
-          await new Promise(function (r) { setTimeout(r, 400); });
+        // 【0.1.278 / #168】真机实测：从 test 桩切到 ROM 时那次重连根本没成立（clients=0、
+        // frames 冻住、再也不回来），靠 /api/state.kernel 判定不可行（3DS 载入几十秒一直是空串）。
+        // 改成直接轮询 /api/screens：等它不再返回 test 桩（内核真把 3ds.*/nds.* 注册上来）再挂流，最多 20 秒。
+        let got = false;
+        for (let t = 0; t < 12; t++) {
+          try {
+            const r = await fetch('/api/screens?t=' + Date.now(), { cache: 'no-store' });
+            const d = await r.json();
+            const arr = (d && d.screens) || [];
+            if (d && !d.stub && arr.length && arr[0].sid !== 'test') { screens = arr; got = true; break; }
+          } catch (_) {}
+          await new Promise(function (r) { setTimeout(r, 500); });
         }
+        pushLog('ROM 载入：屏幕清单' + (got ? '已就绪' : '仍为 test 桩（超时）'));
         // 【0.1.213】载入这一刻 core 才就绪：先重拉屏幕清单，再决定挂哪几条流
         await loadScreens();
         // 【0.1.219】载入后就重建流：以前靠 bootLocal 预热的那两条连接（还挂着旧 sid），
