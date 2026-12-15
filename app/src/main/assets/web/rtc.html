@@ -408,6 +408,9 @@
   let lastKernel = '';          // 【0.1.213】上次看到的内核名，用来发现 NDS↔3DS 切换
   let hubOn = false;            // 【0.1.207】主机处于中枢模式：它不跑游戏，电视自己跑，页面只给提示
   let watchTimer = 0;           // 1 秒轮询 /api/state 的定时器
+  // 【0.1.277 / #168】进游戏后 WebRTC 断、回落 MJPEG，若 sid 对不上就一直黑屏不重试。
+  // 这里用主机 /api/state 的 frames 做看门狗：载了 ROM 还连续 12 秒没有新帧就强制重开流，最多 3 次。
+  let lastHostFrames = -1, stallSec = 0, stallTries = 0;
 
   function setHud(t) { hud.textContent = t; }
 
@@ -1834,9 +1837,41 @@
         paintQuick();
         showConnBanner(hubOn ? '中枢模式：电视请在浏览器打开 /emu' : '中枢模式已关');
       }
+      // 【0.1.277 / #168】看门狗：已载 ROM 但主机 12 秒没出新帧（sid 对不上 / 会话死掉），
+      // 强制重开一次流；最多连续 3 次，出帧后自动复位，避免死循环。
+      const hf = s.frames | 0;
+      if (hf !== lastHostFrames) {
+        lastHostFrames = hf;
+        stallSec = 0;
+        stallTries = 0;
+      } else if (romLoaded) {
+        stallSec++;
+        if (stallSec >= 12 && stallTries < 3) {
+          stallSec = 0;
+          stallTries++;
+          pushLog('主机 12s 无新帧（' + activeProto + '）→ 重开流 #' + stallTries);
+          try {
+            await loadScreens();
+            layoutSlots();
+            stopStreams();
+            await connect();
+          } catch (_) {}
+        }
+      }
       if (now === romLoaded) return;
       romLoaded = now;
       if (now) {
+        // 【0.1.277 / #168】进游戏瞬间 kernel 还报 "-"，这时 loadScreens 拿到的是默认/旧 sid
+        // （nds.top），主机根本没有这条流 → 一直黑屏、clients=0，而且再也不重试。
+        // 先等 kernel 定型（最多 6 秒），拿到真 sid 再挂流。
+        for (let t = 0; t < 15; t++) {
+          const s2 = await readState();
+          if (s2 && s2.kernel) {
+            lastKernel = s2.kernel;
+            break;
+          }
+          await new Promise(function (r) { setTimeout(r, 400); });
+        }
         // 【0.1.213】载入这一刻 core 才就绪：先重拉屏幕清单，再决定挂哪几条流
         await loadScreens();
         // 【0.1.219】载入后就重建流：以前靠 bootLocal 预热的那两条连接（还挂着旧 sid），
