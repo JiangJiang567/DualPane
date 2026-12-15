@@ -1336,6 +1336,10 @@ extern u32 gDpIrTxn;
 static void ndsCpuProbe(const jint* top, u32 frame, bool force = false)
 {
     if (!gNds) return;
+    // 【0.1.275】周期性 6 行 cpu-probe（0.1.161 起的 FF3 取证残留）改为 ndsprobe 门控：
+    // 每 600 帧无条件落 6 行，一局下来 native-stage 尾部窗口全是它，真发现场反而读不到。
+    // force=true（Java 侧单帧超时强制抓现场）不受门控，那条真的是要现场的时候才来。
+    if (!force && !melonDS::gDualPaneProbe) return;
     static u32 nextAt = 300;
     if (!force && frame < nextAt) return;
 
@@ -1630,7 +1634,9 @@ static void dpFreezeWatch(const jint* top, u32 frame)
                           (unsigned)r10h, (unsigned)hc4, (unsigned)hc8, (unsigned)hcc,
                           (unsigned)(hcc - (hc4 - hc8)),
                           (unsigned)gNds->ARM9.R[1], (unsigned)gNds->ARM9.R[2], r7h);
-            nstage(bh);
+            // 【0.1.275】心跳/音频环两条改为 ndsprobe 门控：FF3 自旋归因已收口（#77），
+            // 常驻每 5 秒一行只会把 native-stage 尾部窗口刷满，排查别的 ROM 时反而盖掉现场。
+            if (melonDS::gDualPaneProbe) nstage(bh);
             {
                 char sh2[220];
                 std::snprintf(sh2, sizeof(sh2),
@@ -1639,14 +1645,14 @@ static void dpFreezeWatch(const jint* top, u32 frame)
                               (unsigned)melonDS::gDpSpinNonZero9, (unsigned)melonDS::gDpSpinNonZeroMin9,
                               (unsigned)melonDS::gDpSpinZeroC4, (unsigned)melonDS::gDpSpinZeroC8,
                               (unsigned)melonDS::gDpSpinZeroCC);
-                nstage(sh2);
+                if (melonDS::gDualPaneProbe) nstage(sh2);
             }
 
             // 【0.1.223-dev】一次性把 FF3 自旋附近的 JIT 块（native 代码）落盘，供离线反汇编定位编错的那条
             {
                 static bool jitDumped = false;
                 const u32 pc9h = (u32)gNds->ARM9.R[15];
-                if (!jitDumped && pc9h >= 0x0206E000u && pc9h < 0x0206E800u)
+                if (melonDS::gDualPaneProbe && !jitDumped && pc9h >= 0x0206E000u && pc9h < 0x0206E800u)
                 {
                     jitDumped = true;
                     if (FILE* f = fopen("/storage/emulated/0/DualPane/jitblock.bin", "wb"))
@@ -1880,7 +1886,9 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
         }
         // 【0.1.223-dbg】逐帧音频环轨迹：从开机一直记到卡死，看「已填」是慢慢爬满
         // 还是一次越界。每 4 帧一行，只记前 900 帧（约 15 秒，覆盖片头 CG）。
-        if (gFrame + (u32)i < 900 && ((gFrame + (u32)i) % 4) == 0)
+        // 【0.1.275】同样改 ndsprobe 门控：原来是「每 4 帧一行、前 900 帧（约 15 秒）」
+        // 无条件落盘，每个 ROM 一开机就先刷 150+ 行，把载入阶段的真实现场挤到窗口外。
+        if (melonDS::gDualPaneProbe && gFrame + (u32)i < 900 && ((gFrame + (u32)i) % 4) == 0)
         {
             const u32 ctx = (u32)gNds->ARM9.R[10];
             if (ctx >= 0x02000000u && ctx < 0x03000000u)

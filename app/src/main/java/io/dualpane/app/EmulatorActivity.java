@@ -970,17 +970,12 @@ public class EmulatorActivity extends Activity {
                     + " 下像素=" + px1[0] + "," + px1[1] + "," + px1[2] + "," + px1[3]
                     + " 下位图=" + (bb == null ? "-" : bb.getWidth() + "x" + bb.getHeight());
             // 【0.1.190】节流：几何没变就不逐次写（原来一次重排一行，5 分钟就能把尾部窗口占满）
-            long nowMs = android.os.SystemClock.uptimeMillis();
-            if (note.equals(lastLayoutNote)) {
-                layoutNoteDup++;
-                if (nowMs - layoutNoteMs >= 5000) {
-                    layoutNoteMs = nowMs;
-                    EmulatorCore.stageNote(note + " | 同上 ×" + layoutNoteDup);
-                }
-            } else {
+            // 【0.1.275】几何没变就完全不写：0.1.190 的「每 5 秒补一条 同上 ×N」已撤。
+            // 那条心跳只为确认「还在重排」，但一局下来能把尾部窗口刷成几十条同样的行，
+            // 真正要看的发布现场（GL 就绪 / 冻结 / 掉帧）反而被挤掉。
+            if (!note.equals(lastLayoutNote)) {
                 lastLayoutNote = note;
                 layoutNoteDup = 0;
-                layoutNoteMs = nowMs;
                 EmulatorCore.stageNote(note);
             }
         } catch (Throwable ignored) {
