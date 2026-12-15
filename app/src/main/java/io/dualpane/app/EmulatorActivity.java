@@ -2656,6 +2656,12 @@ public class EmulatorActivity extends Activity {
         });
         addQuickRow(aspectBtn);
 
+        // 【0.1.276】一键归位也放第一层：布局这一组的三颗（布局 / 布局调整 / 画幅）都在眼前，
+        // 拖歪了不必再翻进「布局调整 → 屏幕与按键」，点这颗就回出厂默认（带确认框）。
+        TextView resetLayoutBtn = quickItem("↺", "恢复初始布局", "按键 + 上下屏回默认");
+        resetLayoutBtn.setOnClickListener(v -> confirmResetLayout(0));
+        addQuickRow(resetLayoutBtn);
+
         // 【0.1.259】调试项单独成组，平时整组隐藏（长按 ⚙ 才露出来）
         if (!debugRows.isEmpty()) {
             debugGroup = quickGroup("调试");
@@ -3024,6 +3030,9 @@ public class EmulatorActivity extends Activity {
         LinearLayout row3 = row();
         row3.addView(pbtn(layoutMode ? "拖动微调 开" : "拖动微调", layoutMode, () -> toggleLayoutMode()));
         row3.addView(pbtn("按键设置", false, () -> showPanel(3)));
+        // 【0.1.276】一键归位：拖歪/拖丢之后不用再翻两级面板找「位置复位」，
+        // 就在摆位置的这一行点一下，确认后按键与上下屏框一起回出厂默认。
+        row3.addView(pbtn("归位", false, () -> confirmResetLayout(1)));
         panelBody.addView(row3);
 
         // 【0.1.174】触摸坐标显示：NDS 起名/菜单点不准时，用它一次定位是「映射偏了」还是「游戏没响应」。
@@ -3368,12 +3377,11 @@ public class EmulatorActivity extends Activity {
         panelBody.addView(r2);
 
         // 位置复位 / 导出：低频，放最后一行
+        // 【0.1.276】原来这颗「位置复位」只清按键（`AdjustBus.resetKeys()`），
+        // 屏幕框拖歪了还是得回上一级按「全部复位」。现在并成一颗「归位」，
+        // 语义 = 按键 + 上下屏框全复位，且加确认框，避免误点一次清光。
         LinearLayout r3 = row();
-        r3.addView(pbtn("位置复位", false, () -> {
-            AdjustBus.resetKeys();
-            applyKeyOverrides();
-            showPanel(3);
-        }));
+        r3.addView(pbtn("归位（按键+屏）", false, () -> confirmResetLayout(3)));
         r3.addView(pbtn("导出按键布局", false, () -> exportKeys()));
         panelBody.addView(r3);
 
@@ -3393,6 +3401,34 @@ public class EmulatorActivity extends Activity {
     private void rotateAllKeys(int deg) {
         keyPad.rotateAll(deg);
         if (dirLabels != null) dirLabels.invalidate();
+    }
+
+    /**
+     * 【0.1.276】一键归位：虚拟按键的位置/旋转 + 上下屏矩形/比例/朝向，一起恢复出厂默认。
+     *
+     * 为什么加这一颗：开着「拖动微调」时很容易把某颗键拖出画面或压住另一颗，
+     * 原来只能进两级面板找「位置复位」，而那颗只清按键、不动屏幕框；
+     * 屏框被拖歪时又得再上一层点「全部复位」，而且两颗都不带确认，误点就清空。
+     * 现在布局面板与按键设置面板各一颗，走同一个确认框，确认后当场重排并写盘
+     * （`AdjustBus.save`），重启/换 ROM 回来仍是默认。
+     *
+     * @param backTo 归位后回到哪一级面板：布局=1，按键设置=3
+     */
+    private void confirmResetLayout(int backTo) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("恢复初始布局")
+                .setMessage("把按键位置/旋转和上下屏框都恢复出厂默认？\n"
+                        + "当前调好的差异会丢失；游戏存档与进度不受影响。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("恢复", (d, w) -> {
+                    AdjustBus.resetAll();
+                    layoutScreens();
+                    applyKeyOverrides();
+                    AdjustBus.save(this);
+                    toast("已恢复初始布局");
+                    showPanel(backTo);
+                })
+                .show();
     }
 
     private LinearLayout row() {
