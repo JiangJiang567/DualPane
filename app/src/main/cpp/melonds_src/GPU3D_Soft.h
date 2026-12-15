@@ -476,6 +476,10 @@ private:
     u32 DepthBuffer[BufferSize * 2];
     u32 AttrBuffer[BufferSize * 2];
 
+    // 【DP-A】雾专用深度：始终是「Z 模式深度」。W 缓冲模式下 DepthBuffer 存的是 W，
+    // 用它查雾表会饱和（灵魂轨迹 CG 的浅蓝实心块），所以雾改读这张。
+    u32 FogZBuffer[BufferSize * 2];
+
     // attribute buffer:
     // bit0-3: edge flags (left/right/top/bottom)
     // bit4: backfacing flag

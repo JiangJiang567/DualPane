@@ -41,6 +41,16 @@ extern bool gDualPaneDepthEqStrict;
 extern bool gDualPaneNoFog;
 extern bool gDualPaneNoEdge;
 extern int gDualPaneFogDebug;
+#include <sys/system_properties.h>
+extern int gDualPaneUvDbg;
+// 【0.1.274-C】#163 几何/贴图侧：顶点属性插值口径。
+//   1 = 仿射（屏幕线性）= NDS 硬件与软渲染的语义；
+//   0 = 上游写法（透视校正，等价于现在的 fpos.xyz *= fpos.w）。
+// 默认 1，可用 `adb shell setprop debug.dualpane.ndsaffine 0` 回到旧行为做 A/B。
+extern int gDualPaneAffine;
+// 【0.1.274-C 诊断】大面片贴图探针（默认 0）
+extern int gDualPaneBigPoly;
+extern int gDualPaneBigPolyLines;
 // 【0.1.250】诊断探针总开关（定义在 jni_bridge.cpp，默认 0 = 不跑任何探针）
 extern int gDualPaneProbe;
 // jni_bridge.cpp 里的阶段日志（写 native-stage.txt，日志页可见）
@@ -97,7 +107,7 @@ bool GLRenderer3D::BuildRenderShader(bool wbuffer)
     bool ret = OpenGL::CompileVertexFragmentProgram(prog,
         vsbuf, fsbuf,
         shadername,
-        {{"vPosition", 0}, {"vColor", 1}, {"vTexcoord", 2}, {"vPolygonAttr", 3}},
+        {{"vPosition", 0}, {"vColor", 1}, {"vTexcoord", 2}, {"vPolygonAttr", 3}, {"vFogZ", 4}},
         {{"oColor", 0}, {"oAttr", 1}});
 
     if (!ret) return DPGLFAIL("init");
@@ -128,7 +138,22 @@ void GLRenderer3D::UseRenderShader(bool wbuffer)
 
     RenderModeULoc = glGetUniformLocation(RenderShader[flags], "uRenderMode");
     UvDbgULoc = glGetUniformLocation(RenderShader[flags], "uDualDbg");
-    if (UvDbgULoc >= 0) glUniform1i(UvDbgULoc, gDualPaneFogDebug);
+        // 【0.1.274-D】贴图诊断档：每 ~30 次程序切换重读一次属性，真机可免重启切档
+    {
+        static int uvchk = 0;
+        if (uvchk <= 0)
+        {
+            char pv[16] = {0};
+            __system_property_get("debug.dualpane.ndsuvdbg", pv);
+            if (pv[0] >= '0' && pv[0] <= '7') gDualPaneUvDbg = pv[0] - '0';
+            uvchk = 30;
+        }
+        uvchk--;
+    }
+    if (UvDbgULoc >= 0) glUniform1i(UvDbgULoc, gDualPaneUvDbg ? gDualPaneUvDbg : ((gDualPaneFogDebug == 2) ? 2 : 0)); // 【0.1.274-D】贴图诊断档优先，其次沿用「看纹理」
+    // 【0.1.274-C】插值口径（每次切程序都设一遍，避免着色器重链后残留旧值）
+    AffineULoc = glGetUniformLocation(RenderShader[flags], "uAffine");
+    if (AffineULoc >= 0) glUniform1i(AffineULoc, gDualPaneAffine ? 1 : 0);
 }
 
 void SetupDefaultTexParams(GLuint tex)
@@ -289,13 +314,16 @@ bool GLRenderer3D::Init()
     glGenVertexArrays(1, &VertexArrayID);
     glBindVertexArray(VertexArrayID);
     glEnableVertexAttribArray(0); // position
-    glVertexAttribIPointer(0, 4, GL_UNSIGNED_SHORT, 7*4, (void*)(0));
+    glVertexAttribIPointer(0, 4, GL_UNSIGNED_SHORT, 8*4, (void*)(0));
     glEnableVertexAttribArray(1); // color
-    glVertexAttribIPointer(1, 4, GL_UNSIGNED_BYTE, 7*4, (void*)(2*4));
+    glVertexAttribIPointer(1, 4, GL_UNSIGNED_BYTE, 8*4, (void*)(2*4));
     glEnableVertexAttribArray(2); // texcoords
-    glVertexAttribIPointer(2, 2, GL_SHORT, 7*4, (void*)(3*4));
+    glVertexAttribIPointer(2, 2, GL_SHORT, 8*4, (void*)(3*4));
     glEnableVertexAttribArray(3); // attrib
-    glVertexAttribIPointer(3, 3, GL_UNSIGNED_INT, 7*4, (void*)(4*4));
+    glVertexAttribIPointer(3, 3, GL_UNSIGNED_INT, 8*4, (void*)(4*4));
+    // 【DP-A】Z 模式深度（24 位）单独一条通道，雾只吃它
+    glEnableVertexAttribArray(4);
+    glVertexAttribIPointer(4, 1, GL_UNSIGNED_INT, 8*4, (void*)(7*4));
 
     glGenBuffers(1, &IndexBufferID);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, IndexBufferID);
@@ -392,7 +420,8 @@ void GLRenderer3D::SetRenderSettings(int scale, bool betterpolygons) noexcept
     glBindTexture(GL_TEXTURE_2D, DepthBufferTex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, ScreenW, ScreenH, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, NULL);
     glBindTexture(GL_TEXTURE_2D, AttrBufferTex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, ScreenW, ScreenH, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+    // 【DP-A】RGB → RGBA：A 通道存雾密度（1 - 密度），必须真占一个字节
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ScreenW, ScreenH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 
     GLenum fbassign[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
 
@@ -531,6 +560,10 @@ u32* GLRenderer3D::SetupVertex(const Polygon* poly, int vid, const Vertex* vtx, 
     *vptr++ = vtxattr | (zshift << 16);
     *vptr++ = texlayer;
     *vptr++ = TextureWidth(poly->TexParam) | (TextureHeight(poly->TexParam) << 16);
+    // 【DP-A v3】第 8 个字：喂给雾的「深度」，与软渲染 FogZBuffer 同一口径 —— 也就是 FinalFogZ：
+    // W 缓冲多边形里它是硬件深度缓冲里的归一化 W（0..0xFFFF），Z 缓冲里是 Z 公式值。
+    // 早期版本分别试过 FinalFogZ 纯 Z 公式（恒饱和）与 FinalZ 原始 W（跨屏出楔形渐变），都不对。
+    *vptr++ = (u32)poly->FinalFogZ[vid];
 
     return vptr;
 }
@@ -547,6 +580,11 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
     u32 curtexpal = 0;
     GLuint curtexid = 0;
     u32 curtexlayer = (u32)-1;
+
+    // 【0.1.274-C 诊断】本帧「最大面片」的候选（每帧只打一行，最多 400 行）
+    Polygon* bigPoly = nullptr;
+    s32 bigArea = -1;
+    u32 bigTexID = 0, bigTexLayer = 0, bigTexPal = 0, bigTexParam = 0;
 
     for (int i = 0; i < npolys; i++)
     {
@@ -633,6 +671,23 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
         rp->TexLayer = curtexlayer;
         rp->TexRepeat = (poly->TexParam >> 16) & 0xF;
 
+        // 【0.1.274-C 诊断】记下本帧面积最大的面片（贴图/UV/顶点色全打印）
+        if (gDualPaneBigPoly && poly->NumVertices >= 3)
+        {
+            s32 minx = 9999, maxx = -9999, miny = 9999, maxy = -9999;
+            for (u32 j = 0; j < poly->NumVertices; j++)
+            {
+                s32 vx = poly->Vertices[j]->FinalPosition[0];
+                s32 vy = poly->Vertices[j]->FinalPosition[1];
+                if (vx < minx) minx = vx;
+                if (vx > maxx) maxx = vx;
+                if (vy < miny) miny = vy;
+                if (vy > maxy) maxy = vy;
+            }
+            s32 area = (maxx - minx) * (maxy - miny);
+            if (area > bigArea) { bigArea = area; bigPoly = poly; bigTexID = curtexid; bigTexLayer = curtexlayer; bigTexPal = texpal; bigTexParam = texparam; }
+        }
+
         // assemble vertices
         if (poly->Type == 1) // line
         {
@@ -685,7 +740,24 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
         {
             rp->PrimType = GL_TRIANGLES;
 
-            if (!BetterPolygons)
+            // 【0.1.274-F】上游 BetterPolygons 的「加中心顶点 + 扇形拆分」在铺满屏的
+            // 大面片（灵魂轨迹片头 CG 的整屏云层）上会把 UV 插值拆坏：屏幕上表现为
+            // 三角楔形分区的拉丝/直边色块（档 7 每块梯度恒定即为证据）。上游注释也写着
+            // 「拆大面片时这个误差没消掉」。故大面片退回朴素扇形，小面片仍走优化路径。
+            s32 pbMinX = 9999, pbMaxX = -9999, pbMinY = 9999, pbMaxY = -9999;
+            for (u32 j = 0; j < poly->NumVertices; j++)
+            {
+                s32 vx = poly->Vertices[j]->FinalPosition[0];
+                s32 vy = poly->Vertices[j]->FinalPosition[1];
+                if (vx < pbMinX) pbMinX = vx;
+                if (vx > pbMaxX) pbMaxX = vx;
+                if (vy < pbMinY) pbMinY = vy;
+                if (vy > pbMaxY) pbMaxY = vy;
+            }
+            const s32 pbBigSide = 64 * ScaleFactor;
+            bool pbBig = ((pbMaxX - pbMinX) >= pbBigSide) && ((pbMaxY - pbMinY) >= pbBigSide);
+
+            if (!BetterPolygons || pbBig)
             {
                 // regular triangle-splitting
 
@@ -716,6 +788,7 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
                 u32 cX = 0, cY = 0;
                 float cZ = 0;
                 float cW = 0;
+                float cFogZ = 0; // 【DP-A】中心顶点的 Z 模式深度（雾用）
 
                 float cR = 0, cG = 0, cB = 0;
                 float cS = 0, cT = 0;
@@ -727,34 +800,37 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
                     cX += vtx->HiresPosition[0];
                     cY += vtx->HiresPosition[1];
 
-                    float fw = (float)poly->FinalW[j] * poly->NumVertices;
-                    cW += 1.0f / fw;
+                    // 【0.1.274-E】NDS 硬件是「屏幕线性（仿射）」插值，中心顶点必须按
+                    // 算术平均取，不能用 1/w 透视加权：加权会让中心点的 UV/色/深度
+                    // 跟它的屏幕位置不自洽，把大面片拆成一圈扇形子三角形之后，每个
+                    // 三角形的 UV 梯度都不一样，画出来就是「扇形拉丝」
+                    // （灵魂轨迹 CG 里铺满屏的大云层就是这个）。
+                    cW += (float)poly->FinalW[j];
+                    cZ += (float)poly->FinalZ[j];
+                    cFogZ += (float)poly->FinalFogZ[j];
 
-                    if (poly->WBuffer) cZ += poly->FinalZ[j] / fw;
-                    else               cZ += poly->FinalZ[j];
+                    cR += (float)(vtx->FinalColor[0] >> 1);
+                    cG += (float)(vtx->FinalColor[1] >> 1);
+                    cB += (float)(vtx->FinalColor[2] >> 1);
 
-                    cR += (vtx->FinalColor[0] >> 1) / fw;
-                    cG += (vtx->FinalColor[1] >> 1) / fw;
-                    cB += (vtx->FinalColor[2] >> 1) / fw;
-
-                    cS += vtx->TexCoords[0] / fw;
-                    cT += vtx->TexCoords[1] / fw;
+                    cS += (float)vtx->TexCoords[0];
+                    cT += (float)vtx->TexCoords[1];
                 }
 
                 cX /= poly->NumVertices;
                 cY /= poly->NumVertices;
+                cW /= poly->NumVertices;
+                cZ /= poly->NumVertices;
+                cFogZ /= poly->NumVertices;
+                cR /= poly->NumVertices;
+                cG /= poly->NumVertices;
+                cB /= poly->NumVertices;
+                cS /= poly->NumVertices;
+                cT /= poly->NumVertices;
 
-                cW = 1.0f / cW;
-
-                if (poly->WBuffer) cZ *= cW;
-                else               cZ /= poly->NumVertices;
-
-                cR *= cW;
-                cG *= cW;
-                cB *= cW;
-
-                cS *= cW;
-                cT *= cW;
+                // 【DP-A】中心顶点的 Z 模式深度收敛到合法区间
+                if (cFogZ < 0.0f) cFogZ = 0.0f;
+                else if (cFogZ > 16777215.0f) cFogZ = 16777215.0f;
 
                 cX = (cX * ScaleFactor) >> 4;
                 cY = (cY * ScaleFactor) >> 4;
@@ -779,6 +855,7 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
                 *vptr++ = vtxattr | (zshift << 16);
                 *vptr++ = curtexlayer;
                 *vptr++ = TextureWidth(texparam) | (TextureHeight(texparam) << 16);
+                *vptr++ = (u32)cFogZ; // 【DP-A】第 8 个字：Z 模式深度（雾用）
 
                 vidx++;
 
@@ -840,8 +917,8 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
                 if (maxx < 180 || p->NumVertices < 3) continue;
 
                 u32 vfirst = IndexBuffer[polygons[i].IndicesOffset];
-                u32 layer = VertexBuffer[(vfirst) * 7 + 5];
-                u32 wh    = VertexBuffer[(vfirst) * 7 + 6];
+                u32 layer = VertexBuffer[(vfirst) * 8 + 5];
+                u32 wh    = VertexBuffer[(vfirst) * 8 + 6];
                 char VL[220];
                 int ll = std::snprintf(VL, sizeof(VL),
                     "NDS3D 右带顶点: i%d nv%u a%06X r%X L%05X T%dx%d xy:",
@@ -851,7 +928,7 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
                 {
                     u32 vv = vfirst + v;
                     ll += std::snprintf(VL + ll, sizeof(VL) - ll, " %d/%d",
-                                        p->Vertices[v]->FinalPosition[0], (int)(short)VertexBuffer[vv * 7 + 3]);
+                                        p->Vertices[v]->FinalPosition[0], (int)(short)VertexBuffer[vv * 8 + 3]);
                 }
                 dp_stage_line(VL);
                 printed++;
@@ -860,6 +937,37 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
             std::snprintf(BL, sizeof(BL), "NDS3D 批次: nv=%d idx=%d edge=%d", vidx, iidx, (int)(eidx - EdgeIndicesOffset));
             dp_stage_line(BL);
         }
+    }
+
+    // 【0.1.274-C 诊断】本帧最大面片一行：texparam/尺寸/alpha/每顶点 (x,y,u,v,色)
+    if (gDualPaneBigPoly && bigPoly && bigArea >= 64 * 64 && gDualPaneBigPolyLines < 200)
+    {
+        u32 tp = bigPoly->TexParam;
+        char b[512];
+        int l = std::snprintf(b, sizeof(b), "BIGPOLY ");
+        s32 minx = 9999, maxx = -9999, miny = 9999, maxy = -9999;
+        for (u32 j = 0; j < bigPoly->NumVertices; j++)
+        {
+            s32 vx = bigPoly->Vertices[j]->FinalPosition[0];
+            s32 vy = bigPoly->Vertices[j]->FinalPosition[1];
+            if (vx < minx) minx = vx; if (vx > maxx) maxx = vx;
+            if (vy < miny) miny = vy; if (vy > maxy) maxy = vy;
+        }
+        l = std::snprintf(b, sizeof(b),
+            "BIGPOLY %08X %ux%u type%u rep%X a%u wbuf%d nv%u box%dx%d id%u lay%08X pal%08X cp%08X v:",
+            tp, (u32)TextureWidth(tp), (u32)TextureHeight(tp), (tp >> 26) & 0x7,
+            (tp >> 16) & 0xF, (bigPoly->Attr >> 16) & 0x1F, bigPoly->WBuffer ? 1 : 0,
+            bigPoly->NumVertices, (int)(maxx - minx), (int)(maxy - miny), bigTexID, bigTexLayer, bigTexPal, bigTexParam);
+        for (u32 j = 0; j < bigPoly->NumVertices && l < 460; j++)
+        {
+            const Vertex* v = bigPoly->Vertices[j];
+            u32 c = (v->FinalColor[0] << 16) | (v->FinalColor[1] << 8) | v->FinalColor[2];
+            l += std::snprintf(b + l, sizeof(b) - l, " [%d,%d u%d v%d c%06X w%d]",
+                v->FinalPosition[0], v->FinalPosition[1],
+                v->TexCoords[0], v->TexCoords[1], c, (int)bigPoly->FinalW[j]);
+        }
+        dp_stage_line(b);
+        gDualPaneBigPolyLines++;
     }
 
     NumVertices = vidx;
@@ -1005,6 +1113,8 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
             dbgCount2 = 0;
             u32 fzmin = 0xFFFFFFFF, fzmax = 0, fwmin = 0xFFFFFFFF, fwmax = 0;
             int d0 = 0, dmid = 0, dtop = 0, nverts = 0;
+            u32 ffmin = 0xFFFFFFFF, ffmax = 0;
+            int f0 = 0, fmid = 0, ftop = 0;
             for (int i = 0; i < NumFinalPolys; i++)
             {
                 const Polygon* p = PolygonList[i].PolyData;
@@ -1028,6 +1138,22 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
                     if (id == 0) d0++;
                     else if (id >= 32) dtop++;
                     else dmid++;
+                    {
+                        u32 fzf = (u32)p->FinalFogZ[v];
+                        if (fzf < ffmin) ffmin = fzf;
+                        if (fzf > ffmax) ffmax = fzf;
+                        u32 fid = 0;
+                        if (fzf >= GPU3D.RenderFogOffset)
+                        {
+                            u32 dd = (fzf - GPU3D.RenderFogOffset) >> 2;
+                            dd <<= GPU3D.RenderFogShift;
+                            fid = dd >> 17;
+                            if (fid > 32) fid = 32;
+                        }
+                        if (fid == 0) f0++;
+                        else if (fid >= 32) ftop++;
+                        else fmid++;
+                    }
                     nverts++;
                 }
             }
@@ -1038,6 +1164,13 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
                 GPU3D.RenderFogDensityTable[0], GPU3D.RenderFogDensityTable[1],
                 GPU3D.RenderFogDensityTable[31], GPU3D.RenderFogDensityTable[32]);
             dp_stage_line(b);
+            char bf[240];
+            std::snprintf(bf, sizeof(bf),
+                "NDS3D 雾值域: FFZ=%u..%u 档0/中/32=%d/%d/%d 表[2]=%d [8]=%d [16]=%d [24]=%d",
+                ffmin, ffmax, f0, fmid, ftop,
+                GPU3D.RenderFogDensityTable[2], GPU3D.RenderFogDensityTable[8],
+                GPU3D.RenderFogDensityTable[16], GPU3D.RenderFogDensityTable[24]);
+            dp_stage_line(bf);
         }
     }
 
@@ -1143,7 +1276,8 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
     glUniform1i(RenderModeULoc, RenderMode_Opaque);
     glLineWidth(1.0);
 
-    glColorMaski(1, GL_TRUE, GL_TRUE, fogenable, GL_FALSE);
+    // 【DP-A】attachment1 的 alpha 也放行：里面装的是雾密度（1 - 密度）
+    glColorMaski(1, GL_TRUE, GL_TRUE, fogenable, GL_TRUE);
 
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
@@ -1263,7 +1397,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
 
                         glDisable(GL_BLEND);
                         glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                        glColorMaski(1, GL_TRUE, GL_TRUE, fogenable, GL_FALSE);
+                        glColorMaski(1, GL_TRUE, GL_TRUE, fogenable, GL_TRUE); // 【DP-A】放行 alpha=雾密度
 
                         // set stencil to the polygon's ID
                         glStencilFunc(GL_ALWAYS, polyid, 0xFF);
@@ -1372,7 +1506,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
 
                     glDisable(GL_BLEND);
                     glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                    glColorMaski(1, GL_TRUE, GL_TRUE, fogenable, GL_FALSE);
+                    glColorMaski(1, GL_TRUE, GL_TRUE, fogenable, GL_TRUE); // 【DP-A】放行 alpha=雾密度
 
                     // set stencil to polyID
                     glStencilFunc(GL_ALWAYS, polyid, 0xFF);
@@ -1618,6 +1752,11 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
                 e200, q200, f200, e220, q220, f220, e250, q250, f250,
                 (GPU3D.RenderDispCnt & (1<<7)) ? 1 : 0, (GPU3D.RenderDispCnt & (1<<5)) ? 1 : 0);
             dp_stage_line(P2);
+            auto am = [&](int x) -> int { int o = (x * ScaleFactor) * 4; return (int)rowa3[o+3]; };
+            char P3[200];
+            std::snprintf(P3, sizeof(P3), "NDS3D 密度a(0=满雾 255=无雾): 60=%d 120=%d 190=%d 200=%d 250=%d 雾dbgULoc=%d",
+                am(60), am(120), am(190), am(200), am(250), FogDebugULoc);
+            dp_stage_line(P3);
         }
     }
 
@@ -1655,7 +1794,7 @@ void GLRenderer3D::RenderSceneChunk(int y, int h)
             glDrawArrays(GL_TRIANGLES, 0, 2*3);
         }
 
-        if ((GPU3D.RenderDispCnt & (1<<7)) && !gDualPaneNoFog && (gDualPaneFogDebug == 0))
+        if ((GPU3D.RenderDispCnt & (1<<7)) && !gDualPaneNoFog && (gDualPaneFogDebug != 2))
         {
             glUseProgram(FinalPassFogShader);
 
@@ -2034,7 +2173,7 @@ void GLRenderer3D::RenderFrame()
 
         BuildPolygons(&PolygonList[0], npolys, captureinfo);
         glBindBuffer(GL_ARRAY_BUFFER, VertexBufferID);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, NumVertices*7*4, VertexBuffer);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, NumVertices*8*4, VertexBuffer);
 
         // bind to access the index buffer
         glBindVertexArray(VertexArrayID);

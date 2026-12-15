@@ -57,6 +57,10 @@ namespace melonDS { bool gDualPaneDepthEqStrict = false; }
 // 【0.1.182】雾效 / 边缘标记的 A/B 开关，定义同上（声明在 GPU3D_OpenGL.cpp）。
 namespace melonDS { bool gDualPaneNoFog = false; }
 namespace melonDS { int gDualPaneFogDebug = 0; }
+namespace melonDS { int gDualPaneUvDbg = 0; }    // 【0.1.274-D】贴图/UV 诊断档：0 关 1 UV小数 2 贴图色 3 纯几何 4 放大倍数 5 顶点色
+namespace melonDS { int gDualPaneAffine = 1; }   // 【0.1.274-C】1=仿射插值（NDS 硬件语义）
+namespace melonDS { int gDualPaneBigPoly = 0; }   // 【0.1.274-C 诊断】大面片贴图探针开关
+namespace melonDS { int gDualPaneBigPolyLines = 0; }
 namespace melonDS { bool gDualPaneNoEdge = false; }
 // 【0.1.250】诊断探针总开关：默认 0 = 全部不跑（每帧 glReadPixels 会强制管线同步，
 // 实测把 NDS 内核耗时从 ~10ms 抬到 30~40ms）。需要时 `adb shell setprop debug.dualpane.ndsprobe 1`。
@@ -239,6 +243,11 @@ static int gQuality = 2;     // 内部倍率 1~4，载入前设置
 // 【0.1.175】3D 兼容渲染：关掉 GL 渲染器的 HiresCoordinates / BetterPolygons。
 // 这两个是 melonDS 的「优化」，部分游戏（如塞尔达 PH 的上屏）在这两项打开时会出几何破碎。
 static bool g3DCompat = false;
+// 【0.1.274-E】诊断：3D 走 melonDS 的 compute(逐扫描线) 光栅，A/B 用
+// （GL 的三角形光栅会把「大面片 + 屏幕线性 UV」放大成扇形拉丝，compute 与软渲染同口径）
+static bool gNdsCompute = false;
+    // 【0.1.274-F】诊断：关掉 BetterPolygons（quad 加中心顶点扇形拆分），看拉丝是否随之变形
+    static bool gFlatPoly = false;
 // 【0.1.180】验证用：按 ROM 强制走 melonDS 官方 CPU 软渲染（输出恒 256×192）。
 // 目的不是日常玩，是给「上屏色块/贴图错」这类画面错误做 A/B：软渲染绕开我们这套
 // GL 路径，画面干净就说明错在 GL 侧（alpha test / 深度 / 纹理），
@@ -921,11 +930,18 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
         // 只有 GL 渲染器能真正按倍率出画面。
         bool wantGl = false;
         gGl = false;
+        {
+            // 【0.1.274-E】诊断：debug.dualpane.ndscompute=1 → 3D 走 compute(逐扫描线) 光栅
+            char cv[16] = {0};
+            __system_property_get("debug.dualpane.ndscompute", cv);
+            gNdsCompute = (cv[0] == '1');
+            if (gNdsCompute) nstage("3D 光栅：compute（诊断）");
+        }
         if (gNdsSoft) {
             // 【0.1.180】A/B 用：不建 GL 渲染器，保留上面的软渲染器。
             nstage("软渲染：按 ROM 强制（1x，仅用于判画面错误归属）");
         } else if (dualpane_nds::InitGL()) {
-            gNds->SetRenderer(std::make_unique<melonDS::GLRenderer>(*gNds, false));
+            gNds->SetRenderer(std::make_unique<melonDS::GLRenderer>(*gNds, gNdsCompute));
             // GPU::SetRenderer 在 Init 失败时会自己退回软渲染，这里复核实际类型
             gGl = dynamic_cast<melonDS::GLRenderer*>(&gNds->GPU.GetRenderer()) != nullptr;
             wantGl = gGl;
@@ -939,7 +955,15 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
             rs.ScaleFactor = gQuality;
             rs.Threaded = false;
             rs.HiresCoordinates = !g3DCompat;   // 高分辨率顶点坐标：放大后多边形不抖
-            rs.BetterPolygons = !g3DCompat;     // 改进的多边形切分：三角形边缘更干净
+            rs.BetterPolygons = !g3DCompat && !gFlatPoly;     // 改进的多边形切分：三角形边缘更干净
+            // 【0.1.274-F】诊断读点：debug.dualpane.ndsflatpoly=1 → 关掉上面的中心顶点扇形拆分
+            {
+                char fv[16] = {0};
+                __system_property_get("debug.dualpane.ndsflatpoly", fv);
+                gFlatPoly = (fv[0] == '1');
+                rs.BetterPolygons = !g3DCompat && !gFlatPoly;
+                if (gFlatPoly) nstage("多边形切分：关（诊断）");
+            }
             gNds->GPU.GetRenderer().SetRenderSettings(rs);
             nstage((std::string("渲染：GL x") + std::to_string(gQuality) +
                     (g3DCompat ? "（3D 兼容：关高分辨率坐标/改进多边形）" : "")).c_str());
@@ -1219,6 +1243,32 @@ Java_io_dualpane_app_EmulatorCore_nativeInit(JNIEnv* env, jobject, jstring jRomP
         char b[96];
         std::snprintf(b, sizeof(b), "贴图缓存校验: %s", melonDS::gDualPaneTexFlush ? "开（逐条哈希）" : "关（旧行为）");
         nstage(b);
+    }
+    // 【0.1.274-C】#163 顶点属性插值口径：默认 1 = 仿射（NDS 硬件 / 软渲染语义）。
+    // 诊断用：setprop debug.dualpane.ndsaffine 0 回到上游的透视校正写法，做同机 A/B。
+    {
+        char pv[16] = {0};
+        __system_property_get("debug.dualpane.ndsaffine", pv);
+        melonDS::gDualPaneAffine = 1;
+        if (pv[0] == '0') melonDS::gDualPaneAffine = 0;
+        nstage(melonDS::gDualPaneAffine ? "属性插值: 仿射（屏幕线性，匹配 NDS 硬件）"
+                                        : "属性插值: 透视校正（上游写法，A/B 用）");
+    }
+    // 【0.1.274-C 诊断】大面片贴图探针：setprop debug.dualpane.ndsbigpoly 1
+    {
+        char pv[16] = {0};
+        __system_property_get("debug.dualpane.ndsbigpoly", pv);
+        melonDS::gDualPaneBigPoly = (pv[0] == '1') ? 1 : 0;
+        melonDS::gDualPaneBigPolyLines = 0;
+        if (melonDS::gDualPaneBigPoly) nstage("大面片贴图探针：已开启");
+    }
+    // 【0.1.274-D 诊断】贴图/UV 诊断档（同样走 setprop，开机即生效）
+    {
+        char pv[16] = {0};
+        __system_property_get("debug.dualpane.ndsuvdbg", pv);
+        melonDS::gDualPaneUvDbg = (pv[0] >= '0' && pv[0] <= '7') ? (pv[0] - '0') : 0;
+        if (melonDS::gDualPaneUvDbg)
+            nstage((std::string("贴图诊断档: ") + std::to_string(melonDS::gDualPaneUvDbg)).c_str());
     }
     const char* p = env->GetStringUTFChars(jRomPath, nullptr);
     std::string path(p ? p : "");
@@ -2737,6 +2787,11 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_dualpane_app_EmulatorCore_nativeSetNdsFogDebug(JNIEnv*, jobject, jint mode)
 {
     melonDS::gDualPaneFogDebug = (int)mode;
+    // 【0.1.274-D 诊断】贴图/UV 诊断档走 setprop，不受雾诊断档牵连：
+    // debug.dualpane.ndsuvdbg 0 关 / 1 UV小数 / 2 贴图色 / 3 纯几何 / 4 放大倍数 / 5 顶点色
+    char pv[16] = {0};
+    __system_property_get("debug.dualpane.ndsuvdbg", pv);
+    if (pv[0] >= '0' && pv[0] <= '7') melonDS::gDualPaneUvDbg = pv[0] - '0';
 }
 
 /** 当前帧的屏尺寸（GL 下随倍率变，软渲染恒为 256×192）。 */

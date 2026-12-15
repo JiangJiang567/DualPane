@@ -59,6 +59,12 @@ struct Polygon
     s32 FinalW[10];
     bool WBuffer;
 
+    // 【DP-A】W 缓冲模式下 FinalZ 存的是归一化 W，Z 模式深度被丢掉了。
+    // 雾必须按硬件口径用 Z 计算，所以这里额外保留一份「Z 模式深度」
+    // （= ((z/w)*0x4000+0x3FFF)*0x200，与 FinalZ 在 Z 缓冲模式下的算法一致）。
+    // 不进存档：多边形列表每帧重建，读档后下一帧就会重算。
+    s32 FinalFogZ[10];
+
     u32 Attr;
     u32 TexParam;
     u32 TexPalette;

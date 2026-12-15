@@ -15,6 +15,8 @@
 namespace melonDS
 {
 extern int gDualPaneFogDebug; // 【0.1.247】贴图落盘开关（复用诊断档）
+extern int gDualPaneUvDbg;   // 【0.1.274-D】贴图诊断档
+extern "C" void dp_stage_line(const char* line); // 【0.1.274-D】贴图落盘时同时打一行到 native-stage
 extern int gDualPaneTexFlush; // 【0.1.250】每帧丢弃全部贴图缓存（诊断用，默认 0）
 
 
@@ -353,15 +355,15 @@ public:
 
         // 【0.1.247 诊断】把解码后的贴图本体落盘（只落 >=128x128 的前 8 张），
         // 用来核对「右侧那条大背板用的贴图，本身是不是一片平板色」。
-        if (gDualPaneFogDebug && width * height >= 128 * 128)
+        if ((gDualPaneFogDebug || gDualPaneUvDbg) && (width * height >= 512 * 256 || (texParam & 0xFFFF) == 0x16C0))
         {
             static int tdn = 0;
-            if (tdn < 8)
+            if (tdn < 24)
             {
                 tdn++;
                 char path[256];
-                snprintf(path, sizeof(path), "/sdcard/Android/data/io.dualpane.app/files/tx%d_%dx%d_%08X_f%d.ppm",
-                    tdn, (int)width, (int)height, texParam, (int)fmt);
+                snprintf(path, sizeof(path), "/sdcard/Android/data/io.dualpane.app/files/tx%d_%dx%d_a%08X_p%08X_f%d.ppm",
+                    tdn, (int)width, (int)height, texParam, palBase, (int)fmt);
                 if (FILE* tf = fopen(path, "wb"))
                 {
                     char hdr[64];
@@ -378,6 +380,10 @@ public:
                             fwrite(px, 1, 3, tf);
                         }
                     fclose(tf);
+                    char ln[160];
+                    snprintf(ln, sizeof(ln), "TEXDUMP tx%d %dx%d texparam=%08X pal=%08X fmt=%d layer=%u",
+                        tdn, (int)width, (int)height, texParam, palBase, (int)fmt, (unsigned)storagePlace.Layer);
+                    dp_stage_line(ln);
                 }
             }
         }

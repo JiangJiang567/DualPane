@@ -102,6 +102,7 @@ private:
     GLuint RenderShader[2] {};
     GLint RenderModeULoc = 0;
     GLint UvDbgULoc = -1;      // 【0.1.246】UV 可视化诊断开关
+    GLint AffineULoc = -1;     // 【0.1.274-C】属性插值口径开关：1=仿射(DS 硬件语义) 0=上游透视校正
     GLuint CurShaderID = -1;
 
     GLuint FinalPassEdgeShader {};
@@ -147,7 +148,8 @@ private:
     // * bit9: W-buffering (?)
 
     GLuint VertexBufferID {};
-    u32 VertexBuffer[10240 * 7] {};
+    // 【DP-A】7 → 8：每顶点多带一个 Z 模式深度（FinalFogZ），供雾使用
+    u32 VertexBuffer[10240 * 8] {};
     u32 NumVertices {};
 
     GLuint VertexArrayID {};

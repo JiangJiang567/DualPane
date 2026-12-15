@@ -1323,12 +1323,27 @@ void GPU3D::SubmitPolygon() noexcept
         else
             z = 0x7FFE00;
 
+        // 【DP-A】Z 模式深度单独算一份给雾用。W 缓冲模式下上面的 z 是归一化 W，
+        // 拿它去查雾密度表必然饱和（灵魂轨迹 CG 的浅蓝实心块就是这么来的）。
+        s32 fogz;
+        if (vtx->Position[3])
+            fogz = ((((s64)vtx->Position[2] * 0x4000) / vtx->Position[3]) + 0x3FFF) * 0x200;
+        else
+            fogz = 0x7FFE00;
+        if (fogz < 0) fogz = 0;
+        else if (fogz > 0xFFFFFF) fogz = 0xFFFFFF;
+
         // checkme (Z<0 shouldn't be possible, but Z>0xFFFFFF is possible)
         if (z < 0) z = 0;
         else if (z > 0xFFFFFF) z = 0xFFFFFF;
 
         poly->FinalZ[i] = z;
         poly->FinalW[i] = w;
+        // 【DP-A v3】雾按硬件语义吃「深度缓冲里那个值」：
+        // W 缓冲模式下硬件深度缓冲装的是每多边形归一化的 W（0..0xFFFF），
+        // 雾表偏移也是按这个量纲比较的；拿去归一化的 W 或纯 Z 公式去查表都会打满。
+        // Z 缓冲模式则用 Z 公式值（= 上面算的 fogz）。
+        poly->FinalFogZ[i] = (FlushAttributes & 0x2) ? (w < 0 ? 0 : (w > 0xFFFF ? 0xFFFF : w)) : fogz;
     }
 
     if (PolygonMode >= 2)

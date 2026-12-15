@@ -985,6 +985,26 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
 
     s32 zl = rp->SlopeL.Interp.InterpolateZ(polygon->FinalZ[rp->CurVL], polygon->FinalZ[rp->NextVL]);
     s32 zr = rp->SlopeR.Interp.InterpolateZ(polygon->FinalZ[rp->CurVR], polygon->FinalZ[rp->NextVR]);
+    // 【DP-A】雾用的 Z 模式深度：W 缓冲多边形里 zl/zr 是归一化 W 的量纲，雾表要吃真 Z。
+    // 屏幕空间内先沿 Y 线性插到本扫描线两侧端点（与 Z 缓冲模式的 Slope 插值同口径），
+    // 再沿 X 线性推进到每个像素。
+    s32 fogzl = zl, fogzr = zr;
+    s32 fogzstep = 0;
+    if (polygon->WBuffer)
+    {
+        s32 fy0, fy1;
+        fy0 = polygon->Vertices[rp->CurVL]->FinalPosition[1];
+        fy1 = polygon->Vertices[rp->NextVL]->FinalPosition[1];
+        fogzl = polygon->FinalFogZ[rp->CurVL];
+        if (fy1 != fy0)
+            fogzl += (s32)(((s64)(polygon->FinalFogZ[rp->NextVL] - fogzl) * (y - fy0)) / (fy1 - fy0));
+
+        fy0 = polygon->Vertices[rp->CurVR]->FinalPosition[1];
+        fy1 = polygon->Vertices[rp->NextVR]->FinalPosition[1];
+        fogzr = polygon->FinalFogZ[rp->CurVR];
+        if (fy1 != fy0)
+            fogzr += (s32)(((s64)(polygon->FinalFogZ[rp->NextVR] - fogzr) * (y - fy0)) / (fy1 - fy0));
+    }
 
     // right vertical edges are pushed 1px to the left as long as either:
     // the left edge slope is not 0, or the span is not 0 pixels wide, and it is not at the leftmost pixel of the screen
@@ -1012,6 +1032,7 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
         std::swap(xstart, xend);
         std::swap(wl, wr);
         std::swap(zl, zr);
+        std::swap(fogzl, fogzr);
 
         // edge fill rules for swapped opaque edges:
         // * right edge is filled if slope > 1, or if the left edge = 0, but is never filled if it is < -1
@@ -1093,6 +1114,12 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
     else if (y == polygon->YBottom-1) yedge = 0x8;
     int edge;
 
+    if (polygon->WBuffer)
+    {
+        s32 fspan = (xend + 1) - xstart;
+        if (fspan > 0)
+            fogzstep = (s32)(((s64)(fogzr - fogzl) << 12) / fspan);
+    }
     s32 x = xstart;
     Interpolator<0> interpX(xstart, xend+1, wl, wr, polygon->WBuffer);
 
@@ -1134,6 +1161,8 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
         interpX.SetX(x);
 
         s32 z = interpX.InterpolateZ(zl, zr);
+        // 【DP-A】该像素的雾用深度：Z 缓冲多边形就是 z；W 缓冲多边形按屏幕空间线性推进的真 Z
+        s32 zfog = polygon->WBuffer ? (fogzl + (s32)(((s64)fogzstep * (x - xstart)) >> 12)) : z;
 
         // if depth test against the topmost pixel fails, test
         // against the pixel underneath
@@ -1183,11 +1212,13 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
                 {
                     ColorBuffer[pixeladdr+BufferSize] = ColorBuffer[pixeladdr];
                     DepthBuffer[pixeladdr+BufferSize] = DepthBuffer[pixeladdr];
+                    FogZBuffer[pixeladdr+BufferSize] = FogZBuffer[pixeladdr];
                     AttrBuffer[pixeladdr+BufferSize] = AttrBuffer[pixeladdr];
                 }
             }
 
             DepthBuffer[pixeladdr] = z;
+            FogZBuffer[pixeladdr] = zfog;
             ColorBuffer[pixeladdr] = color;
             AttrBuffer[pixeladdr] = attr;
         }
@@ -1230,6 +1261,8 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
         interpX.SetX(x);
 
         s32 z = interpX.InterpolateZ(zl, zr);
+        // 【DP-A】该像素的雾用深度：Z 缓冲多边形就是 z；W 缓冲多边形按屏幕空间线性推进的真 Z
+        s32 zfog = polygon->WBuffer ? (fogzl + (s32)(((s64)fogzstep * (x - xstart)) >> 12)) : z;
 
         // if depth test against the topmost pixel fails, test
         // against the pixel underneath
@@ -1272,11 +1305,13 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
                 {
                     ColorBuffer[pixeladdr+BufferSize] = ColorBuffer[pixeladdr];
                     DepthBuffer[pixeladdr+BufferSize] = DepthBuffer[pixeladdr];
+                    FogZBuffer[pixeladdr+BufferSize] = FogZBuffer[pixeladdr];
                     AttrBuffer[pixeladdr+BufferSize] = AttrBuffer[pixeladdr];
                 }
             }
 
             DepthBuffer[pixeladdr] = z;
+            FogZBuffer[pixeladdr] = zfog;
             ColorBuffer[pixeladdr] = color;
             AttrBuffer[pixeladdr] = attr;
         }
@@ -1322,6 +1357,7 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
         interpX.SetX(x);
 
         s32 z = interpX.InterpolateZ(zl, zr);
+        s32 zfog = polygon->WBuffer ? (fogzl + (s32)(((s64)fogzstep * (x - xstart)) >> 12)) : z;
 
         // if depth test against the topmost pixel fails, test
         // against the pixel underneath
@@ -1371,11 +1407,13 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
                 {
                     ColorBuffer[pixeladdr+BufferSize] = ColorBuffer[pixeladdr];
                     DepthBuffer[pixeladdr+BufferSize] = DepthBuffer[pixeladdr];
+                    FogZBuffer[pixeladdr+BufferSize] = FogZBuffer[pixeladdr];
                     AttrBuffer[pixeladdr+BufferSize] = AttrBuffer[pixeladdr];
                 }
             }
 
             DepthBuffer[pixeladdr] = z;
+            FogZBuffer[pixeladdr] = zfog;
             ColorBuffer[pixeladdr] = color;
             AttrBuffer[pixeladdr] = attr;
         }
@@ -1413,7 +1451,9 @@ void SoftRenderer3D::RenderScanline(s32 y, int npolys)
 
 u32 SoftRenderer3D::CalculateFogDensity(u32 pixeladdr) const
 {
-    u32 z = DepthBuffer[pixeladdr];
+    // 【DP-A】原来读 DepthBuffer——W 缓冲模式下那是归一化 W，不是深度，
+    // 查雾表必然饱和，整片多边形被刷成雾色。改读 Z 模式深度。
+    u32 z = FogZBuffer[pixeladdr];
     u32 densityid, densityfrac;
 
     if (z < GPU3D.RenderFogOffset)
@@ -1631,6 +1671,7 @@ void SoftRenderer3D::ClearBuffers()
     {
         ColorBuffer[x] = 0;
         DepthBuffer[x] = clearz;
+        FogZBuffer[x] = clearz;
         AttrBuffer[x] = polyid;
     }
 
@@ -1638,9 +1679,11 @@ void SoftRenderer3D::ClearBuffers()
     {
         ColorBuffer[x] = 0;
         DepthBuffer[x] = clearz;
+        FogZBuffer[x] = clearz;
         AttrBuffer[x] = polyid;
         ColorBuffer[x+257] = 0;
         DepthBuffer[x+257] = clearz;
+        FogZBuffer[x+257] = clearz;
         AttrBuffer[x+257] = polyid;
     }
 
@@ -1648,6 +1691,7 @@ void SoftRenderer3D::ClearBuffers()
     {
         ColorBuffer[x] = 0;
         DepthBuffer[x] = clearz;
+        FogZBuffer[x] = clearz;
         AttrBuffer[x] = polyid;
     }
 
@@ -1677,6 +1721,7 @@ void SoftRenderer3D::ClearBuffers()
                 u32 pixeladdr = FirstPixelOffset + y + x;
                 ColorBuffer[pixeladdr] = color;
                 DepthBuffer[pixeladdr] = z;
+                FogZBuffer[pixeladdr] = z;
                 AttrBuffer[pixeladdr] = polyid | (val3 & 0x8000);
 
                 xoff++;
@@ -1703,6 +1748,7 @@ void SoftRenderer3D::ClearBuffers()
                 u32 pixeladdr = FirstPixelOffset + y + x;
                 ColorBuffer[pixeladdr] = color;
                 DepthBuffer[pixeladdr] = clearz;
+                FogZBuffer[pixeladdr] = clearz;
                 AttrBuffer[pixeladdr] = polyid;
             }
         }
