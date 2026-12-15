@@ -1965,9 +1965,11 @@ Java_io_dualpane_app_EmulatorCore_nativeRunFrame(JNIEnv* env, jobject, jintArray
         // 【0.1.187 诊断】把「框一样大、画面却一上一下」量化成行数。
         // 只要黑边是「焊在帧里」的，两屏就会出现不对称的顶黑/底黑；
         // 若黑边来自屏幕矩形，位图本身不会有黑行。
+        // 【0.1.276】默认不跑：每 60 帧要整片扫两屏位图（3x 时每帧 2×768×576=88 万像素），
+        // 白占 CPU 还把 native-stage 刷成一屏一行；排查黑边时才开 ndsprobe。
         {
             static int dbgBand = 0;
-            if (++dbgBand >= 60) {
+            if (melonDS::gDualPaneProbe && ++dbgBand >= 60) {
                 dbgBand = 0;
                 int top_black[2], bot_black[2];
                 for (int s = 0; s < 2; s++) {
