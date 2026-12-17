@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<!-- 【#174】Wii U 浏览器默认视口 980px，必须显式声明，否则整页被缩成一条 -->
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>DualPane 副屏 · 兼容版</title>
+<style>
+  /* 【#174】纯 ES5 + 老 WebKit 能吃的最小 CSS：不用 flex、不用 grid、不用 vmin。
+     坐标全靠 JS 绝对定位算，Safari 5.1 那一代也不会错位。 */
+  html, body { margin: 0; padding: 0; background: #000; color: #dfe7ee;
+    height: 100%; overflow: hidden;
+    font: 13px/1.4 "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #bar { position: absolute; left: 0; top: 0; width: 100%; height: 34px; background: #12171d;
+    border-bottom: 1px solid #2a3540; }
+  #bar .t { position: absolute; left: 8px; top: 0; height: 34px; line-height: 34px;
+    white-space: nowrap; overflow: hidden; color: #8fa6b8; }
+  #bar .b { position: absolute; top: 4px; height: 26px; padding: 0 10px; border-radius: 13px;
+    border: 1px solid #3f5163; background: #1b2129; color: #dfe7ee; font-size: 12px; }
+  #bar .b:active { background: #2b3a49; }
+  #stage { position: absolute; left: 0; top: 34px; right: 0; bottom: 0; }
+  .pane { position: absolute; overflow: hidden; background: #000; }
+  .pane img { position: absolute; left: 0; top: 0; display: block; background: #000; }
+  .tag { position: absolute; left: 4px; top: 3px; padding: 1px 5px; border-radius: 3px;
+    background: rgba(0,0,0,.45); color: #6f8496; font-size: 11px; pointer-events: none; }
+  #pad { position: absolute; pointer-events: none; }
+  #pad .k { position: absolute; pointer-events: auto; border-radius: 50%;
+    border: 1px solid #8fa6b8; background: rgba(27,33,41,.72); color: #fff;
+    font-size: 13px; text-align: center; }
+  #pad .k.on { background: rgba(70,110,150,.85); }
+  #pad .sq { border-radius: 8px; }
+  #hint { position: absolute; left: 0; right: 0; bottom: 2px; text-align: center;
+    color: #4a5a68; font-size: 11px; }
+  #msg { position: absolute; left: 0; right: 0; top: 45%; text-align: center;
+    color: #6f8496; font-size: 13px; display: none; }
+</style>
+</head>
+<body>
+
+<div id="bar">
+  <div class="t" id="st">连接中…</div>
+  <button class="b" id="bLayout" style="right:104px">并排</button>
+  <button class="b" id="bReconnect" style="right:8px">重连</button>
+</div>
+
+<div id="stage">
+  <div class="pane" id="paneTop"><span class="tag">上屏</span><img id="imgTop" alt=""></div>
+  <div class="pane" id="paneBot"><span class="tag">下屏（点这里触控）</span><img id="imgBot" alt=""></div>
+  <div id="pad"></div>
+  <div id="msg"></div>
+  <div id="hint">兼容版：MJPEG 画面 + 触摸 + 按键；不支持 WebRTC（老浏览器的极限就是这样）</div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---------- 参数 ----------
+  var Q = {};
+  (function () {
+    var qs = location.search.replace(/^\?/, '').split('&');
+    for (var i = 0; i < qs.length; i++) {
+      var kv = qs[i].split('=');
+      if (!kv[0]) continue;
+      Q[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || '');
+    }
+  })();
+
+  var CID = 'lg' + Math.floor(Math.random() * 1e9).toString(36);
+  var layout = Q.layout || 'both';   // both | top | bottom
+  var showPad = Q.pad !== '0';
+  var maxFps = parseInt(Q.fps, 10) || 0;
+
+  var stage = document.getElementById('stage');
+  var paneTop = document.getElementById('paneTop');
+  var paneBot = document.getElementById('paneBot');
+  var imgTop = document.getElementById('imgTop');
+  var imgBot = document.getElementById('imgBot');
+  var pad = document.getElementById('pad');
+  var msg = document.getElementById('msg');
+  var st = document.getElementById('st');
+
+  // ---------- 网络（老浏览器只有 XMLHttpRequest，没有 fetch） ----------
+  function post(url, body) {
+    try {
+      var x = new XMLHttpRequest();
+      x.open('POST', url, true);
+      x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+      x.send(body);
+    } catch (e) {}
+  }
+  function getJson(url, cb) {
+    try {
+      var x = new XMLHttpRequest();
+      x.open('GET', url, true);
+      x.onreadystatechange = function () {
+        if (x.readyState !== 4) return;
+        if (x.status !== 200) { cb(null); return; }
+        var v = null;
+        try { v = JSON.parse(x.responseText); } catch (e) { v = null; }
+        cb(v);
+      };
+      x.send(null);
+    } catch (e) { cb(null); }
+  }
+
+  // ---------- 画面 ----------
+  function streamUrl(sid) {
+    var u = '/stream?sid=' + encodeURIComponent(sid) + '&cid=' + encodeURIComponent(CID)
+      + '&t=' + new Date().getTime();
+    if (maxFps > 0) u += '&max_fps=' + maxFps;
+    return u;
+  }
+  function openStreams() {
+    // 每次重连都换一个 cid 段：服务端按 cid 顶掉同一条旧流，避免老 img 的连接僵在那儿占带宽
+    CID = 'lg' + Math.floor(Math.random() * 1e9).toString(36);
+    imgTop.src = streamUrl('top');
+    imgBot.src = streamUrl('bottom');
+    setMsg('');
+  }
+  function setMsg(text) {
+    if (!text) { msg.style.display = 'none'; msg.innerHTML = ''; return; }
+    msg.style.display = 'block';
+    msg.innerHTML = text;
+  }
+  var retry = 0;
+  function onImgError() {
+    retry++;
+    if (retry > 40) { setMsg('画面断了，点右上角「重连」'); return; }
+    setMsg('等待画面…（' + retry + '）');
+    setTimeout(openStreams, 2000);
+  }
+  imgTop.onerror = onImgError;
+  imgBot.onerror = onImgError;
+  imgTop.onload = function () { retry = 0; setMsg(''); };
+  imgBot.onload = function () { retry = 0; setMsg(''); };
+
+  // ---------- 布局 ----------
+  var padH = 0;
+  function fit(pane, img, x, y, w, h, aspect) {
+    pane.style.left = x + 'px'; pane.style.top = y + 'px';
+    pane.style.width = w + 'px'; pane.style.height = h + 'px';
+    var a = aspect || (4 / 3);
+    var iw = w, ih = Math.round(w / a);
+    if (ih > h) { ih = h; iw = Math.round(h * a); }
+    img.style.width = iw + 'px'; img.style.height = ih + 'px';
+    img.style.left = Math.round((w - iw) / 2) + 'px';
+    img.style.top = Math.round((h - ih) / 2) + 'px';
+    pane._rect = { x: x, y: y, w: w, h: h, ix: (w - iw) / 2, iy: (h - ih) / 2, iw: iw, ih: ih };
+  }
+  function aspectOf(img, fallback) {
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) return img.naturalWidth / img.naturalHeight;
+    return fallback;
+  }
+  function layoutNow() {
+    var W = stage.clientWidth, H = stage.clientHeight;
+    padH = showPad ? Math.min(150, Math.max(110, Math.round(H * 0.42))) : 0;
+    var top = 0, areaH = H - padH - 14;
+    if (layout === 'top') {
+      paneBot.style.display = 'none';
+      fit(paneTop, imgTop, 0, top, W, areaH, aspectOf(imgTop, 400 / 240));
+    } else if (layout === 'bottom') {
+      paneTop.style.display = 'none';
+      fit(paneBot, imgBot, 0, top, W, areaH, aspectOf(imgBot, 320 / 240));
+    } else {
+      paneTop.style.display = 'block'; paneBot.style.display = 'block';
+      var w1 = Math.round(W * 400 / 720), w2 = W - w1;
+      // 3DS：上 400×240、下 320×240；NDS 两块都是 256×192，按 4:3 各自铺，不追求拼成一块
+      fit(paneTop, imgTop, 0, top, w1, areaH, aspectOf(imgTop, 400 / 240));
+      fit(paneBot, imgBot, w1, top, w2, areaH, aspectOf(imgBot, 320 / 240));
+    }
+    layoutPad(W, H);
+  }
+
+  // ---------- 按键 ----------
+  // 位号与 rtc.html 一致（主机内核 key mask）：0 A / 1 B / 2 Select / 3 Start /
+  // 4 右 / 5 左 / 6 上 / 7 下 / 8 R / 9 L / 10 X / 11 Y
+  var mask = 0;
+  function sendMask() { post('/api/key', 'mask=' + mask + '&cid=' + CID); }
+  function press(bit, down) {
+    var m = 1 << bit;
+    if (down) { if (mask & m) return; mask |= m; } else { if (!(mask & m)) return; mask &= ~m; }
+    sendMask();
+  }
+  function releaseAll() { if (mask !== 0) { mask = 0; sendMask(); } }
+
+  var BTNS = [
+    // 菱形 ABXY 放右半；十字放左半；L/R 顶角；Select/Start 底中。坐标按「键盘区」的宽高比例给，
+    // 854×480 的 GamePad 和普通平板都能落到位（以前按 side 缩放，结果全挤在左半边）。
+    { bit: 0,  label: 'A',  x: .930, y: .46, d: 46 },
+    { bit: 1,  label: 'B',  x: .905, y: .80, d: 46 },
+    { bit: 10, label: 'X',  x: .905, y: .12, d: 46 },
+    { bit: 11, label: 'Y',  x: .825, y: .46, d: 46 },
+    { bit: 6,  label: '▲', x: .100, y: .16, d: 42 },
+    { bit: 7,  label: '▼', x: .100, y: .84, d: 42 },
+    { bit: 5,  label: '◀', x: .042, y: .50, d: 42 },
+    { bit: 4,  label: '▶', x: .158, y: .50, d: 42 },
+    { bit: 9,  label: 'L',  x: .038, y: .16, d: 40, sq: 1 },
+    { bit: 8,  label: 'R',  x: .962, y: .16, d: 40, sq: 1 },
+    { bit: 2,  label: 'Sel', x: .455, y: .78, d: 38, sq: 1 },
+    { bit: 3,  label: 'Sta', x: .545, y: .78, d: 38, sq: 1 }
+  ];
+  var els = [];
+
+  function layoutPad(W, H) {
+    if (!showPad) { pad.style.display = 'none'; return; }
+    pad.style.display = 'block';
+    var top = H - padH - 10;
+    pad.style.left = '0px'; pad.style.top = top + 'px';
+    pad.style.width = W + 'px'; pad.style.height = padH + 'px';
+    for (var i = 0; i < els.length; i++) {
+      var b = BTNS[i], e = els[i];
+      var d = Math.round(b.d * Math.min(1, padH / 140));
+      if (d < 28) d = 28;
+      e.style.width = d + 'px';
+      e.style.height = d + 'px';
+      e.style.lineHeight = (d - 2) + 'px';
+      e.style.left = Math.round(W * b.x - d / 2) + 'px';
+      e.style.top = Math.round(padH * b.y - d / 2) + 'px';
+    }
+  }
+  function buildPad() {
+    for (var i = 0; i < BTNS.length; i++) {
+      (function (b) {
+        var e = document.createElement('div');
+        e.className = 'k' + (b.sq ? ' sq' : '');
+        e.innerHTML = b.label;
+        var down = function (ev) {
+          if (ev && ev.preventDefault) ev.preventDefault();
+          press(b.bit, true);
+          e.className = 'k' + (b.sq ? ' sq' : '') + ' on';
+        };
+        var up = function (ev) {
+          if (ev && ev.preventDefault) ev.preventDefault();
+          press(b.bit, false);
+          e.className = 'k' + (b.sq ? ' sq' : '');
+        };
+        e.onmousedown = down; e.onmouseup = up; e.onmouseout = up;
+        e.ontouchstart = down; e.ontouchend = up; e.ontouchcancel = up;
+        pad.appendChild(e);
+        els.push(e);
+      })(BTNS[i]);
+    }
+  }
+
+  // ---------- 触摸（打在下屏上） ----------
+  // 服务端约定：x / y 是 0~1 归一化坐标；不带 sid 时主机用当前内核的 touchSid，
+  // 比自己猜 "3ds.bottom" / "nds.bottom" 稳（换内核不用改页面）。
+  var touching = false, lastX = 0, lastY = 0, lastAt = 0;
+  function norm(ev, el) {
+    var r = el.getBoundingClientRect();
+    var cx = (ev.touches && ev.touches[0]) ? ev.touches[0].clientX : ev.clientX;
+    var cy = (ev.touches && ev.touches[0]) ? ev.touches[0].clientY : ev.clientY;
+    var x = (cx - r.left) / Math.max(r.width, 1);
+    var y = (cy - r.top) / Math.max(r.height, 1);
+    if (x < 0) x = 0; if (x > 1) x = 1;
+    if (y < 0) y = 0; if (y > 1) y = 1;
+    return { x: Math.round(x * 10000) / 10000, y: Math.round(y * 10000) / 10000 };
+  }
+  function touchSend(x, y, a) {
+    post('/api/touch', 'x=' + x + '&y=' + y + '&action=' + a + '&t=' + new Date().getTime());
+  }
+  function tStart(ev) {
+    if (ev && ev.preventDefault) ev.preventDefault();
+    var p = norm(ev, imgBot);
+    touching = true; lastX = p.x; lastY = p.y; lastAt = new Date().getTime();
+    touchSend(p.x, p.y, 'down');
+  }
+  function tMove(ev) {
+    if (!touching) return;
+    if (ev && ev.preventDefault) ev.preventDefault();
+    var now = new Date().getTime();
+    if (now - lastAt < 50) return;
+    lastAt = now;
+    var p = norm(ev, imgBot);
+    lastX = p.x; lastY = p.y;
+    touchSend(p.x, p.y, 'move');
+  }
+  function tEnd(ev) {
+    if (!touching) return;
+    if (ev && ev.preventDefault) ev.preventDefault();
+    touching = false;
+    touchSend(lastX, lastY, 'up');
+  }
+  imgBot.onmousedown = tStart; imgBot.onmousemove = tMove;
+  document.onmouseup = tEnd;
+  imgBot.ontouchstart = tStart; imgBot.ontouchmove = tMove;
+  imgBot.ontouchend = tEnd; imgBot.ontouchcancel = tEnd;
+
+  // ---------- 键盘（桌面浏览器 / 带键盘的老设备也能玩，方便在 PC 上先验这条链路） ----------
+  var KEYMAP = { 65: 0, 66: 1, 88: 10, 89: 11, 38: 6, 40: 7, 37: 5, 39: 4, 81: 9, 87: 8, 13: 3, 16: 2 };
+  document.onkeydown = function (e) {
+    var b = KEYMAP[e.keyCode];
+    if (b === undefined) return;
+    if (e.preventDefault) e.preventDefault();
+    press(b, true);
+  };
+  document.onkeyup = function (e) {
+    var b = KEYMAP[e.keyCode];
+    if (b === undefined) return;
+    if (e.preventDefault) e.preventDefault();
+    press(b, false);
+  };
+  // 切走就把所有键松开，免得焦点丢了还在游戏里按住 A
+  window.onblur = releaseAll;
+
+  // ---------- 标题栏 ----------
+  var LAYOUTS = ['both', 'top', 'bottom'];
+  var LAYOUT_TXT = { both: '并排', top: '只看上屏', bottom: '只看下屏' };
+  document.getElementById('bLayout').onclick = function () {
+    var i = 0;
+    for (var k = 0; k < LAYOUTS.length; k++) if (LAYOUTS[k] === layout) i = k;
+    layout = LAYOUTS[(i + 1) % LAYOUTS.length];
+    this.innerHTML = LAYOUT_TXT[layout];
+    layoutNow();
+  };
+  document.getElementById('bReconnect').onclick = function () { retry = 0; openStreams(); };
+
+  function pollState() {
+    getJson('/api/state', function (s) {
+      if (!s) { st.innerHTML = '主机没响应（同一 WiFi？）'; return; }
+      var rom = s.rom || '（没载入游戏）';
+      if (rom.length > 26) rom = rom.substring(0, 26) + '…';
+      st.innerHTML = rom + ' · ' + (s.fps || 0) + 'fps · 副屏 '
+        + (s.clients || 0) + ' 路' + (s.rtc ? ' / RTC ' + s.rtc : '');
+    });
+  }
+
+  buildPad();
+  layoutNow();
+  window.onresize = layoutNow;
+  openStreams();
+  pollState();
+  setInterval(pollState, 5000);
+})();
+</script>
+</body>
+</html>

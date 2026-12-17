@@ -1305,6 +1305,10 @@ public final class MjpegServer {
                         "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/nav-page")) {
                 respond(out, "text/html; charset=utf-8", readAsset("web/nav.html"));
+            } else if (path.startsWith("/pad-legacy")) {
+                // 【#174】老浏览器副屏客户端：纯 ES5 + MJPEG，给 Wii U 浏览器 / 旧 iPad / 老安卓平板兜底。
+                // 与 / 的 rtc.html 并列，不替换任何现有页面；参数见页面顶部注释（layout / pad / fps）。
+                respond(out, "text/html; charset=utf-8", readAsset("web/pad-legacy.html"));
             } else if (path.startsWith("/api/pad")) {
                 // 0.1.207：中枢模式下给"本地跑游戏的那台机器"推按键（SSE，长连接）
                 servePadEvents(out);
