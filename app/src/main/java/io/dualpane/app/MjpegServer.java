@@ -1345,6 +1345,12 @@ public final class MjpegServer {
                         "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/nav-page")) {
                 respond(out, "text/html; charset=utf-8", readAsset("web/nav.html"));
+            } else if (path.startsWith("/keypad")) {
+                // 【0.1.290 / P0-7】零 JS 按键页：S60 按键手机 / 电视遥控器 / 只有方向键的浏览器
+                respond(out, "text/html; charset=utf-8", readAsset("web/keypad.html"));
+            } else if (path.startsWith("/api/tap")) {
+                // 【0.1.290 / P0-7】单发脉冲：GET 直链就能按一下（<a href> 可用），约 90ms 后自动抬起
+                handleTap(out, path);
             } else if (path.startsWith("/pad-legacy")) {
                 // 【#174】老浏览器副屏客户端：纯 ES5 + MJPEG，给 Wii U 浏览器 / 旧 iPad / 老安卓平板兜底。
                 // 与 / 的 rtc.html 并列，不替换任何现有页面；参数见页面顶部注释（layout / pad / fps）。
@@ -2115,6 +2121,55 @@ public final class MjpegServer {
             pushUnion();
         }
         respond(out, "application/json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 【0.1.290 / P0-7】单发脉冲用的假 cid：和真实按键连接分开，冲突出问题也不会卡住别人的键 */
+    private static final String TAP_CID = "tap:pulse";
+
+    /**
+     * 【0.1.290 / P0-7】`GET /api/tap?m=<掩码>[&ms=90][&to=/keypad]` —— 按一下，约 ms 毫秒后自动抬起。
+     *
+     * 为什么是 GET：老浏览器（S60 / 电视遥控器）只有 `<a href>` 可靠，form 提交都未必跟得上；
+     * 回包里放 meta refresh 直接跳回按键页，于是「点一下 → 自动化 → 回原位」全过程零脚本。
+     *
+     * 已知边界：`<a>` 表达不了「按住」，动作类游戏玩不了；菜单 / 回合制 / 文字类够用。
+     */
+    private void handleTap(OutputStream out, String path) throws IOException {
+        int mask = 0, ms = 90;
+        try { mask = Integer.parseInt(String.valueOf(queryParam(path, "m")).trim()); } catch (Throwable ignored) {}
+        try { ms = Integer.parseInt(String.valueOf(queryParam(path, "ms")).trim()); } catch (Throwable ignored) {}
+        ms = Math.max(30, Math.min(600, ms));
+        String to = queryParam(path, "to");
+        if (to == null || to.isEmpty() || to.charAt(0) != '/') to = "/keypad";
+
+        final boolean ok = mask > 0 && mask <= 0xFFF;
+        if (ok) {
+            final int fm = mask, fms = ms;
+            keyMasks.put(TAP_CID, fm);
+            keyTimes.put(TAP_CID, System.currentTimeMillis());
+            bumpPad();
+            pushUnion();
+            Thread t = new Thread(() -> {
+                try { Thread.sleep(fms); } catch (InterruptedException ignored) {}
+                Integer cur = keyMasks.get(TAP_CID);
+                // 只有还停在这一发脉冲上才清：连点两颗键时后一发会把前者的定时器盖掉
+                if (cur != null && cur == fm) {
+                    keyMasks.remove(TAP_CID);
+                    bumpPad();
+                    pushUnion();
+                }
+            }, "tap-release");
+            t.setDaemon(true);
+            t.start();
+        }
+        String html = "<!DOCTYPE html><meta charset=\"utf-8\">"
+                + "<meta http-equiv=\"refresh\" content=\"0;url=" + to + "\">"
+                + "<title>DualPane 按键</title>"
+                + "<style>body{background:#0D1014;color:#E6EDF3;font:16px/1.6 system-ui,sans-serif;padding:16px}"
+                + "a{color:#7CB7F5}</style>"
+                + "<p>" + (ok ? "已按下" : "参数不对（需要 m=掩码）")
+                + " · <a href=\"" + to + "\">回按键页</a></p>";
+        respond(out, "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
     }
 
     /** 【0.1.211】ROM 推送上传上限：单屏机种够用；NDS/3DS 大 ROM 走文件放置，不走这条 */
