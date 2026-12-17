@@ -642,7 +642,17 @@ final class WebRtcBridge {
                         buffer.getStrideY(), buffer.getStrideU(), buffer.getStrideV());
             }
 
-            observer.onFrameCaptured(new VideoFrame(buffer, 0, timestampNs));
+            // 【0.1.283 / #172】交出去之后必须自己 release 一次，否则每帧一块 I420 直连缓冲永久泄漏。
+            // 依据（google-webrtc 1.0.32006 字节码）：VideoFrame 只是薄包装，构造不动引用计数，
+            // retain()/release() 直接转发给 buffer；allocate 给的初始计数 1 归调用方。
+            // 下游要留帧会自己 frame.retain()（它在完成时配对 release），所以这里 release 一次
+            // 两种情形都平衡：下游留了 → 计数 1→2→1→0；下游没留 → 1→0 当场回收。
+            // 真机实测泄漏速率 144KB×30fps≈4.3MB/s，与这条缺失完全吻合。
+            try {
+                observer.onFrameCaptured(new VideoFrame(buffer, 0, timestampNs));
+            } finally {
+                buffer.release();
+            }
         }
 
         /** 兜底：逐像素写 I420（只在 libyuv 调用失败时走，正常路径不会到这里）。 */
