@@ -57,8 +57,6 @@ public class MainActivity extends Activity {
     private String pendingExportText;
 
     private MjpegServer server;
-    /** 上屏小游戏的副屏帧源（懒创建；退出游戏时回落到它） */
-    private MiniGameCore miniCore;
     private Throwable bootError;
     private Button autoLoadBtn;
     private Button qualityBtn;
@@ -177,6 +175,8 @@ public class MainActivity extends Activity {
     private KeyPadLayout keyPad;
     private android.webkit.WebView gameWeb;
     private boolean gameReady;
+    /** 主机界面是否在前台（MjpegServer.setUiForeground 的镜像；小游戏删了但这个状态还在用） */
+    private boolean uiForeground;
     /** 当前是否显示上屏（false = 显示下屏菜单） */
     private boolean showingTop;
     /** 【0.1.261】设置页左侧滚动容器，主页「串流副屏」要滚到配对区 */
@@ -185,10 +185,6 @@ public class MainActivity extends Activity {
     private int padWidth;
     private TextView padSwitchBtn;
     private TextView padHint;
-    /** 物理手柄 / 键盘映射（A=呼吸、B=爆气、X=疾行、Start=菜单） */
-    private MiniGameMapping padMapping;
-    /** 正在录制绑定的动作名（null = 不在录制） */
-    private String padRecording;
 
     // ---- 【0.1.205】手柄模式：默认关，主屏不带按键 ----
     /** 手柄模式开关：关 = 按键层不显示（实测没场景用），开 = 露出一套按键 */
@@ -851,8 +847,6 @@ public class MainActivity extends Activity {
         });
         screenHost.post(this::layoutPocket);
 
-        padMapping = MiniGameMapping.load(this);
-
         // WebRTC 改成按需初始化：要建 EGL 上下文和 PeerConnectionFactory，
         // 放在启动路径上既慢又容易在个别机型上崩，等副屏真请求 RTC 时再建。
         // WebRtcBridge.init(...) 现在由 WebRtcBridge.answer() 内部触发。
@@ -878,8 +872,8 @@ public class MainActivity extends Activity {
         }
 
         // 服务已在跑，这时候才拿得到 MjpegServer 实例。
-        // 【0.1.261】小游戏不再注册成副屏帧源：副屏现在没有 ROM 时显示欢迎页，
-        // 只有内核真的出帧才会盖掉它。attachMiniGameSource() 保留但不再调用。
+        // 【0.1.280】小游戏链路已彻底删除（MiniGameCore/Mapping/Activity 三文件 + 附件源），
+        // 副屏没有 ROM 时显示欢迎页，只有内核真的出帧才会盖掉它。
 
         // 0.1.111-fix：从 0.1.132 回退后，画质/滤镜的旧偏好会带过来。
         // qnds/q3ds 被调到 3~4、抗锯齿 4x 时，单帧回读要几十毫秒 —— 主机卡、
@@ -1189,57 +1183,23 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent ev) {
-        if (padMapping == null) return super.dispatchKeyEvent(ev);
-        // 0.1.101：键位录制模式，先截获按键（Esc 取消），不进游戏
-        if (padRecording != null && ev.getAction() == android.view.KeyEvent.ACTION_DOWN) {
-            String nm = padRecording;
-            padRecording = null;
-            if (ev.getKeyCode() != android.view.KeyEvent.KEYCODE_ESCAPE) {
-                padMapping.bind(nm, ev.getKeyCode());
-                padMapping.save(this);
-                android.widget.Toast.makeText(this,
-                        nm + " → " + android.view.KeyEvent.keyCodeToString(ev.getKeyCode()),
-                        android.widget.Toast.LENGTH_SHORT).show();
-            }
+        // 【0.1.280】小游戏撤除：方向键 / ABXY 不再转给网页小游戏，全部还给系统。
+        // 0.1.252 之后只要「显示：上屏」，padMapping 那一支就会把方向键吞掉，
+        // 菜单和焦点动不了 —— 这就是「物理手柄方向键被吞」的根，随小游戏一起删掉。
+        int code = ev.getKeyCode();
+        boolean down = ev.getAction() == android.view.KeyEvent.ACTION_DOWN;
+        // 手柄的 A 键在 Android 里不会自动点焦点控件（只有方向键中点/回车会），这里补一刀；
+        // B 键当返回用，和触屏的返回一致。
+        if (down && (code == android.view.KeyEvent.KEYCODE_BUTTON_A
+                || code == android.view.KeyEvent.KEYCODE_BUTTON_1)) {
+            android.view.View f = getCurrentFocus();
+            if (f != null && f.isClickable()) { f.performClick(); return true; }
+        }
+        if (down && code == android.view.KeyEvent.KEYCODE_BUTTON_B) {
+            onBackPressed();
             return true;
         }
-        // 【0.1.252】菜单遥控：只有上屏小游戏在跑的时候才把手柄按键转给小游戏。
-        // 平时（设置页/游戏库）把方向键和确认键还给系统，Android 自己的焦点导航就能
-        // 用手柄/键盘走菜单；否则手柄一插上，菜单按钮全被这里吞掉，等于动不了。
-        if (!showingTop) {
-            int code = ev.getKeyCode();
-            boolean down = ev.getAction() == android.view.KeyEvent.ACTION_DOWN;
-            // 手柄的 A 键在 Android 里不会自动点焦点控件（只有方向键中点/回车会），这里补一刀；
-            // B 键当返回用，和触屏的返回一致。
-            if (down && (code == android.view.KeyEvent.KEYCODE_BUTTON_A
-                    || code == android.view.KeyEvent.KEYCODE_BUTTON_1)) {
-                android.view.View f = getCurrentFocus();
-                if (f != null && f.isClickable()) { f.performClick(); return true; }
-            }
-            if (down && code == android.view.KeyEvent.KEYCODE_BUTTON_B) {
-                onBackPressed();
-                return true;
-            }
-            return super.dispatchKeyEvent(ev);
-        }
-        int act = padMapping.actionFor(ev.getKeyCode());
-        if (act == 0) return super.dispatchKeyEvent(ev);
-        if (ev.getRepeatCount() > 0) return true;
-        boolean down = ev.getAction() == android.view.KeyEvent.ACTION_DOWN;
-        String a;
-        switch (act) {
-            case MiniGameMapping.UP: a = "up"; break;
-            case MiniGameMapping.DOWN: a = "down"; break;
-            case MiniGameMapping.LEFT: a = "left"; break;
-            case MiniGameMapping.RIGHT: a = "right"; break;
-            case MiniGameMapping.BREATH: a = "breath"; break;
-            case MiniGameMapping.BURST: a = "burst"; break;
-            case MiniGameMapping.BOOST: a = "boost"; break;
-            case MiniGameMapping.PAUSE: a = "pause"; break;
-            default: return super.dispatchKeyEvent(ev);
-        }
-        firePad(a, down);
-        return true;
+        return super.dispatchKeyEvent(ev);
     }
 
     // ============================================================
@@ -1268,22 +1228,6 @@ public class MainActivity extends Activity {
         });
         web.loadUrl("file:///android_asset/standby.html");
         return web;
-    }
-
-    /**
-     * 把上屏小游戏注册成副屏的帧源。
-     * 必须在对 server.start() 之后调用：MjpegServer.current() 的实例是 start() 里才赋值的，
-     * 0.1.81 把 attach 放在 start 之前，导致副屏一直只拿到 {"sid":"test"} 的兜底测试图案。
-     */
-    private void attachMiniGameSource() {
-        if (server == null || gameWeb == null) return;
-        try {
-            if (miniCore == null) miniCore = new MiniGameCore(gameWeb);
-            server.attachEmulator(miniCore);
-            server.setKernelInfo("彩蛋小游戏", "气贯长蛇 · 随机关");
-        } catch (Throwable e) {
-            CrashLog.note("minigame-attach", e);
-        }
     }
 
     /** 屏幕摆位：左右各留一段黑边给按键，屏幕按画幅等比居中 */
@@ -1726,791 +1670,17 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    /** 按键动作 → 小游戏 JS 桥（A/B/X/Start 走统一入口，菜单打开时语义自动切换） */
+    /**
+     * 按键动作 → 分屏切换。
+     * 0.1.280：内置小游戏撤除后，这一层只剩「上屏/下屏」切换还有意义；
+     * 呼吸/爆气/加速/菜单原本都是发给网页里 window.DP 的，现在没有接收方，
+     * 保留入口（按键外观与布局不动），但不再吞事件、不再往网页递 JS。
+     */
     private void firePad(String action, boolean down) {
-        if (action == null) return;
-        // 0.1.84：原生菜单/面板开着时，按键先给原生 UI，不再往网页里递
-        if (mgUi != null && mgUi.getVisibility() == View.VISIBLE && mgKey(action, down)) return;
-        switch (action) {
-            case "breath":
-                js("window.DP&&DP.press('A'," + down + ")");
-                break;
-            case "burst":
-                js("window.DP&&DP.press('B'," + down + ")");
-                break;
-            case "boost":
-                js("window.DP&&DP.press('X'," + down + ")");
-                break;
-            case "pause":
-                // 0.1.84：Start 不再交给网页，改成开/关原生菜单
-                if (down) toggleMgMenu();
-                break;
-            case "switch":
-                if (down) switchScreen();
-                break;
-            case "up":
-            case "down":
-            case "left":
-            case "right":
-                if (down) gameDir(action);
-                break;
-            default:
-                break;
-        }
+        if (action == null || !down) return;
+        if ("switch".equals(action)) switchScreen();
     }
 
-    private void gameDir(String d) {
-        js("window.DP&&DP.dir('" + d + "')");
-    }
-
-    private void js(String expr) {
-        if (gameWeb == null) return;
-        try {
-            gameWeb.evaluateJavascript(
-                    "(function(){try{" + expr + "}catch(e){}})()", null);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** 要拿返回值的 JS 调用（读排行榜用）：expr 必须是一个表达式 */
-    private void jsValue(String expr, android.webkit.ValueCallback<String> cb) {
-        if (gameWeb == null) {
-            if (cb != null) cb.onReceiveValue("null");
-            return;
-        }
-        try {
-            gameWeb.evaluateJavascript(
-                    "(function(){try{return " + expr + "}catch(e){return null}})()", cb);
-        } catch (Throwable t) {
-            if (cb != null) cb.onReceiveValue("null");
-        }
-    }
-
-    // ============================================================
-    // 小游戏 UI（原生浮层）：菜单 / 玩法说明 / 通关排行 / 通关结算
-    // 网页里的 #dp-menu / #dp-scores / #dp-help 正常不会打开（Start 由原生接管），
-    // 判定与成绩都走这里，避免两套 UI 打架。
-    // ============================================================
-    private android.widget.FrameLayout mgUi;
-    private LinearLayout mgMenuCard;
-    private LinearLayout mgInfoCard;
-    private LinearLayout mgScoreCard;
-    private LinearLayout mgScoreRows;
-    private TextView mgInfoTitle;
-    private TextView mgInfoBody;
-    private TextView mgInfoHint;
-    /** 菜单行视图，长度跟随 MG_ITEMS（0.1.101 加「键位映射」时踩过写死 4 的坑） */
-    private final TextView[] mgRows = new TextView[MG_ITEMS.length];
-    private static final String[] MG_ITEMS = {"继续游戏", "难度选择", "玩法说明", "键位映射", "通关排行", "重新开局"};
-    /** 菜单下标常量（以前 switch 里写死 1~4，加一项就全错位） */
-    private static final int MG_I_CONTINUE = 0, MG_I_TIER = 1, MG_I_HELP = 2, MG_I_KEYS = 3,
-            MG_I_SCORES = 4, MG_I_RESTART = 5;
-    /** 难度三档，与网页 DPPose 的 tier 一一对应 */
-    private static final String[] MG_TIERS = {"easy", "normal", "hard"};
-    private static final String[] MG_TIER_NAMES = {
-            "简单 · 1 个部位 · 5 穴", "普通 · 躯干 + 1 个部位 · 9 穴", "困难 · 躯干 + 2 个部位 · 11~13 穴"};
-    private int mgCursor;
-    private boolean mgMenuOpen;
-    private boolean mgCardOpen;
-    /** 0 = 无卡；1 = 说明；2 = 排行；3 = 通关结算 */
-    private int mgCardKind;
-    /** 原生菜单开的时候顺手把游戏暂停，关的时候恢复，免得看排行被撞死 */
-    private boolean mgPaused;
-    /**
-     * 0.1.147：难度问过没有（按「切到上屏」算一次）。
-     * 以前是在 onPageFinished 里 1.2 秒后无条件弹，用户还停在下屏菜单、
-     * 甚至已经进模拟器了，也会被一个「选择难度」挡住 —— 那是 bug，不是回到上屏的提示。
-     */
-    private boolean mgTierAsked;
-    /** 页面就绪时用户不在上屏：先用上次难度静默开局喂副屏，等真的切上来再问。 */
-    private boolean mgSilentStart;
-    /** 前台标志（onResume / onPause 维护）：后台一律不弹窗，否则会盖在模拟器上。 */
-    private boolean uiForeground;
-    /** 难度选择弹窗，onPause 时要主动关掉 */
-    private android.app.AlertDialog mgTierDlg;
-
-    private static final String MG_PREF = "dp_minigame";
-
-    private static final String MG_HELP =
-            "目标：按序踩完全部穴位点亮终点，蛇头进入终点格即通关。\n"
-                    + "通关还必须「蛇身仍压着起点」—— 蛇尾离开起点时终点会熄灭，"
-                    + "吃食变长可以把起点重新接上。\n\n"
-                    + "方向：十字键\n"
-                    + "呼吸（A）：按住，在判定区内松开；命中降紊乱，失误涨紊乱\n"
-                    + "爆气（B）：进入加速窗口，可撞碎障碍；每格削身长，紊乱 +5\n"
-                    + "疾行（X）：按住以最快速度移动，松开恢复\n"
-                    + "菜单（Start）：十字移动光标、A 确定、B 返回\n\n"
-                    + "地图：每局随机抽一套人体母版（站姿 / 马步 / 白鹤亮翅…），"
-                    + "终点在体内离起点最远处，穴位 3~20 个沿路升序分布，"
-                    + "且都被可破坏障碍封住，要爆气破开才吃得到。\n"
-                    + "呼吸节奏每局 1~9 组随机。\n"
-                    + "排行：只记通关，用时越短排名越高。\n\n"
-                    + "本作纯属虚构游戏设定，别照着练。累了就停。";
-
-    private android.content.SharedPreferences mgPref() {
-        return getSharedPreferences(MG_PREF, MODE_PRIVATE);
-    }
-
-    /** 上屏原生浮层：菜单卡 + 信息卡 + 排行卡 */
-    private void buildMgUi() {
-        if (topInner == null) return;
-        mgUi = new android.widget.FrameLayout(this);
-        mgUi.setBackgroundColor(Color.parseColor("#66000000"));
-        mgUi.setVisibility(View.GONE);
-
-        mgMenuCard = mgCard();
-        mgMenuCard.addView(mgTitle("游戏菜单"));
-        for (int i = 0; i < MG_ITEMS.length; i++) {
-            final int idx = i;
-            TextView row = new TextView(this);
-            row.setTextSize(15f);
-            row.setTextColor(Color.parseColor("#CFE8DB"));
-            row.setPadding(dp(14), dp(9), dp(14), dp(9));
-            row.setOnClickListener(v -> {
-                mgCursor = idx;
-                renderMgMenu();
-                mgConfirm();
-            });
-            mgRows[i] = row;
-            mgMenuCard.addView(row, mgRowLp());
-        }
-        mgMenuCard.addView(mgHint("十字移动 · A 确定 · B 返回 · Start 关闭"));
-
-        mgInfoCard = mgCard();
-        mgInfoTitle = mgTitle("");
-        mgInfoCard.addView(mgInfoTitle);
-        mgInfoBody = new TextView(this);
-        mgInfoBody.setTextSize(12.5f);
-        mgInfoBody.setTextColor(Color.parseColor("#CFE8DB"));
-        mgInfoBody.setLineSpacing(dp(3), 1f);
-        android.widget.ScrollView sv = new android.widget.ScrollView(this);
-        sv.addView(mgInfoBody, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
-        sv.setLayoutParams(new LinearLayout.LayoutParams(dp(310), dp(210)));
-        mgInfoCard.addView(sv);
-        mgInfoHint = mgHint("A / B 返回");
-        mgInfoCard.addView(mgInfoHint);
-
-        // 通关排行：表头 + 行（权重列，中文也能对齐）
-        mgScoreCard = mgCard();
-        mgScoreCard.addView(mgTitle("通关排行"));
-        mgScoreRows = new LinearLayout(this);
-        mgScoreRows.setOrientation(LinearLayout.VERTICAL);
-        android.widget.ScrollView sv2 = new android.widget.ScrollView(this);
-        sv2.addView(mgScoreRows, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
-        sv2.setLayoutParams(new LinearLayout.LayoutParams(dp(330), dp(215)));
-        mgScoreCard.addView(sv2);
-        mgScoreCard.addView(mgHint("按用时从短到长 · A / B 返回"));
-
-        android.widget.FrameLayout.LayoutParams inLp = new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
-        inLp.gravity = Gravity.CENTER;
-        mgUi.addView(mgMenuCard, inLp);
-        android.widget.FrameLayout.LayoutParams inLp2 = new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
-        inLp2.gravity = Gravity.CENTER;
-        mgUi.addView(mgInfoCard, inLp2);
-        android.widget.FrameLayout.LayoutParams inLp3 = new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
-        inLp3.gravity = Gravity.CENTER;
-        mgUi.addView(mgScoreCard, inLp3);
-        mgInfoCard.setVisibility(View.GONE);
-        mgScoreCard.setVisibility(View.GONE);
-
-        topInner.addView(mgUi, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-        renderMgMenu();
-    }
-
-    private LinearLayout mgCard() {
-        LinearLayout c = new LinearLayout(this);
-        c.setOrientation(LinearLayout.VERTICAL);
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setCornerRadius(dp(12));
-        bg.setColor(Color.parseColor("#F2101216"));
-        bg.setStroke(dp(1), Color.parseColor("#553A4A56"));
-        c.setBackground(bg);
-        c.setPadding(dp(10), dp(10), dp(10), dp(10));
-        return c;
-    }
-
-    private TextView mgTitle(String t) {
-        TextView v = new TextView(this);
-        v.setText(t);
-        v.setTextSize(16f);
-        v.setTextColor(Color.parseColor("#F0C060"));
-        v.setPadding(dp(6), 0, dp(6), dp(6));
-        return v;
-    }
-
-    private TextView mgHint(String t) {
-        TextView v = new TextView(this);
-        v.setText(t);
-        v.setTextSize(10.5f);
-        v.setTextColor(Color.parseColor("#99FFFFFF"));
-        v.setPadding(dp(6), dp(6), dp(6), 0);
-        return v;
-    }
-
-    private LinearLayout.LayoutParams mgRowLp() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(4);
-        return lp;
-    }
-
-    private void renderMgMenu() {
-        for (int i = 0; i < mgRows.length; i++) {
-            TextView row = mgRows[i];
-            if (row == null) continue;
-            boolean on = i == mgCursor;
-            String label = MG_ITEMS[i];
-            if (i == MG_I_TIER) label = "难度：" + mgTierLabel();
-            row.setText((on ? "▶ " : "　 ") + label);
-            row.setTextColor(on ? Color.parseColor("#F0C060") : Color.parseColor("#CFE8DB"));
-            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-            bg.setCornerRadius(dp(8));
-            bg.setColor(on ? Color.parseColor("#FF20362A") : Color.parseColor("#22171C22"));
-            bg.setStroke(dp(1), on ? Color.parseColor("#FFF0C060") : Color.parseColor("#333A4A56"));
-            row.setBackground(bg);
-        }
-    }
-
-    /**
-     * 用户真的在看上屏（小游戏）时才走这里：开菜单 → 光标落在「难度选择」→ 弹难度。
-     * 0.1.147：以前只挪在 onPageFinished 里，于是「没操作也弹」。
-     *
-     * @param resumeIfCancel 取消时要不要让上一局接着跑（切上来时正有一局静默局在跑：要）
-     */
-    private void enterMinigame(boolean resumeIfCancel) {
-        if (!gameReady || !uiForeground || mgTierAsked) return;
-        mgTierAsked = true;
-        mgSilentStart = false;
-        openMgMenuAt(MG_I_TIER);
-        showMgTierPicker(resumeIfCancel);
-    }
-
-    /** 打开原生菜单并把光标停在某一项（幂等：已经开着也只是换光标，不会关掉） */
-    private void openMgMenuAt(int item) {
-        if (mgUi == null) return;
-        mgMenuOpen = true;
-        mgCardOpen = false;
-        mgCardKind = 0;
-        mgCursor = item;
-        renderMgMenu();
-        mgMenuCard.setVisibility(View.VISIBLE);
-        mgInfoCard.setVisibility(View.GONE);
-        mgScoreCard.setVisibility(View.GONE);
-        mgUi.setVisibility(View.VISIBLE);
-        mgUi.bringToFront();
-        if (!mgPaused) {
-            js("window.DP&&DP.pause()");
-            mgPaused = true;
-        }
-    }
-
-    /** 后台静默开一局（不弹难度），用上次选过的档，没选过就普通 */
-    private void startMiniGameSilently() {
-        if (!gameReady) return;
-        String t = mgTier();
-        if (t.isEmpty()) t = "normal";
-        mgSilentStart = true;
-        setMgTier(t);   // 菜单里的难度一栏不至于显示「未选」
-        js("window.DP&&DP.start('" + t + "')");
-    }
-
-    private void dismissTierDialog() {
-        try {
-            if (mgTierDlg != null && mgTierDlg.isShowing()) mgTierDlg.dismiss();
-        } catch (Throwable e) {
-            CrashLog.note("mg-tier-dismiss", e);
-        }
-        mgTierDlg = null;
-    }
-
-    private void toggleMgMenu() {
-        if (mgUi == null) return;
-        if (mgMenuOpen || mgCardOpen) { closeMgAll(); return; }
-        mgMenuOpen = true;
-        mgCardOpen = false;
-        mgCardKind = 0;
-        mgCursor = 0;
-        renderMgMenu();
-        mgMenuCard.setVisibility(View.VISIBLE);
-        mgInfoCard.setVisibility(View.GONE);
-        mgScoreCard.setVisibility(View.GONE);
-        mgUi.setVisibility(View.VISIBLE);
-        mgUi.bringToFront();
-        if (!mgPaused) {
-            js("window.DP&&DP.pause()");
-            mgPaused = true;
-        }
-    }
-
-    private void closeMgAll() {
-        mgMenuOpen = false;
-        mgCardOpen = false;
-        mgCardKind = 0;
-        if (mgUi != null) mgUi.setVisibility(View.GONE);
-        if (mgPaused) {
-            js("window.DP&&DP.resume()");
-            mgPaused = false;
-        }
-    }
-
-    /** 原生菜单开着时接收按键：返回 true 表示已消费，不再转发给网页 */
-    private boolean mgKey(String action, boolean down) {
-        if (!down) return true;
-        if (mgCardOpen) {
-            if (mgCardKind == 3) {
-                // 通关结算卡：A 再来一局，B/Start 关闭
-                if ("breath".equals(action)) {
-                    closeMgAll();
-                    js("window.DP&&DP.start()");
-                } else if ("burst".equals(action) || "pause".equals(action)) {
-                    closeMgAll();
-                }
-                return true;
-            }
-            if ("breath".equals(action) || "burst".equals(action) || "pause".equals(action)) {
-                mgCardOpen = false;
-                mgCardKind = 0;
-                mgInfoCard.setVisibility(View.GONE);
-                mgScoreCard.setVisibility(View.GONE);
-                mgMenuCard.setVisibility(View.VISIBLE);
-                mgMenuOpen = true;
-            }
-            return true;
-        }
-        switch (action) {
-            case "up":
-                mgCursor = (mgCursor + MG_ITEMS.length - 1) % MG_ITEMS.length;
-                renderMgMenu();
-                return true;
-            case "down":
-                mgCursor = (mgCursor + 1) % MG_ITEMS.length;
-                renderMgMenu();
-                return true;
-            case "breath":
-                mgConfirm();
-                return true;
-            case "burst":
-            case "pause":
-                closeMgAll();
-                return true;
-            default:
-                return true;
-        }
-    }
-
-    private void mgConfirm() {
-        switch (mgCursor) {
-            case MG_I_TIER:
-                // 0.1.143：难度以前只挂在网页开始界面，而这里 onPageFinished 会直接
-                // DP.start() 自动开局 —— 等于玩家永远碰不到难度面板。现在原生菜单直接给。
-                showMgTierPicker(true);
-                break;
-            case MG_I_HELP:
-                mgCardKind = 1;
-                showMgInfo("玩法说明", MG_HELP, "A / B 返回");
-                break;
-            case MG_I_KEYS:
-                // 0.1.101：键位设置在主页菜单里，不再塞进游戏内按键区
-                closeMgAll();
-                showPadKeyMap();
-                break;
-            case MG_I_SCORES:
-                showMgScores();
-                break;
-            case MG_I_RESTART:
-                // 每局重开都要重新选难度（用户要求），不沿用上一局
-                showMgTierPicker(true);
-                break;
-            default:
-                closeMgAll();
-                break;
-        }
-    }
-
-    /** 已选难度（未选过返回空串，交给网页默认 normal） */
-    private String mgTier() {
-        String t = mgPref().getString("tier", "");
-        for (String s : MG_TIERS) if (s.equals(t)) return t;
-        return "";
-    }
-
-    private void setMgTier(String tier) {
-        mgPref().edit().putString("tier", tier).apply();
-        if (mgMenuCard != null) renderMgMenu();
-    }
-
-    private String mgTierLabel() {
-        String t = mgTier();
-        if (t.isEmpty()) return "未选";
-        return t.equals("easy") ? "简单" : t.equals("hard") ? "困难" : "普通";
-    }
-
-    /**
-     * 三档难度选择（原生）。选完立刻按该档开局。
-     *
-     * @param resumeOnCancel 取消时是否把游戏恢复运行（「重新开局」进来时要，首次进入时不要）
-     */
-    private void showMgTierPicker(boolean resumeOnCancel) {
-        if (isFinishing() || isDestroyed() || !uiForeground) return;
-        if (resumeOnCancel) js("window.DP&&DP.pause()");
-        dismissTierDialog();
-        try {
-            mgTierDlg = new android.app.AlertDialog.Builder(this)
-                    .setTitle("选择难度（每局都要选）")
-                    .setItems(new String[]{
-                            MG_TIER_NAMES[0], MG_TIER_NAMES[1], MG_TIER_NAMES[2]
-                    }, (d, which) -> {
-                        setMgTier(MG_TIERS[which]);
-                        closeMgAll();
-                        js("window.DP&&DP.start('" + MG_TIERS[which] + "')");
-                        android.widget.Toast.makeText(this,
-                                "难度：" + mgTierLabel(), android.widget.Toast.LENGTH_SHORT).show();
-                        mgTierDlg = null;
-                    })
-                    .setNegativeButton("取消", (d, w) -> {
-                        // 0.1.147：这里以前也调 DP.pause()（它其实是切换），
-                        // 结果「取消」把刚开始的一局又暂停了。改成明确 resume。
-                        closeMgAll();
-                        if (resumeOnCancel) js("window.DP&&DP.resume()");
-                        mgTierDlg = null;
-                    })
-                    .setOnCancelListener(d -> {
-                        closeMgAll();
-                        if (resumeOnCancel) js("window.DP&&DP.resume()");
-                        mgTierDlg = null;
-                    })
-                    .setCancelable(true)
-                    .show();
-        } catch (Throwable e) {
-            // 后台/窗口 token 失效时别让弹窗把整个页面带崩
-            CrashLog.note("mg-tier", e);
-            mgTierDlg = null;
-        }
-    }
-
-    /** 键位映射（物理键 → 小游戏动作）。从游戏内挪到菜单，游戏内只留操作键。 */
-    /**
-     * 玩法说明（弹窗版）：主页也能直接看，不依赖游戏内 Start 菜单那张卡。
-     * 文案仍然只有 MG_HELP 一份，改文案不会两处走样。
-     */
-    private void showHelpDialog() {
-        TextView body = new TextView(this);
-        body.setText(MG_HELP);
-        body.setTextSize(13f);
-        body.setTextColor(Color.parseColor("#CFE8DB"));
-        body.setLineSpacing(dp(3), 1f);
-        body.setPadding(dp(16), dp(10), dp(16), dp(10));
-        ScrollView sv = new ScrollView(this);
-        sv.addView(body);
-        new AlertDialog.Builder(this)
-                .setTitle("气贯长蛇 · 玩法说明")
-                .setView(sv)
-                .setPositiveButton("关闭", null)
-                .show();
-    }
-
-    /** 通关排行（弹窗版）：数据源和游戏内那张卡同一个 dp_minigame 的 clears。 */
-    private void showScoresDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(12), dp(10), dp(12), dp(10));
-        box.addView(mgScoreRow("排名", "玩家名", "用时", "通关时间", true));
-        org.json.JSONArray arr = mgLoadClears();
-        int n = Math.min(arr.length(), 20);
-        for (int i = 0; i < n; i++) {
-            org.json.JSONObject o = arr.optJSONObject(i);
-            if (o == null) continue;
-            String nm = o.optString("n", "");
-            if (nm.length() == 0) nm = "无名侠";
-            box.addView(mgScoreRow(String.valueOf(i + 1), nm,
-                    mgTime(o.optInt("t", 0)), mgDate(o.optLong("d", 0)), false));
-        }
-        if (n == 0) {
-            TextView empty = new TextView(this);
-            empty.setText("还没有通关记录。通关一次就会记进来。");
-            empty.setTextSize(11.5f);
-            empty.setTextColor(Color.parseColor("#8FB5A2"));
-            empty.setPadding(dp(8), dp(12), dp(8), dp(12));
-            box.addView(empty);
-        }
-        ScrollView sv = new ScrollView(this);
-        sv.addView(box);
-        new AlertDialog.Builder(this)
-                .setTitle("通关排行")
-                .setView(sv)
-                .setPositiveButton("关闭", null)
-                .show();
-    }
-
-    private void showPadKeyMap() {
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(20), dp(16), dp(20), dp(16));
-
-        TextView t = new TextView(this);
-        t.setText("按键映射（点动作后按新键，Esc 取消）");
-        t.setTextColor(Color.parseColor("#F0C060"));
-        t.setTextSize(16);
-        panel.addView(t);
-
-        for (String name : MiniGameMapping.NAMES) {
-            Button b = new Button(this);
-            b.setText(name + "：" + padMapping.boundKeys(name));
-            b.setOnClickListener(v -> {
-                padRecording = name;
-                android.widget.Toast.makeText(this, "按一个键绑定到「" + name + "」…",
-                        android.widget.Toast.LENGTH_SHORT).show();
-            });
-            panel.addView(b);
-        }
-
-        Button reset = new Button(this);
-        reset.setText("恢复默认");
-        reset.setOnClickListener(v -> {
-            padMapping.reset(this);
-            showPadKeyMap();
-        });
-        panel.addView(reset);
-
-        // 0.1.147：以前直接把整块 LinearLayout 塞进 setView，条目一多就被对话框高度裁掉，
-        // 只剩三行且滚不动。套一层 ScrollView（外加上限高度），条再多也能滑。
-        ScrollView sv = new ScrollView(this);
-        sv.setFillViewport(true);
-        sv.addView(panel, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
-        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.62f);
-        sv.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT, maxH));
-
-        new android.app.AlertDialog.Builder(this)
-                .setTitle("小游戏键位")
-                .setView(sv)
-                .setPositiveButton("关闭", null)
-                .show();
-    }
-
-    /** 只显示一张卡（菜单 / 说明 / 排行 / 结算互斥） */
-    private void mgShowCard(View card) {
-        mgMenuOpen = false;
-        mgCardOpen = true;
-        mgMenuCard.setVisibility(View.GONE);
-        mgInfoCard.setVisibility(card == mgInfoCard ? View.VISIBLE : View.GONE);
-        mgScoreCard.setVisibility(card == mgScoreCard ? View.VISIBLE : View.GONE);
-        mgUi.setVisibility(View.VISIBLE);
-        mgUi.bringToFront();
-    }
-
-    private void showMgInfo(String title, String body, String hint) {
-        mgCardKind = 1;
-        mgInfoTitle.setText(title);
-        mgInfoBody.setText(body);
-        mgInfoHint.setText(hint);
-        mgShowCard(mgInfoCard);
-    }
-
-    private org.json.JSONArray mgLoadClears() {
-        try {
-            return new org.json.JSONArray(mgPref().getString("clears", "[]"));
-        } catch (Throwable t) {
-            return new org.json.JSONArray();
-        }
-    }
-
-    /** 存一条通关记录，返回名次（1 基）。按用时升序，最多留 20 条。 */
-    private int mgSaveClear(String name, int timeMs) {
-        java.util.List<org.json.JSONObject> list = new java.util.ArrayList<>();
-        org.json.JSONArray arr = mgLoadClears();
-        for (int i = 0; i < arr.length(); i++) {
-            org.json.JSONObject o = arr.optJSONObject(i);
-            if (o != null) list.add(o);
-        }
-        org.json.JSONObject rec = new org.json.JSONObject();
-        try {
-            rec.put("n", name);
-            rec.put("t", Math.max(0, timeMs));
-            rec.put("d", System.currentTimeMillis());
-        } catch (Throwable ignored) {
-        }
-        list.add(rec);
-        java.util.Collections.sort(list, (a, b) -> a.optInt("t", 0) - b.optInt("t", 0));
-
-        int rank = 0;
-        org.json.JSONArray out = new org.json.JSONArray();
-        for (int i = 0; i < list.size(); i++) {
-            if (list.get(i) == rec) rank = i + 1;
-            if (i < 20) out.put(list.get(i));
-        }
-        mgPref().edit().putString("clears", out.toString()).apply();
-        return rank;
-    }
-
-    /** 用时显示：不足 1 分钟按「秒」，超过按「分秒」 */
-    private String mgTime(int ms) {
-        int total = Math.max(0, ms);
-        int s = total / 1000;
-        int cs = (total % 1000) / 100;
-        int m = s / 60;
-        return (m > 0 ? m + "分" : "") + (s % 60) + "." + cs + "秒";
-    }
-
-    private String mgDate(long t) {
-        try {
-            return new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
-                    .format(new java.util.Date(t));
-        } catch (Throwable e) {
-            return "";
-        }
-    }
-
-    private TextView mgCell(String t, float w, boolean head, int align) {
-        TextView v = new TextView(this);
-        v.setText(t);
-        v.setTextSize(head ? 10.5f : 11.5f);
-        v.setTextColor(Color.parseColor(head ? "#F0C060" : "#CFE8DB"));
-        v.setSingleLine(true);
-        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        v.setGravity(align);
-        v.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, w));
-        return v;
-    }
-
-    private LinearLayout mgScoreRow(String rank, String name, String time, String when, boolean head) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(mgCell(rank, 0.6f, head, Gravity.CENTER));
-        row.addView(mgCell(name, 1.8f, head, Gravity.START));
-        row.addView(mgCell(time, 1.4f, head, Gravity.CENTER));
-        row.addView(mgCell(when, 1.9f, head, Gravity.END));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(2);
-        row.setLayoutParams(lp);
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setCornerRadius(dp(6));
-        bg.setColor(Color.parseColor(head ? "#1A2C24" : "#141F19"));
-        row.setBackground(bg);
-        row.setPadding(dp(6), dp(2), dp(6), dp(2));
-        return row;
-    }
-
-    /** 排行：标题 + 排名 / 玩家名 / 用时 / 通关时间 */
-    private void showMgScores() {
-        mgCardKind = 2;
-        mgScoreRows.removeAllViews();
-        mgScoreRows.addView(mgScoreRow("排名", "玩家名", "用时", "通关时间", true));
-        org.json.JSONArray arr = mgLoadClears();
-        int n = Math.min(arr.length(), 20);
-        for (int i = 0; i < n; i++) {
-            org.json.JSONObject o = arr.optJSONObject(i);
-            if (o == null) continue;
-            String nm = o.optString("n", "");
-            if (nm.length() == 0) nm = "无名侠";
-            mgScoreRows.addView(mgScoreRow(String.valueOf(i + 1), nm,
-                    mgTime(o.optInt("t", 0)), mgDate(o.optLong("d", 0)), false));
-        }
-        if (n == 0) {
-            TextView empty = new TextView(this);
-            empty.setText("还没有通关记录。通关一次就会记进来。");
-            empty.setTextSize(11.5f);
-            empty.setTextColor(Color.parseColor("#8FB5A2"));
-            empty.setPadding(dp(8), dp(12), dp(8), dp(12));
-            mgScoreRows.addView(empty);
-        }
-        mgShowCard(mgScoreCard);
-    }
-
-    /** 通关结算：先问玩家名（每次通关都问，默认填上次的），再记榜出卡 */
-    private void handleClear(final int timeMs, final String pose) {
-        if (isFinishing()) return;
-        final android.widget.EditText input = new android.widget.EditText(this);
-        input.setSingleLine(true);
-        input.setText(mgPref().getString("player", ""));
-        input.setHint("玩家名（留空记作「无名侠」）");
-        new AlertDialog.Builder(this)
-                .setTitle("通关！用时 " + mgTime(timeMs))
-                .setView(input)
-                .setPositiveButton("记入排行", (d, w) -> {
-                    String n = input.getText() == null ? "" : input.getText().toString().trim();
-                    if (n.length() == 0) n = "无名侠";
-                    if (n.length() > 12) n = n.substring(0, 12);
-                    mgPref().edit().putString("player", n).apply();
-                    int rank = mgSaveClear(n, timeMs);
-                    showClearCard(n, rank, timeMs, pose);
-                })
-                .setNegativeButton("不记", (d, w) -> showClearCard("", 0, timeMs, pose))
-                .setCancelable(false)
-                .show();
-    }
-
-    private void showClearCard(String name, int rank, int timeMs, String pose) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("用时 ").append(mgTime(timeMs)).append('\n');
-        if (rank > 0) sb.append("名次 第 ").append(rank).append(" 名\n");
-        sb.append("玩家 ").append(name.length() == 0 ? "（未记录）" : name).append('\n');
-        if (pose != null && pose.length() > 0) sb.append("地图 ").append(pose).append('\n');
-        sb.append('\n').append("通关条件：诸穴按序踩满 · 蛇身仍压着起点 · 蛇头进入终点。");
-        showMgInfo("通关！", sb.toString(), "A 再来一局 · B 关闭");
-        mgCardKind = 3;
-    }
-
-    /** 网页回传结果：onResult = 死亡，onClear = 通关 */
-    private final class GameBridge {
-        @android.webkit.JavascriptInterface
-        public void onResult(String json) {
-            android.util.Log.i("DualPaneMini", "result " + json);
-        }
-
-        /** 主页「键位」按钮：录物理键要截 KeyEvent，只能在 Android 侧做 */
-        @android.webkit.JavascriptInterface
-        public void openKeyMap() {
-            runOnUiThread(() -> showPadKeyMap());
-        }
-
-        /**
-         * 上屏开始界面的「玩法说明」：文案只有 MG_HELP 一份，
-         * 下屏主页不再放这三个入口，统一从游戏里进。
-         */
-        @android.webkit.JavascriptInterface
-        public void openHelp() {
-            runOnUiThread(() -> showHelpDialog());
-        }
-
-        /** 上屏开始界面的「成绩排行」：数据仍是 dp_minigame 的 clears。 */
-        @android.webkit.JavascriptInterface
-        public void openScores() {
-            runOnUiThread(() -> showScoresDialog());
-        }
-
-        @android.webkit.JavascriptInterface
-        public void onClear(String json) {
-            android.util.Log.i("DualPaneMini", "clear " + json);
-            int ms = 0;
-            String pose = "";
-            try {
-                org.json.JSONObject o = new org.json.JSONObject(json);
-                ms = o.optInt("timeMs", 0);
-                pose = o.optString("pose", "");
-            } catch (Throwable ignored) {
-            }
-            final int t = ms;
-            final String p = pose;
-            runOnUiThread(() -> handleClear(t, p));
-        }
-    }
 
     // 0.1.139：DirStick（小游戏方向摇杆）已删除——它常年压在十字键上方，
     // 拇指一挪就误触。小游戏方向是「保持式四向」，十字键足够，摇杆不做。
@@ -8424,16 +7594,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    /**
-     * 0.1.147：进模拟器（或按 Home）时，把还开着的「选择难度」关掉。
-     * 之前它是独立窗口，用户什么都没操作、画面切走之后还留了一层在上面。
-     */
     @Override
     protected void onPause() {
         super.onPause();
         uiForeground = false;
         MjpegServer.setUiForeground(false);
-        dismissTierDialog();
     }
 
     @Override
