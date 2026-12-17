@@ -2352,3 +2352,5 @@ JNIEXPORT void JNICALL Java_io_dualpane_app_Emulator3DS_nativeSetQuality(JNIEnv*
 **真机回归（OPPO PLD110 / Android 16）：** MM4 开场 CG 下未映射累计 39 → 13699 越过 4096，
 `3ds-fatal` 零新增，爆发行只 1 条，`emu_tick` 10 秒差值 60.4 fps、`stuck=0`。
 代价是真空指针打转不再自动停机，改由 `dp3ds-stage.txt` 的累计增速 + 爆发行 PC 判定。
+**追加（16 分钟挂机复测）：** 累计 39 → 2115 → 24013 → 63637 → 119621 → **134155**，`emu_tick` 57,924（均值 60.3fps），
+`stuck=0`；`3ds-fatal` 零新增，爆发行只有 1 条且不重复。累计第一名 `PC=00246F4C@00B290E0` 命中 13.2 万次也未停机。
