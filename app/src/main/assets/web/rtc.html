@@ -210,6 +210,15 @@
     </div>
   </div>
 
+  <div class="sec">
+    <div class="t">触摸板 <span class="v" id="tbNow">关</span></div>
+    <div class="row" id="tbRow">
+      <button data-tb="0">关</button>
+      <button data-tb="1">开</button>
+    </div>
+    <div class="tip">开 = 副屏只放大上屏时，点上屏任意位置就按同相对位置按下屏（NDS 塞尔达 / 3DS 下屏菜单都能点）。需要主机「设置 → 副机接管下屏触控」也打开。</div>
+  </div>
+
   <div class="sec fold" id="secHand">
     <div class="t">手感 <span class="foldMark">展开</span></div>
     <div class="foldBody">
@@ -610,10 +619,25 @@
     }
     if (o.t === 'key') post('/api/key', 'mask=' + o.m + '&cid=' + CID);
     else if (o.t === 'stick') post('/api/stick', 'cx=' + o.x + '&cy=' + o.y + '&cid=' + CID);
-    else if (o.t === 'touch' && TOUCH_SID) {
-      post('/api/touch', 'sid=' + encodeURIComponent(TOUCH_SID)
-        + '&x=' + o.x + '&y=' + o.y + '&action=' + o.a + '&t=' + Date.now());
-    }
+    else if (o.t === 'touch' && TOUCH_SID) postTouch(o);
+  }
+
+  // 【0.1.289 / P0-8】触摸被主机丢掉（副机接管没开 / 本机刚碰过去重）时给一句提示，别让人以为点坏了
+  let touchHintAt = 0;
+  function postTouch(o) {
+    fetch('/api/touch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'sid=' + encodeURIComponent(TOUCH_SID) + '&x=' + o.x + '&y=' + o.y
+        + '&action=' + o.a + '&t=' + Date.now()
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j || !j.skipped) return;
+      const now = Date.now();
+      if (now - touchHintAt < 4000) return;
+      touchHintAt = now;
+      setHud('主机没接手：设置里打开「副机接管下屏触控」');
+      wakeUi();
+    }).catch(function () {});
   }
 
   // 屏幕坐标 → 页面未旋转时的坐标（手动转 90° 后点哪儿都得对得上）
@@ -640,7 +664,57 @@
     return null;
   }
 
-  let touching = false, lastTouchAt = 0, lastNX = 0, lastNY = 0;
+  // 【0.1.289 / P0-8】副屏当触摸板：只放大上屏时没法点下屏，把点到的那块画面当坐标域，
+  // 按相对位置换算成下屏归一化坐标发出去。整块画面都算，不要求下屏出现在画面上。
+  function mapAsPad(clientX, clientY) {
+    const p = toLocal(clientX, clientY);
+    const x = p.x * cv.width / Math.max(cv.clientWidth, 1);
+    const y = p.y * cv.height / Math.max(cv.clientHeight, 1);
+    for (let i = 0; i < slots.length; i++) {
+      const v = slots[i].view;
+      if (!v) continue;
+      if (x < v.x || x > v.x + v.w || y < v.y || y > v.y + v.h) continue;
+      return { s: { sid: TOUCH_SID }, nx: (x - v.x) / v.w, ny: (y - v.y) / v.h };
+    }
+    // 点在黑边上：按整个 canvas 的显示区算，至少别让大边距变成死区
+    const r = cv.getBoundingClientRect();
+    const nx = (clientX - r.left) / Math.max(1, r.width);
+    const ny = (clientY - r.top) / Math.max(1, r.height);
+    return { s: { sid: TOUCH_SID }, nx: Math.min(1, Math.max(0, nx)), ny: Math.min(1, Math.max(0, ny)) };
+  }
+
+  let touching = false, padMode = false, lastTouchAt = 0, lastNX = 0, lastNY = 0;
+
+  // 【0.1.289 / P0-8】触摸板开关：开着且点到的是非触摸屏（上屏），就按相对位置转成下屏坐标
+  let tbOn = localStorage.getItem('dp.tb') === '1';
+  const tbNow = document.getElementById('tbNow');
+  function paintTb() {
+    const rows = document.querySelectorAll('#drawer #tbRow [data-tb]');
+    for (let i = 0; i < rows.length; i++) rows[i].classList.toggle('on', (rows[i].dataset.tb === '1') === tbOn);
+    if (tbNow) tbNow.textContent = tbOn ? '开' : '关';
+  }
+  function pickTouch(ev) {
+    const h = hitSlot(ev.clientX, ev.clientY);
+    if (h && h.s.sid === TOUCH_SID) return h;
+    if (!tbOn || !TOUCH_SID) return h;
+    return mapAsPad(ev.clientX, ev.clientY);
+  }
+  paintTb();
+  (function () {
+    const row = document.getElementById('tbRow');
+    if (!row) return;
+    row.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-tb]');
+      if (!b) return;
+      e.stopPropagation();
+      tbOn = b.dataset.tb === '1';
+      localStorage.setItem('dp.tb', tbOn ? '1' : '0');
+      paintTb();
+      setHud(tbOn ? '触摸板开：点上屏 = 按下屏同位置' : '触摸板关');
+      wakeUi();
+    });
+  })();
+
   function showDot(ev) {
     const p = toLocal(ev.clientX, ev.clientY);
     dot.style.display = 'block';
@@ -652,10 +726,13 @@
     ev.preventDefault();
     // 【0.1.232】按键模式下摸画面不唤回工具条（GBA/NDS 用虚拟键时这儿也会被点到）
     if (!pad.classList.contains('on')) wakeUi();
-    const h = hitSlot(ev.clientX, ev.clientY);
+    const h = pickTouch(ev);
     if (!h || h.s.sid !== TOUCH_SID) return;
     try { cv.setPointerCapture(ev.pointerId); } catch (_) {}
     touching = true;
+    // 这次按下落在那块屏上就一路按那块屏算：上屏当触摸板时，拖动也该跟着上屏走
+    const rawH = hitSlot(ev.clientX, ev.clientY);
+    padMode = !rawH || rawH.s.sid !== TOUCH_SID;
     showDot(ev);
     lastNX = h.nx;
     lastNY = h.ny;
@@ -666,7 +743,7 @@
     const now = Date.now();
     if (now - lastTouchAt < 50) return;
     lastTouchAt = now;
-    const h = hitSlot(ev.clientX, ev.clientY);
+    const h = padMode ? mapAsPad(ev.clientX, ev.clientY) : hitSlot(ev.clientX, ev.clientY);
     if (!h) return;
     showDot(ev);
     lastNX = h.nx;
