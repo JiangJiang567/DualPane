@@ -41,3 +41,38 @@ gradle.properties
 .apkcheck/
 .apkcheck2/
 .native-build*/
+
+# ROM / 商业游戏素材（绝不可入库，1.0 开源前清掉）
+*.nds
+*.dsi
+*.3ds
+*.cci
+*.cxi
+*.cia
+*.3dsx
+*.gba
+*.gbc
+*.gb
+*.sfc
+*.smc
+*.nes
+*.iso
+
+# 本地模拟器工具（Windows 版 melonDS 等，第三方二进制不入库）
+tools/melonds/*.exe
+tools/melonds/*.dll
+tools/melonds/*.zip
+tools/melonds/*.7z
+tools/melonds/*.pdb
+
+# 超分实验（模型权重与中间输出，几百 MB，不入库）
+docs/sr-lab/models/
+docs/sr-lab/out/
+docs/sr-lab/out_top/
+docs/sr-lab/out_bottom/
+
+# 调试产物（aapt badging 转储、探针输出等）
+badging_*.txt
+dist/*.txt
+dist/*.3dsx
+dist/*.log
