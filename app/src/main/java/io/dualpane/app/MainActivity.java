@@ -913,7 +913,8 @@ public class MainActivity extends Activity {
         if (bootError != null) {
             status.setText("启动阶段出错：" + bootError.getClass().getSimpleName()
                     + "：" + String.valueOf(bootError.getMessage())
-                    + "\n崩溃记录已写到 Android/data/io.dualpane.app/files/ 下，文件名 crash-*.txt");
+                    + "\n崩溃记录已写到 Android/data/io.dualpane.app/files/ 下："
+                + "真崩溃是 crash-*.txt，运行现场的例行记录是 note-*.txt");
         }
         handler.post(updateLoop);
     }
@@ -4744,16 +4745,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String collectCrashText() {        File newest = null;
-        File[] dirs = new File[]{getExternalFilesDir(null), getFilesDir()};
-        for (File dir : dirs) {
-            if (dir == null) continue;
-            File[] files = dir.listFiles((d, name) -> name.startsWith("crash-") && name.endsWith(".txt"));
-            if (files == null) continue;
-            for (File f : files) {
-                if (newest == null || f.getName().compareTo(newest.getName()) > 0) newest = f;
-            }
-        }
+    private String collectCrashText() {
+        // 【0.1.285】0.1.285 起真崩溃写 crash-*、主动现场写 note-*，
+        // 导出优先真崩溃，没有才退到最新一份 note，免得再导出「音频拉伸 → 关」这种例行记录。
+        File newest = CrashLog.newestForExport(this);
         if (newest != null) {
             try {
                 return new String(Files.readAllBytes(newest.toPath()), StandardCharsets.UTF_8);
