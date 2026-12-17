@@ -487,8 +487,12 @@ public final class MjpegServer {
     /** 【0.1.288 / P0-3】切画质档（0 流畅 / 1 清晰 / 2 无损 PNG）。越界忽略。 */
     public void setQGrade(int g) {
         if (g < 0 || g > 2) return;
+        boolean changed = qGrade != g;
         qGrade = g;
         if (g < 2) jpegQuality = GRADE_JPEG[g];
+        // 缓存里是旧档编码出来的帧；不清掉的话，静止的屏（下屏、菜单）会一直重发旧格式，
+        // 一条流里就混着 JPEG 和 PNG 两种分片。清空让所有屏按新档重新编一遍。
+        if (changed) latestBySid.clear();
     }
 
     public int qGrade() { return qGrade; }
@@ -926,9 +930,17 @@ public final class MjpegServer {
         return jpegOut.toByteArray();
     }
 
-    /** 流分片声明的 MIME 必须跟着档位走：PNG 帧被标成 image/jpeg，浏览器会直接黑屏。 */
-    private String streamMime() {
-        return qGrade == 2 ? "image/png" : "image/jpeg";
+    /**
+     * 分片 MIME 按帧字节判，不按档位猜：
+     * 无损档下绝大多数帧是 PNG（魔数 89 50 4E 47），但「没载 ROM 时的测试图案」这条老链路
+     * 出的是预先压好的 JPEG，按档位声明会让副屏按 PNG 解 JPEG，直接黑屏。
+     */
+    private static String mimeOf(byte[] frame) {
+        if (frame != null && frame.length > 8 && (frame[0] & 0xFF) == 0x89
+                && frame[1] == 'P' && frame[2] == 'N' && frame[3] == 'G') {
+            return "image/png";
+        }
+        return "image/jpeg";
     }
 
     /** 实际压图用的质量：有线连过来的副屏直接抬到 92（用户手动调到更高则听用户的）。 */
@@ -1707,7 +1719,7 @@ public final class MjpegServer {
                 conn.lastWriteAt = SystemClock.elapsedRealtime();
                 conn.writingSince = conn.lastWriteAt;
                 try {
-                    out.write(("--dpframe\r\nContent-Type: " + streamMime() + "\r\nContent-Length: "
+                    out.write(("--dpframe\r\nContent-Type: " + mimeOf(frame) + "\r\nContent-Length: "
                             + frame.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
                     out.write(frame);
                     out.write("\r\n".getBytes(StandardCharsets.UTF_8));
