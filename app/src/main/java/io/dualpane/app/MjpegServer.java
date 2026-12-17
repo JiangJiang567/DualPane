@@ -1398,6 +1398,9 @@ public final class MjpegServer {
                 }
                 respond(out, "application/json", ("{\"frames\":" + frameIndex.get()
                         + ",\"clients\":" + clients.get()
+                        // 【0.1.282 / #171】RTC 会话数是另一套计数。副屏页拿它判断
+                        // 「自己这条 WebRTC 连接还在不在」，别再用 clients 兜。
+                        + ",\"rtc\":" + WebRtcBridge.count()
                         + ",\"lastTouchMs\":" + lastTouchAt.get()
                         + ",\"keyClients\":" + keyMasks.size()
                         + ",\"fps\":" + fps

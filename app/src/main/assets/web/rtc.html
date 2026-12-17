@@ -400,6 +400,10 @@
   let dc = null;
   let frames = 0, lastFps = Date.now();
   let rtcStartedAt = 0, rtcFrames = 0;
+  // 【0.1.282 / #171】RTC 到底有没有在出帧，只能看「自己解出来的帧数」。
+  // 主机侧 /api/state.clients 只数 MJPEG 连接，RTC 会话是另一套（0.1.282 起 state 里有 rtc 字段），
+  // 以前拿 clients===0 当「副屏掉线」，RTC 正常时也成立 → 每 6 秒把好会话掐掉，掐两次就锁死 MJPEG。
+  let lastRtcFrames = 0, rtcIdleSec = 0;
   let recTry = 0, recTimer = 0, fbTimer = 0, vpTimer = 0;
   let vpHint = { w: 0, h: 0 };
   let adjState = null;
@@ -727,7 +731,15 @@
 
   function countVideoFrames(v) {
     if (v.requestVideoFrameCallback) {
-      const step = function () { frames++; rtcFrames++; v.requestVideoFrameCallback(step); };
+      const step = function () {
+        // 【0.1.282 / #171】RTC 真出帧了就把降级标记洗掉：这个标记是「这台机器上 RTC 曾经不行」的粘性记忆，
+        // 不清的话 auto 永远走 MJPEG，用户看到的就是「要点一下协议才高清」。
+        if (rtcFrames === 0) {
+          try { localStorage.removeItem('dp.degraded'); } catch (_) {}
+          pushLog('RTC 首帧到达，解除降级标记');
+        }
+        frames++; rtcFrames++; v.requestVideoFrameCallback(step);
+      };
       v.requestVideoFrameCallback(step);
     } else {
       setInterval(function () { if (v.videoWidth) { frames++; rtcFrames++; } }, 33);
@@ -1855,18 +1867,30 @@
       // 或 (b) 主机 12 秒没出新帧（sid 对不上 / 会话死掉），都强制重开一次流；
       // 最多连续 5 次，出帧后自动复位，避免死循环。
       const hf = s.frames | 0;
-      const noClient = !!(romLoaded && (s.clients | 0) === 0);
+      // 【0.1.282 / #171】「副屏掉线」的判据：RTC 走的是会话，不进 clients 计数。
+      // 现在三选一才算真掉线：自己没有 RTC 会话 + 主机既没有 MJPEG 客户端也没有 RTC 会话。
+      const rtcSessions = s.rtc | 0;
+      const ownRtc = activeProto === 'rtc';
+      const noClient = !!(romLoaded && (s.clients | 0) === 0 && rtcSessions === 0 && !ownRtc);
       if (hf !== lastHostFrames) {
         lastHostFrames = hf;
         stallSec = 0;
         stallTries = 0;
       }
+      // RTC 自己的出帧计数：连续 8 秒一帧没解出来，才算这一路真死了（会话在≠画面在）
+      if (rtcFrames !== lastRtcFrames) { rtcIdleSec = 0; lastRtcFrames = rtcFrames; }
+      else if (ownRtc && romLoaded) rtcIdleSec++;
       if (noClient) clientStallSec++; else { clientStallSec = 0; stallTries = 0; }
-      if (romLoaded && !noClient) stallSec++;
-      const needReset = (noClient && clientStallSec >= 6) || (romLoaded && stallSec >= 12);
+      // s.frames 是主机 MJPEG 的帧序号，RTC 走它永远是 0，拿它当 RTC 的心跳会每 12 秒误杀一次
+      if (romLoaded && !noClient && !ownRtc) stallSec++;
+      const needReset = (noClient && clientStallSec >= 6)
+        || (romLoaded && !ownRtc && stallSec >= 12)
+        || (ownRtc && romLoaded && rtcIdleSec >= 8);
       if (needReset && stallTries < 5) {
         stallSec = 0;
         clientStallSec = 0;
+        rtcIdleSec = 0;
+        lastRtcFrames = rtcFrames;
         stallTries++;
         // 【0.1.278 / #168】RTC 屡次连上却一帧都没有（主机侧压根没建流）时，用 MJPEG 兜底：
         // MJPEG 是纯 HTTP，实测新连接能被主机正常接住。不这样锁，就会一直在

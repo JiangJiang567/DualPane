@@ -314,6 +314,14 @@ final class WebRtcBridge {
         return "RTC=" + sessions.size() + " 推帧=" + pushMs + "ms/" + pushes;
     }
 
+    /**
+     * 【0.1.282 / #171】在线 RTC 会话数。
+     * 副屏页要靠它判断「自己这条连接在不在」——只看 clients（MJPEG）会把健康的 RTC 会话当成掉线。
+     */
+    static int count() {
+        return sessions.size();
+    }
+
     /** 每编完一帧就喂给所有在线会话；没有会话时直接返回，不浪费转换开销。 */
     static void feed(CoreSource core) {
         if (core == null || sessions.isEmpty()) return;
