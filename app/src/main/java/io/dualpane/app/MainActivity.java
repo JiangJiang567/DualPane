@@ -675,11 +675,14 @@ public class MainActivity extends Activity {
                 perf.edit().putInt("fps", 60).putBoolean("fps60mig", true).apply();
             }
             server.setPerf(perf.getInt("fps", 60), perf.getInt("q", 70));
+            // 【0.1.288 / P0-3】画质档持久化：默认 1 = 清晰（JPEG 92）；2 = 无损 PNG 需手动开
+            server.setQGrade(perf.getInt("qg", 1));
             server.setOnSettingsChanged(() -> {
                 StickTuning.save(this);
                 getSharedPreferences("dp_perf", MODE_PRIVATE).edit()
                         .putInt("fps", server.fps())
                         .putInt("q", server.jpegQuality())
+                        .putInt("qg", server.qGrade())
                         .apply();
             });
             // 【0.1.224】/api/settings 的 q：3DS 画质远程切换，落盘到 dp_pref.q3ds（与游戏内 ▣ 画质同一处）

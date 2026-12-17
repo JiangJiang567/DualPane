@@ -423,6 +423,14 @@ public final class MjpegServer {
     /** 副屏 MJPEG 画质：70 时细线/文字最先烂，提到 88（局域网带宽够，单帧约 40~70KB）。 */
     private volatile int jpegQuality = 88;
     /**
+     * 【0.1.288 / P0-3】副屏推流画质档，替代"随手给个 q 数字"：
+     * 0 = 流畅（JPEG 70）/ 1 = 清晰（JPEG 92，默认）/ 2 = 无损（PNG）。
+     * 副屏在大屏上放大像素画时，JPEG 的 8×8 DCT 振铃会跟着放大，所以给一条无损档；
+     * PNG 单帧体积约 JPEG 的 3~6 倍，只适合有线 / 局域网好、且副屏 CPU 有余量时手动开。
+     */
+    private volatile int qGrade = 1;
+    private static final int[] GRADE_JPEG = {70, 92, 92};
+    /**
      * T10-1：主机是否先自己放大。1 = 直发原生帧（副屏自己放大/锐化），2 = 老行为（2 倍双线性后编码）。
      * 默认 2，保持与主干一致；验证过再改默认。
      */
@@ -475,6 +483,15 @@ public final class MjpegServer {
         this.fps = fps < 5 ? 5 : (fps > 60 ? 60 : fps);
         this.jpegQuality = quality < 30 ? 30 : (quality > 95 ? 95 : quality);
     }
+
+    /** 【0.1.288 / P0-3】切画质档（0 流畅 / 1 清晰 / 2 无损 PNG）。越界忽略。 */
+    public void setQGrade(int g) {
+        if (g < 0 || g > 2) return;
+        qGrade = g;
+        if (g < 2) jpegQuality = GRADE_JPEG[g];
+    }
+
+    public int qGrade() { return qGrade; }
 
     public void setKernelInfo(String kernel, String rom) {
         this.kernelLabel = kernel == null ? "" : kernel;
@@ -899,8 +916,19 @@ public final class MjpegServer {
 
     private byte[] compress(android.graphics.Bitmap bmp) {
         jpegOut.reset();
-        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality(), jpegOut);
+        // 【0.1.288 / P0-3】无损档走 PNG：像素画放大到大屏时，JPEG 的块效应会被一起放大，
+        // PNG 逐像素无损（单帧大 3~6 倍，只给手动开启用）。jpegOut 只是复用的字节缓冲，名字保留。
+        if (qGrade == 2) {
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, jpegOut);
+        } else {
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality(), jpegOut);
+        }
         return jpegOut.toByteArray();
+    }
+
+    /** 流分片声明的 MIME 必须跟着档位走：PNG 帧被标成 image/jpeg，浏览器会直接黑屏。 */
+    private String streamMime() {
+        return qGrade == 2 ? "image/png" : "image/jpeg";
     }
 
     /** 实际压图用的质量：有线连过来的副屏直接抬到 92（用户手动调到更高则听用户的）。 */
@@ -1409,6 +1437,7 @@ public final class MjpegServer {
                         + ",\"keyClients\":" + keyMasks.size()
                         + ",\"fps\":" + fps
                         + ",\"q\":" + jpegQuality
+                        + ",\"qg\":" + qGrade
                         + ",\"kernel\":\"" + jsonEscape(kernel) + "\""
                         + ",\"rom\":\"" + jsonEscape(romLabel) + "\""
                         + ",\"hub\":" + hub                        + ",\"audio\":" + audioRate
@@ -1678,7 +1707,7 @@ public final class MjpegServer {
                 conn.lastWriteAt = SystemClock.elapsedRealtime();
                 conn.writingSince = conn.lastWriteAt;
                 try {
-                    out.write(("--dpframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                    out.write(("--dpframe\r\nContent-Type: " + streamMime() + "\r\nContent-Length: "
                             + frame.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
                     out.write(frame);
                     out.write("\r\n".getBytes(StandardCharsets.UTF_8));
@@ -1909,12 +1938,18 @@ public final class MjpegServer {
         respond(out, "application/json", json.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** 推流参数：GET 读、POST 写（form: fps=5..60, q=30..95, scale=1|2）。 */
+    /**
+     * 推流参数：GET 读、POST 写（form: fps=5..60, q=30..95, qg=0|1|2, scale=1|2）。
+     * 【0.1.288 / P0-3】新增 qg 画质档：副屏只报档位，质量/编码格式由主机决定，
+     * 免得每个客户端自己猜 q 数字（老页面仍发 q=，按数值归到流畅/清晰两档）。
+     */
     private void handlePerf(OutputStream out, byte[] body, boolean write) throws IOException {
         if (write) {
             int f = fps;
             int q = jpegQuality;
             int sc = sendScale;
+            int g = -1;
+            boolean qSeen = false;
             String text = new String(body, StandardCharsets.UTF_8);
             for (String pair : text.split("&")) {
                 int eq = pair.indexOf('=');
@@ -1923,17 +1958,24 @@ public final class MjpegServer {
                 String v = pair.substring(eq + 1);
                 try {
                     if (k.equals("fps")) f = Integer.parseInt(v);
-                    else if (k.equals("q")) q = Integer.parseInt(v);
+                    else if (k.equals("q")) { q = Integer.parseInt(v); qSeen = true; }
+                    else if (k.equals("qg")) g = Integer.parseInt(v.trim());
                     else if (k.equals("scale")) sc = Integer.parseInt(v);
                 } catch (NumberFormatException ignored) {
                 }
             }
-            setPerf(f, q);
+            if (g >= 0) setQGrade(g);
+            else if (qSeen) {
+                setPerf(f, q);
+                qGrade = jpegQuality <= 78 ? 0 : 1;
+            } else {
+                setPerf(f, jpegQuality);
+            }
             setSendScale(sc);
             if (onSettingsChanged != null) onSettingsChanged.run();
         }
         respond(out, "application/json",
-                ("{\"fps\":" + fps + ",\"q\":" + jpegQuality
+                ("{\"fps\":" + fps + ",\"q\":" + jpegQuality + ",\"qg\":" + qGrade
                         + ",\"vw\":" + viewW + ",\"vh\":" + viewH
                         + ",\"scale\":" + pickScale(400, 240)
                         + ",\"send\":" + sendScale

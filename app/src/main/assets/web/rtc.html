@@ -223,19 +223,19 @@
   </div>
 
   <div class="sec">
-    <div class="t">推流 <span class="v" id="perfNow">30 帧 · 均衡</span></div>
+    <div class="t">推流 <span class="v" id="perfNow">60 帧 · 清晰</span></div>
     <label>画质</label>
     <div class="row" id="qRow">
-      <button data-q="55">省流</button>
-      <button data-q="70">均衡</button>
-      <button data-q="85">清晰</button>
+      <button data-qg="0">流畅</button>
+      <button data-qg="1">清晰</button>
+      <button data-qg="2">无损</button>
     </div>
     <label>帧率</label>
     <div class="row" id="fpsRow">
       <button data-fps="30">30 帧</button>
       <button data-fps="60">60 帧</button>
     </div>
-    <div class="tip">画质高档 = 单帧更清晰、码率更高；网络差就降档，卡顿先降帧率</div>
+    <div class="tip">流畅 = JPEG70（省流量）／清晰 = JPEG92（默认）／无损 = PNG（像素级不损失，体积大 3~6 倍，建议有线或局域网好时用）</div>
   </div>
 
   <div class="sec fold" id="secTools">
@@ -1117,29 +1117,27 @@
   const sm = document.getElementById('sm');
   const dzVal = document.getElementById('dzVal');
   const smVal = document.getElementById('smVal');
-  // 【0.1.232】推流不再用滑动条：画质三档（省流 55 / 均衡 70 / 清晰 85）+ 帧率两档（30 / 60）
+  // 【0.1.232】推流不再用滑动条：帧率两档（30 / 60）
+  // 【0.1.288 / P0-3】画质改成三档语义档位（0 流畅 JPEG70 / 1 清晰 JPEG92 / 2 无损 PNG），
+  // 质量与编码格式由主机决定，页面只报档位，不再自己猜 q 数字。
   const perfNow = document.getElementById('perfNow');
-  const PERF_Q = [55, 70, 85];
-  let perfFps = 60, perfQ = 70;   // 【0.1.279】默认 60，实际值由 /api/perf 回来后覆盖
+  const GRADE_NAME = ['流畅', '清晰', '无损'];
+  let perfFps = 60, perfQg = 1;   // 【0.1.279】默认 60，实际值由 /api/perf 回来后覆盖
   let tuneTimer = 0, perfTimer = 0;
 
-  function nearQ(q) {
-    let best = PERF_Q[0];
-    for (let i = 1; i < PERF_Q.length; i++) {
-      if (Math.abs(PERF_Q[i] - q) < Math.abs(best - q)) best = PERF_Q[i];
-    }
-    return best;
+  function nearGrade(g) {
+    g = Math.round(+g);
+    return g < 0 ? 0 : (g > 2 ? 2 : g);
   }
-  function qName(q) {
-    return q >= 85 ? '清晰' : (q >= 70 ? '均衡' : '省流');
+  function qName(g) {
+    return GRADE_NAME[nearGrade(g)];
   }
   function paintPerf() {
-    const q = nearQ(perfQ);
-    const rows = document.querySelectorAll('#drawer #qRow [data-q]');
-    for (let i = 0; i < rows.length; i++) rows[i].classList.toggle('on', +rows[i].dataset.q === q);
+    const rows = document.querySelectorAll('#drawer #qRow [data-qg]');
+    for (let i = 0; i < rows.length; i++) rows[i].classList.toggle('on', +rows[i].dataset.qg === nearGrade(perfQg));
     const frows = document.querySelectorAll('#drawer #fpsRow [data-fps]');
     for (let i = 0; i < frows.length; i++) frows[i].classList.toggle('on', +frows[i].dataset.fps === perfFps);
-    if (perfNow) perfNow.textContent = perfFps + ' 帧 · ' + qName(q);
+    if (perfNow) perfNow.textContent = perfFps + ' 帧 · ' + qName(perfQg);
   }
 
   function pushTune() {
@@ -1154,17 +1152,17 @@
     paintPerf();
     clearTimeout(perfTimer);
     perfTimer = setTimeout(function () {
-      post('/api/perf', 'fps=' + perfFps + '&q=' + perfQ);
+      post('/api/perf', 'fps=' + perfFps + '&qg=' + perfQg);
     }, 250);
   }
   dz.addEventListener('input', pushTune);
   sm.addEventListener('input', pushTune);
   const qRow = document.getElementById('qRow');
   if (qRow) qRow.addEventListener('click', function (e) {
-    const b = e.target.closest('[data-q]');
+    const b = e.target.closest('[data-qg]');
     if (!b) return;
     e.stopPropagation();
-    perfQ = +b.dataset.q;
+    perfQg = +b.dataset.qg;
     pushPerf();
   });
   const fpsRow = document.getElementById('fpsRow');
@@ -1198,7 +1196,9 @@
     try {
       const p = await (await fetch('/api/perf')).json();
       if (typeof p.fps === 'number') perfFps = p.fps >= 45 ? 60 : 30;
-      if (typeof p.q === 'number') perfQ = nearQ(p.q);
+      // 【0.1.288】主机回 qg 就直接用；老主机只有 q 数值时按阈值归到流畅/清晰
+      if (typeof p.qg === 'number') perfQg = nearGrade(p.qg);
+      else if (typeof p.q === 'number') perfQg = p.q <= 78 ? 0 : 1;
     } catch (_) {}
     paintPerf();
   }
