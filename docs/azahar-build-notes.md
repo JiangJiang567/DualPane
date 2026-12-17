@@ -2331,3 +2331,24 @@ JNIEXPORT void JNICALL Java_io_dualpane_app_Emulator3DS_nativeSetQuality(JNIEnv*
 
 **回归口径（待设备重连后执行）：** MM4 挂机到未映射累计 > 4096，画面与 60fps 不掉、`files/` 下不新增
 `stage : 3ds-fatal`；真打转（动森空指针那类）仍要在爆发窗口内落现场，不能因为放宽而丢取证。
+## 0.1.287：#179 收口 —— 未映射取证彻底不再停机
+
+0.1.286 的「1 秒内同 PC 爆发 ≥512」上机照样误杀：15:39:50 核心停机时累计才 2099，
+现场 `PC 0x00246F4C / R0 0x0012803E / R1 0x800 / SP 0x0E009E88`，`Code at PC` 是
+`EF000018`（SVC 0x18）后面跟 `E3100102` 的返回检查 —— 一次 2048 字节的批量读，
+一秒内单 PC 轻松过 512。爆发次数分不清「打转」和「批量拷贝」，粒度没救。
+
+**改动（只动 `src/core/memory.cpp` 的 `MemorySystem::UnmappedAccess`）：**
+- 删掉两处 `Core::LogException(...)`（一是 `abort_dump == 0` 分支、二是爆发分支）；
+  这句就是 Java 侧「内核致命错误，停止跑帧」的开关。
+- 换成只读观测：`burst_hits >= 512` 且 PC 与上次不同 → `dphook::Stage("3DS 未映射爆发：PC=… 1 秒内 N 次（仅取证，不停机）")`，
+  同一个 PC 只落一条。
+- `UnmappedNote` / `UnmappedBurstHits` / `UnmappedBurstPc` 与每秒一行的「3DS 未映射：累计=N 前3=[...]」保持不变，
+  证据链没丢。
+
+**重链：** `ninja -C build-vk dualpane3ds -j3`（3 步）+ `ninja -C build-android-core dualpane3ds -j3`（3 步），
+均 EXIT=0 → strip → `45,027,648` 字节（VK）/`36,299,432` 字节（GL）→ jniLibs → `assembleRelease`（0.1.287 / vc306）。
+
+**真机回归（OPPO PLD110 / Android 16）：** MM4 开场 CG 下未映射累计 39 → 13699 越过 4096，
+`3ds-fatal` 零新增，爆发行只 1 条，`emu_tick` 10 秒差值 60.4 fps、`stuck=0`。
+代价是真空指针打转不再自动停机，改由 `dp3ds-stage.txt` 的累计增速 + 爆发行 PC 判定。
