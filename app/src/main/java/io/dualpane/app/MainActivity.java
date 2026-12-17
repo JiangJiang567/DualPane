@@ -88,7 +88,6 @@ public class MainActivity extends Activity {
     private Button protoBtn;
     private Button audioBtn;
     private Button portBtn;
-    private Button miniUrlBtn;
     /** 【0.1.252】主页菜单「简单模式」总开关 + 几个只在高级模式里出现的入口 */
     private Button simpleBtn;
     private Button allSecBtn;
@@ -170,9 +169,6 @@ public class MainActivity extends Activity {
     private android.widget.FrameLayout bottomScreen;
     /** 两块屏的内容容器：各自按画幅等比居中，外层铺满整屏以便被遮挡时仍持续绘制 */
     private android.widget.FrameLayout topInner, bottomInner;
-    private android.widget.FrameLayout padLayerRef;
-    /** 0.1.101：按键布局层，与模拟器共用（同一份 AdjustBus 数据） */
-    private KeyPadLayout keyPad;
     private android.webkit.WebView gameWeb;
     private boolean gameReady;
     /** 主机界面是否在前台（MjpegServer.setUiForeground 的镜像；小游戏删了但这个状态还在用） */
@@ -183,19 +179,8 @@ public class MainActivity extends Activity {
     private android.widget.ScrollView settingsScroll;
     /** 两侧按键区宽度（像素） */
     private int padWidth;
-    private TextView padSwitchBtn;
-    private TextView padHint;
-
-    // ---- 【0.1.205】手柄模式：默认关，主屏不带按键 ----
-    /** 手柄模式开关：关 = 按键层不显示（实测没场景用），开 = 露出一套按键 */
-    private boolean padMode;
-    /** 当前档位：PadPreset.STANDARD / SIMPLE（按内核记，小游戏走 SYS_MINI） */
-    private int padPreset;
-    /** 两档各建一层，同时挂着，按档位只显示其中一层 */
-    private android.view.View padStdLayer, padSimpleLayer;
-    private TextView padModeBtn, padPresetBtn, pocketBtn;
-    /** 【0.1.206】手柄模式下的退出键：压在所有按键之上，点了收按键回菜单 */
-    private TextView padExitBtn;
+    /** 「显示：上屏/下屏」那颗按钮（原「主机手柄模式」分区里唯一留下的屏切换入口） */
+    private TextView pocketBtn;
     /** 【0.1.207】中枢模式：主机不跑游戏，只把按键发给本地跑游戏的副屏 */
     private boolean hubMode;
     private TextView hubModeBtn;
@@ -390,19 +375,9 @@ public class MainActivity extends Activity {
         rowMain.addView(mainSideBtn);
         sec_layout.addView(rowMain);
 
-        // 【0.1.205】主机手柄模式：按键层默认不显示，入口和下/上屏切换都留在这块菜单里
-        LinearLayout sec_pad = beginSection(left, "主机手柄模式", "pad");
-        LinearLayout rowPad1 = new LinearLayout(this);
-        rowPad1.setOrientation(LinearLayout.HORIZONTAL);
-        rowPad1.setGravity(Gravity.CENTER);
-        rowPad1.setPadding(0, dp(6), 0, 0);
-        padModeBtn = button("", v -> togglePadMode());
-        padPresetBtn = button("", v -> togglePadPreset());
-        rowPad1.addView(padModeBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        rowPad1.addView(padPresetBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sec_pad.addView(rowPad1);
+        // 【0.1.280】「手柄模式 / 布局档位」两行删除，这套虚拟按键只服务已撤除的内置小游戏。
+        // 分区留下来放另外三件活功能：显示上/下屏、中枢模式、纯手柄。
+        LinearLayout sec_pad = beginSection(left, "主机与副屏", "pad");
 
         // 全局上/下屏切换：原来只有按键层里那颗「切屏」，按键层一藏就没有入口了
         LinearLayout rowShow = new LinearLayout(this);
@@ -632,14 +607,6 @@ public class MainActivity extends Activity {
         sec_stream.addView(portBtn, portLp);
         refreshPortLabel();
 
-        // 【0.1.201】本地小游戏入口：副屏打开这个地址就在副屏本地跑，主机推流完全不参与
-        miniUrlBtn = button("", v -> showLocalMiniUrl());
-        LinearLayout.LayoutParams miniLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        miniLp.gravity = Gravity.CENTER_HORIZONTAL;
-        miniLp.topMargin = 8;
-        sec_stream.addView(miniUrlBtn, miniLp);
-        refreshMiniUrlLabel();
 
         // T4-5：主机端存档槽（选槽 / 存槽 / 用槽），身份是「当前载入的游戏」
         slotBtn = button("", v -> showSlotDialog());
@@ -803,30 +770,10 @@ public class MainActivity extends Activity {
         host.addView(screenHost, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-        // 【0.1.205】主屏默认不带按键（实测没有场景用）：两档先建好但都保持 GONE，
-        // 下屏菜单开「手柄模式」才露出对应那一档，全局的上/下屏切换留在菜单里。
         AdjustBus.load(this);
-        if (keyPad == null) {
-            keyPad = new KeyPadLayout(this, msg -> KeyPadLayout.shortToast(this, msg));
-        }
-        padPreset = PadPreset.get(this, PadPreset.SYS_MINI);
-        padStdLayer = buildPadLayer(PadPreset.STANDARD);
-        padSimpleLayer = buildPadLayer(PadPreset.SIMPLE);
-        host.addView(padStdLayer, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-        host.addView(padSimpleLayer, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-        // 【0.1.206】手柄模式下按键铺满整屏，菜单被压住就出不来了 ——
-        // 左上角常驻一颗「✕ 手柄」，点了收按键并切回下屏菜单
-        padExitBtn = buildPadExitBtn();
-        android.widget.FrameLayout.LayoutParams exitLp = new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
-        exitLp.gravity = Gravity.TOP | Gravity.START;
-        exitLp.setMargins(dp(8), dp(8), 0, 0);
-        host.addView(padExitBtn, exitLp);
+        // 【0.1.280】「主机手柄模式」两档按键层（padStdLayer / padSimpleLayer）与左上角
+        // 「✕ 手柄」退出键整体删除：小游戏撤除后这套键没有任何接收方，留着只是摆设。
+        // 全局「显示：上屏/下屏」入口还在设置页「主机与副屏」分区里。
         refreshPadUi();
         setContentView(host);
 
@@ -1266,42 +1213,9 @@ public class MainActivity extends Activity {
             bottomScreen.setTranslationZ(2f);
             topScreen.setTranslationZ(1f);
         }
-        refreshPadHint();
         // 【0.1.278】内置小游戏撤除后，切屏只换层级，不再触发「进小游戏 / 弹难度」。
-    }
-
-    private void refreshPadHint() {
-        if (padHint != null) {
-            padHint.setText(showingTop ? "上屏" : "下屏");
-        }
-        if (padSwitchBtn != null) {
-            padSwitchBtn.setText(showingTop ? "下屏" : "上屏");
-        }
-        if (pocketBtn != null) {
-            pocketBtn.setText(showingTop ? "显示：上屏" : "显示：下屏");
-        }
-    }
-
-    // ---- 【0.1.205】手柄模式：两档布局 + 默认不显示 ----
-
-    /** 开关手柄模式：开 = 露出当前档位的按键层，关 = 两层都收起 */
-    private void togglePadMode() {
-        padMode = !padMode;
+        // 【0.1.280】按钮文字刷新统一走 refreshPadUi（原来那套 padHint/padSwitchBtn 已删）。
         refreshPadUi();
-        KeyPadLayout.shortToast(this, padMode
-                ? "手柄模式：开（" + PadPreset.label(padPreset) + "）· 左上角「✕ 手柄」可退出"
-                : "手柄模式：关，按键已收起");
-    }
-
-    /** 标准 ⇄ 简易。档位按内核记（主界面走 SYS_MINI，FC/NES 默认也是简易） */
-    private void togglePadPreset() {
-        padPreset = padPreset == PadPreset.SIMPLE ? PadPreset.STANDARD : PadPreset.SIMPLE;
-        PadPreset.set(this, PadPreset.SYS_MINI, padPreset);
-        refreshPadUi();
-        KeyPadLayout.shortToast(this, "布局：" + PadPreset.label(padPreset)
-                + (padPreset == PadPreset.SIMPLE
-                ? "（十字 + A/B + Select/Start）"
-                : "（十字 + L/R + ABXY）"));
     }
 
     /**
@@ -1345,7 +1259,6 @@ public class MainActivity extends Activity {
      */
     private void dispatchNav(String k) {
         if ("back".equals(k)) {
-            if (padMode) { exitPadMode(); return; }
             KeyPadLayout.shortToast(this, "菜单遥控：已在菜单");
             return;
         }
@@ -1369,33 +1282,6 @@ public class MainActivity extends Activity {
         if (next >= list.size()) next = 0;
         list.get(next).requestFocus();
         scrollIntoView(list.get(next));
-    }
-
-    /** 手柄模式下左上角的退出键：小、半透明，压在所有按键之上，不挡画面中心 */
-    private TextView buildPadExitBtn() {        TextView b = new TextView(this);
-        b.setText("✕ 手柄");
-        b.setTextSize(11f);
-        b.setTextColor(Color.parseColor("#FFF0F6F1"));
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(10), dp(7), dp(10), dp(7));
-        android.graphics.drawable.GradientDrawable bg =
-                new android.graphics.drawable.GradientDrawable();
-        bg.setCornerRadius(dp(10));
-        bg.setColor(Color.parseColor("#CC14201A"));
-        bg.setStroke(Math.max(1, dp(1)), Color.parseColor("#667CFF9B"));
-        b.setBackground(bg);
-        b.setVisibility(View.GONE);
-        b.setOnClickListener(v -> exitPadMode());
-        return b;
-    }
-
-    /** 关手柄模式并回到下屏菜单（上屏时先切回去，否则菜单还在被盖着） */
-    private void exitPadMode() {
-        if (!padMode) return;
-        padMode = false;
-        refreshPadUi();
-        if (showingTop) switchScreen();
-        KeyPadLayout.shortToast(this, "手柄模式已关闭 · 回到菜单");
     }
 
     /**
@@ -1427,27 +1313,8 @@ public class MainActivity extends Activity {
         }, 500);
     }
 
+    /** 只刷「显示：上屏/下屏」与「中枢模式」两颗按钮（手柄模式已随 0.1.280 整体删除） */
     private void refreshPadUi() {
-        if (padExitBtn != null) {
-            padExitBtn.setVisibility(padMode ? View.VISIBLE : View.GONE);
-        }
-        if (padStdLayer != null) {
-            padStdLayer.setVisibility(padMode && padPreset == PadPreset.STANDARD
-                    ? View.VISIBLE : View.GONE);
-        }
-        if (padSimpleLayer != null) {
-            padSimpleLayer.setVisibility(padMode && padPreset == PadPreset.SIMPLE
-                    ? View.VISIBLE : View.GONE);
-        }
-        if (padModeBtn != null) {
-            padModeBtn.setText("手柄模式：" + (padMode ? "开" : "关"));
-        }
-        if (padPresetBtn != null) {
-            padPresetBtn.setText("布局：" + PadPreset.label(padPreset));
-            // 未开手柄模式时档位改了也看不见，直接置灰
-            padPresetBtn.setEnabled(padMode);
-            padPresetBtn.setAlpha(padMode ? 1f : 0.45f);
-        }
         if (pocketBtn != null) {
             pocketBtn.setText(showingTop ? "显示：上屏" : "显示：下屏");
         }
@@ -1455,235 +1322,6 @@ public class MainActivity extends Activity {
             hubModeBtn.setText("中枢模式：" + (hubMode ? "开" : "关"));
         }
     }
-
-    /**
-     * 两侧按键区（0.1.101：与模拟器同构）。
-     *
-     * 结构照搬 EmulatorActivity.buildLandscapeKeys —— 左右两列贴边、垂直居中：
-     *   左：L(+切屏) → 摇杆 → 十字
-     *   右：R → Select/Start → ABXY
-     * 外观走 KeyPadSkin，位置走 AdjustBus 的同一份数据（按键名与模拟器一致），
-     * 所以在模拟器「布局模式」里调完，回到这里就是同步的。
-     */
-    private android.view.View buildPadLayer(int preset) {
-        boolean simple = preset == PadPreset.SIMPLE;
-        android.widget.FrameLayout layer = new android.widget.FrameLayout(this);
-        if (!simple) padLayerRef = layer;
-        // 简易档整层用 mp.* 独立键名：位置表按键名存，沿用 abxyP.* 会让两档互相串位置
-
-        // ---- 左列：标准档 = L + 切屏 + 十字；简易档只留十字 ----
-        LinearLayout leftCol = new LinearLayout(this);
-        leftCol.setOrientation(LinearLayout.VERTICAL);
-        leftCol.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        if (!simple) {
-            LinearLayout headRow = new LinearLayout(this);
-            headRow.setOrientation(LinearLayout.HORIZONTAL);
-            headRow.setGravity(Gravity.CENTER_VERTICAL);
-            headRow.addView(reg("LP", padBtn("L", 40, 38, "none")), colLp(dp(40), dp(38)));
-            padSwitchBtn = padBtn("上屏", 54, 38, "switch");
-            LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(dp(54), dp(38));
-            swLp.leftMargin = dp(8);
-            headRow.addView(reg("switchP", padSwitchBtn), swLp);
-            leftCol.addView(headRow, colLp(0, dp(38)));
-        } else {
-            // 【0.1.218】简易档补一颗「加速」：原来只有 A(呼吸)/B(爆气)，
-            // 小游戏里的加速（DP.press('X')）在简易档完全没入口。
-            // 放左列顶部（标准档这里原本是 L+切屏，简易档一直空着），不挤中间画面。
-            LinearLayout headRow = new LinearLayout(this);
-            headRow.setOrientation(LinearLayout.HORIZONTAL);
-            headRow.setGravity(Gravity.CENTER_VERTICAL);
-            TextView boost = padBtn("加速", 54, 40, "boost");
-            boost.setTextSize(13f);
-            headRow.addView(reg("mp.boost", boost), colLp(dp(54), dp(40)));
-            leftCol.addView(headRow, colLp(0, dp(40)));
-        }
-
-        // 0.1.139：这里原来有一颗 92dp 的方向摇杆，正压在十字键上方，拇指一挪就误触。
-        // 内置小游戏的方向本来就是「保持式四向」，十字键够用，摇杆直接去掉。
-        // 【0.1.205】30dp 实测太小，拇指要瞄：标准档 42、简易档 44（键少，可以再大一圈）
-        int cell = simple ? 40 : 42;
-        String dpre = simple ? "mp" : "dpadP";
-        int c = dp(cell);
-        android.widget.GridLayout dpad = new android.widget.GridLayout(this);
-        dpad.setColumnCount(3);
-        dpad.setRowCount(3);
-        addCell(dpad, 0, 1, "▲", "up", c, dpre + ".up");
-        addCell(dpad, 1, 0, "◀", "left", c, dpre + ".left");
-        addCell(dpad, 1, 2, "▶", "right", c, dpre + ".right");
-        addCell(dpad, 2, 1, "▼", "down", c, dpre + ".down");
-        leftCol.addView(reg(dpre, dpad), colLp(0, dp(KeyPadSkin.gridDp(cell))));
-
-        android.widget.FrameLayout.LayoutParams leftLp =
-                new android.widget.FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        leftLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
-        leftLp.setMargins(dp(8), 0, 0, 0);
-        layer.addView(leftCol, leftLp);
-
-        // ---- 右列：标准档 = R / Select+Start / ABXY；简易档 = B|A + Select|Start ----
-        LinearLayout rightCol = new LinearLayout(this);
-        rightCol.setOrientation(LinearLayout.VERTICAL);
-        rightCol.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        if (simple) {
-            // 简易档：FC 习惯 B 在左、A 在右。B=爆气（点按）、A=呼吸（按住）。
-            // 尺寸按「两侧预留宽度」反算：62dp 两颗 + 14 间距 = 138，压在 146 预留里，
-            // 再大就会盖到中间画面上去（手机竖屏只有 360~390dp 宽）
-            LinearLayout ab = new LinearLayout(this);
-            ab.setOrientation(LinearLayout.HORIZONTAL);
-            ab.setGravity(Gravity.CENTER);
-            ab.addView(reg("mp.b", padBtn("B", 62, 62, "burst")), pairLp(62, 62));
-            LinearLayout.LayoutParams aLp = pairLp(62, 62);
-            aLp.leftMargin = dp(14);
-            ab.addView(reg("mp.a", padBtn("A", 62, 62, "breath")), aLp);
-            rightCol.addView(ab, colLp(0, dp(62)));
-
-            LinearLayout sysS = new LinearLayout(this);
-            sysS.setOrientation(LinearLayout.HORIZONTAL);
-            sysS.setGravity(Gravity.CENTER);
-            sysS.addView(reg("mp.select", padBtn("Select", 56, 46, "none")), pairLp(56, 46));
-            LinearLayout.LayoutParams stLp = pairLp(56, 46);
-            stLp.leftMargin = dp(KeyPadSkin.PAIR_GAP_DP);
-            sysS.addView(reg("mp.start", padBtn("Start", 56, 46, "pause")), stLp);
-            // 【0.1.218】Select/Start 原来紧贴 A/B（只隔一个 ROW_GAP），拇指按 A/B 时常误触。
-            // 这里把这一行整体下移 16dp，并把两颗键收窄到 50dp，和上面的大键明显分层。
-            LinearLayout.LayoutParams sysSlp = colLp(0, dp(46));
-            sysSlp.topMargin = dp(16);
-            rightCol.addView(sysS, sysSlp);
-        } else {
-            rightCol.addView(reg("RP", padBtn("R", 40, 38, "none")), colLp(dp(40), dp(38)));
-
-            LinearLayout sys = new LinearLayout(this);
-            sys.setOrientation(LinearLayout.HORIZONTAL);
-            sys.setGravity(Gravity.CENTER);
-            sys.addView(reg("selectP", padBtn("Select", 46, 40, "none")), pairLp(46, 40));
-            LinearLayout.LayoutParams startLp = pairLp(46, 40);
-            startLp.leftMargin = dp(KeyPadSkin.PAIR_GAP_DP);
-            sys.addView(reg("startP", padBtn("Start", 46, 40, "pause")), startLp);
-            // 行高写死：WRAP_CONTENT 时这一行会被算成一行文字高，
-            // 下面的 ABXY 就整体上浮压住 Select/Start（真机上两个圆直接相交）
-            rightCol.addView(sys, colLp(0, dp(40)));
-
-            int k = dp(42);
-            android.widget.GridLayout abxy = new android.widget.GridLayout(this);
-            abxy.setColumnCount(3);
-            abxy.setRowCount(3);
-            // 3DS 排布：X 上、Y 左、A 右=呼吸、B 下=爆气。
-            // 【0.1.205】疾行不做按钮：X 保留位置但不再绑 boost（DP.boost 代码留着）
-            addCell(abxy, 0, 1, "X", "none", k, "abxyP.x");
-            addCell(abxy, 1, 0, "Y", "none", k, "abxyP.y");
-            addCell(abxy, 1, 2, "A", "breath", k, "abxyP.a");
-            addCell(abxy, 2, 1, "B", "burst", k, "abxyP.b");
-            // 【0.1.218】ABXY 与上面 Select/Start 拉开，两颗圆键不再相交/贴太近
-            LinearLayout.LayoutParams abxyLp = colLp(0, dp(KeyPadSkin.gridDp(42)));
-            abxyLp.topMargin = dp(14);
-            rightCol.addView(reg("abxyP", abxy), abxyLp);
-        }
-
-        android.widget.FrameLayout.LayoutParams rightLp =
-                new android.widget.FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rightLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        rightLp.setMargins(0, 0, dp(8), 0);
-        layer.addView(rightCol, rightLp);
-
-        noClip(layer);
-        // 把 AdjustBus 里存的偏移/旋转套上去（与模拟器同一份）
-        keyPad.apply();
-        return layer;
-    }
-
-    /** 登记可调按键：名字与模拟器保持一致，位置才能同步 */
-    private android.view.View reg(String name, android.view.View v) {
-        return keyPad.reg(name, v, 0f);
-    }
-
-    /** 列内一行：宽高给 0 表示按内容，行间留 ROW_GAP_DP（与模拟器同一常量） */
-    private LinearLayout.LayoutParams colLp(int w, int h) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                w <= 0 ? ViewGroup.LayoutParams.WRAP_CONTENT : w,
-                h <= 0 ? ViewGroup.LayoutParams.WRAP_CONTENT : h);
-        lp.topMargin = dp(KeyPadSkin.ROW_GAP_DP);
-        return lp;
-    }
-
-    /** 并排的一对键（Select | Start）：尺寸必须固定。
-     * 之前用 colLp(0,0) 的 WRAP_CONTENT，TextView 高度只剩一行文字那么高，
-     * 整行比预期矮 17dp，下面的 ABXY 网格就贴上来和它叠在一起了。 */
-    private LinearLayout.LayoutParams pairLp() {
-        return pairLp(34, 30);
-    }
-
-    /** 指定尺寸的并排键（0.1.205：两档按钮尺寸不同，不能再写死 34×30） */
-    private LinearLayout.LayoutParams pairLp(int w, int h) {
-        return new LinearLayout.LayoutParams(dp(w), dp(h));
-    }
-
-    /**
-     * 关掉整棵子树的裁剪：按键被 translation 挪出父容器边界后会被裁掉。
-     * 与 EmulatorActivity.noClip 同一处理。
-     */
-    private void noClip(android.view.View v) {
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            g.setClipChildren(false);
-            g.setClipToPadding(false);
-            for (int i = 0; i < g.getChildCount(); i++) noClip(g.getChildAt(i));
-        }
-    }
-
-    /** 往 3×3 网格里放一个按键（空格不占位，网格尺寸由调用方固定） */
-    private void addCell(android.widget.GridLayout g, int row, int col,
-                         String label, String action, int size, String keyName) {
-        android.widget.GridLayout.LayoutParams lp = new android.widget.GridLayout.LayoutParams(
-                android.widget.GridLayout.spec(row), android.widget.GridLayout.spec(col));
-        lp.width = size;
-        lp.height = size;
-        int m = dp(KeyPadSkin.CELL_MARGIN_DP);
-        lp.setMargins(m, m, m, m);
-        g.addView(reg(keyName, padBtn(label, size, size, action)), lp);
-    }
-
-    /** 按键：按下触发 down，抬起触发 up；呼吸/疾行这类长按键靠 up 复位 */
-    private TextView padBtn(String label, int w, int h, String action) {
-        // 0.1.101：外观统一走 KeyPadSkin（原来是小游戏专属的蓝色圆形，
-        // 和载入 ROM 后的按键看着像两个 app）
-        TextView b = KeyPadSkin.make(this, label, w, h, true);
-        b.setAllCaps(false);
-        b.setLayoutParams(new LinearLayout.LayoutParams(dp(w), dp(h)));
-        b.setOnTouchListener((v, e) -> {
-            switch (e.getActionMasked()) {
-                case android.view.MotionEvent.ACTION_DOWN:
-                    KeyPadSkin.press((TextView) v, true);
-                    firePad(action, true);
-                    return true;
-                case android.view.MotionEvent.ACTION_UP:
-                case android.view.MotionEvent.ACTION_CANCEL:
-                    KeyPadSkin.press((TextView) v, false);
-                    firePad(action, false);
-                    return true;
-                default:
-                    return false;
-            }
-        });
-        return b;
-    }
-
-    /**
-     * 按键动作 → 分屏切换。
-     * 0.1.280：内置小游戏撤除后，这一层只剩「上屏/下屏」切换还有意义；
-     * 呼吸/爆气/加速/菜单原本都是发给网页里 window.DP 的，现在没有接收方，
-     * 保留入口（按键外观与布局不动），但不再吞事件、不再往网页递 JS。
-     */
-    private void firePad(String action, boolean down) {
-        if (action == null || !down) return;
-        if ("switch".equals(action)) switchScreen();
-    }
-
-
-    // 0.1.139：DirStick（小游戏方向摇杆）已删除——它常年压在十字键上方，
-    // 拇指一挪就误触。小游戏方向是「保持式四向」，十字键足够，摇杆不做。
 
     private int dp(float v) {
         return Math.round(android.util.TypedValue.applyDimension(
@@ -4817,42 +4455,6 @@ public class MainActivity extends Activity {
         portBtn.setText("端口：" + MjpegServer.PORT + "（点改）");
     }
 
-    private void refreshMiniUrlLabel() {
-        if (miniUrlBtn == null) return;
-        miniUrlBtn.setText("本地小游戏链接（副屏本地跑 · 点复制）");
-    }
-
-    /**
-     * 【0.1.201】把「副屏本地小游戏」的入口地址给出来并复制。
-     * 这一条不是投屏链接：打开后游戏逻辑/渲染/按键全在副屏本地，主机只负责把这个网页发出去，
-     * 所以延迟只跟副屏自己的触摸响应有关，和推流配额、编码器都没关系。
-     */
-    private void showLocalMiniUrl() {
-        String ip = localIp();
-        if (ip == null || ip.isEmpty() || "设备IP".equals(ip)) ip = usbIp();
-        final String url = (ip == null || ip.isEmpty())
-                ? "（未连网络，先连 WiFi 或 USB 共享）"
-                : "http://" + ip + ":" + MjpegServer.PORT + "/?mode=local";
-        new AlertDialog.Builder(this)
-                .setTitle("本地小游戏（副屏本地跑）")
-                .setMessage(url + "\n\n副屏打开这个地址，游戏就在副屏本地运行，"
-                        + "画面的每一帧都由副屏自己算，主机的推流不参与。\n\n"
-                        + "副屏里也可以走抽屉「工具 → 本地小游戏」，效果一样，"
-                        + "进去之后四颗快捷按钮还在，点同一颗就是退出。")
-                .setPositiveButton("复制地址", (d, w) -> {
-                    if (!url.startsWith("http")) {
-                        Toast.makeText(this, "还没拿到本机地址", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    android.content.ClipboardManager cm =
-                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                    if (cm == null) return;
-                    cm.setPrimaryClip(android.content.ClipData.newPlainText("DualPane 本地小游戏", url));
-                    Toast.makeText(this, "已复制，发到副屏浏览器打开", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("关闭", null)
-                .show();
-    }
 
     /** 改监听端口：落盘 + 当场重开监听（不重启 App、不断老连接）。 */
     private void editPort() {
