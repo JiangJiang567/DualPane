@@ -51,6 +51,8 @@ DUALPANE_KEY_PASSWORD=...
 
 **GPL-3.0**，跟随上游 Azahar / melonDS。第三方组件及各自许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
+想参与改进看 [CONTRIBUTING.md](CONTRIBUTING.md)；项目维护者发布新版本前照 [docs/发布前检查清单.md](docs/发布前检查清单.md) 走。
+
 ## 已知限制（1.0 前）
 
 - 只支持单副屏客户端接入，多客户端后续再做。
