@@ -2306,3 +2306,28 @@ JNIEXPORT void JNICALL Java_io_dualpane_app_Emulator3DS_nativeSetQuality(JNIEnv*
 
 真机回归：标题不定格，按 A 进开场 CG（雪夜城堡）→ Bowser 抓公主过场；
 `PICA 越界` 归零、`链式换段` 正常刷、`IPC累计` 与 `GPU绘制` 持续增长；重场景 38~60fps（内核 13~26ms）。
+
+## 0.1.286：#179 崩点取证「累计 4096」换成「1 秒内同一 PC 爆发 ≥512」
+
+真机现场：MM4 跑 30~40 分钟后核心停机，`note-20261217-140711.txt` 记
+`3ds-fatal / Unmapped Read / PC 0x002232C0 / LR 0x002291EC / R1 0x00387CA4 / SP 0x0FFFD2E8`；
+`dp3ds-stage.txt` 未映射累计从 13:32 的 1273 一路爬到 14:07:11 的 4095，同一秒停机。
+`PC=002232C0@3F000114` 累计 4068 次，即每秒约 1 次良性读 —— 上游对这种访问只返回 0，游戏本身没受影响，
+是我们自己的判据把它当成了「空指针打转」。
+
+**改上游副本（E:/Refs/azahar）：**
+- `src/core/memory.cpp`：`MemorySystem::UnmappedAccess` 里删掉 `UnmappedTotal() >= 4096` 的停机判据，
+  换成 `constexpr uint32_t kAbortBurstHits = 512;` + `dphook::UnmappedBurstHits() >= kAbortBurstHits`；
+  `abort_dump == 0`（未显式开取证）时仍按上游「每条都报」。
+- `src/dualpane_agent/jni_3ds.cpp`：`UnmappedNote()` 里维护爆发窗口 `g_unm_win_start_ms` / `g_unm_win_pc` /
+  `g_unm_win_hits`，换 PC 或窗口满 1000ms 就重开计数；新增 `UnmappedBurstHits()`、`UnmappedBurstPc()`
+  （窗口过期分别返回 0 / `0xFFFFFFFF`）。
+- `src/dualpane_agent/dualpane_stage.h`：补两个声明，注释里写清 4096 误杀的真机现场。
+
+**重链：** `ninja -C build-vk dualpane3ds -j3`（26 步，EXIT=0）与 `ninja -C build-android-core dualpane3ds -j3`
+（24 步，EXIT=0）→ `llvm-strip --strip-unneeded` → `45,027,240` 字节（VK）/`36,299,152` 字节（GL）→
+`app/src/main/jniLibs/arm64-v8a/libdualpane3ds_vk.so` 与 `libdualpane3ds.so` → `assembleRelease`（0.1.286 / vc305）。
+旧 so 留在 `build-backups/*.bak-0.1.285`。
+
+**回归口径（待设备重连后执行）：** MM4 挂机到未映射累计 > 4096，画面与 60fps 不掉、`files/` 下不新增
+`stage : 3ds-fatal`；真打转（动森空指针那类）仍要在爆发窗口内落现场，不能因为放宽而丢取证。
