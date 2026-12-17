@@ -419,7 +419,7 @@ public final class MjpegServer {
     }
 
     /** 推流参数：帧率与 JPEG 质量，改完立即生效 */
-    private volatile int fps = 30;
+    private volatile int fps = 60;   // 【0.1.279】默认 30 → 60（用户拍板）
     /** 副屏 MJPEG 画质：70 时细线/文字最先烂，提到 88（局域网带宽够，单帧约 40~70KB）。 */
     private volatile int jpegQuality = 88;
     /**

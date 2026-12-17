@@ -706,7 +706,12 @@ public class MainActivity extends Activity {
             // 摇杆手感参数：启动读盘，面板改动后落盘
             StickTuning.load(this);
             android.content.SharedPreferences perf = getSharedPreferences("dp_perf", MODE_PRIVATE);
-            server.setPerf(perf.getInt("fps", 30), perf.getInt("q", 70));
+            // 【0.1.279】副屏默认帧率 30 → 60（用户拍板「要 60」）。
+            // 老版本已落盘过 fps=30 的，用一次性标记迁移一次；之后抽屉里手动改回 30 不再被覆盖。
+            if (!perf.getBoolean("fps60mig", false)) {
+                perf.edit().putInt("fps", 60).putBoolean("fps60mig", true).apply();
+            }
+            server.setPerf(perf.getInt("fps", 60), perf.getInt("q", 70));
             server.setOnSettingsChanged(() -> {
                 StickTuning.save(this);
                 getSharedPreferences("dp_perf", MODE_PRIVATE).edit()
@@ -893,8 +898,15 @@ public class MainActivity extends Activity {
         // 3DS 内部渲染倍率读回上次设定，同时给按钮刷文案
         int q3 = getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("q3ds", 1);
         Emulator3DS.setQuality(q3);
-        // 【0.1.226】3DS 渲染后端（Vulkan 试验）——默认关，开了要重载 ROM 才切过去
-        Emulator3DS.setVulkan(getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("vk3ds", false));
+        // 【0.1.279】一次性把 vk3ds 迁到 Vulkan：老版本里它是「试验后端」、默认关，
+        // 落盘的 false 不是用户的选择，直接覆盖一次；迁移后用户再切回 GL 不会被改回去。
+        android.content.SharedPreferences dpvk = getSharedPreferences("dp_pref", MODE_PRIVATE);
+        if (!dpvk.getBoolean("vkdefmig", false)) {
+            dpvk.edit().putBoolean("vk3ds", true).putBoolean("vkdefmig", true).apply();
+        }
+        // 【0.1.279】3DS 渲染后端默认改为 Vulkan（用户拍板）：同一 ROM 实测 Vulkan 片头 60.0fps·14.8ms，
+        // GL 关卡内只有 39.6fps·21.5ms。库装不上 / 设备缺 libvulkan 时 Emulator3DS 自己退回 GLES。
+        Emulator3DS.setVulkan(getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("vk3ds", true));
         // 0.1.93：纹理滤镜改成六档直传。老版本只存了 tex3ds 的 0/1（双三次/最近邻），
         // 这里做一次迁移，映射到新枚举 2/0，之后以 tex3dsf 为准。
         android.content.SharedPreferences pref93 = getSharedPreferences("dp_pref", MODE_PRIVATE);
@@ -6521,7 +6533,7 @@ public class MainActivity extends Activity {
      */
     private void updateVkBtn() {
         if (vkBtn == null) return;
-        boolean vk = getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("vk3ds", false);
+        boolean vk = getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("vk3ds", true);
         String loaded = Emulator3DS.loadedLibrary();
         String actual = "";
         if (loaded != null && !loaded.isEmpty()) {
@@ -6547,18 +6559,18 @@ public class MainActivity extends Activity {
     /** 【0.1.239】切渲染后端：写偏好 → 确认 → 重启 App（换 so 必须新进程）。 */
     private void cycleRendererBackend() {
         final boolean next = !getSharedPreferences("dp_pref", MODE_PRIVATE)
-                .getBoolean("vk3ds", false);
+                .getBoolean("vk3ds", true);
         new AlertDialog.Builder(this)
                 .setTitle(next ? "切到 Vulkan" : "切回 GL")
                 .setMessage(next
                         ? "切到 Vulkan 版内核后 App 会自动重启。\n\n"
                           + "· 当前正在跑的游戏会被中断，先回游戏里存好档；\n"
-                          + "· Vulkan 是试验后端，设备不支持会自动退回 GL（原因见日志）；\n"
+                          + "· Vulkan 是默认后端，设备不支持会自动退回 GL（原因见日志）；\n"
                           + "· 首次载入要现场编着色器，可能慢几十秒。\n\n"
                           + "确认后会闪一下「正在重启」的黑屏，随即自动回到主页。"
                         : "切回 GL 版内核后 App 会自动重启。\n\n"
                           + "· 当前正在跑的游戏会被中断，先回游戏里存好档；\n"
-                          + "· GL 是默认后端，兼容性最好。\n\n"
+                          + "· GL 是备选后端，兼容性最好（花屏/黑屏先切回来）。\n\n"
                           + "确认后会闪一下「正在重启」的黑屏，随即自动回到主页。")
                 .setPositiveButton("切换并重启", (d, w) -> {
                     getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
@@ -8434,4 +8446,3 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 }
-

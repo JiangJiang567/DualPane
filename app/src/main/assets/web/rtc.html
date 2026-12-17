@@ -686,7 +686,7 @@
     // 【0.1.200】把抽屉里设的帧率一并报给主机（服务端 /stream 支持 max_fps 协商），
     // 弱设备自己压帧率，比在服务端硬扛 30fps 稳得多。
     // 【0.1.232】帧率改成 30/60 两档按钮，直接读当前点亮的那颗（不依赖变量声明时序）
-    let mf = 30;
+    let mf = 60;   // 【0.1.279】与主机默认帧率对齐，否则 perf 加载前这一发会把流压回 30
     const onFps = document.querySelector('#fpsRow [data-fps].on');
     if (onFps) mf = parseInt(onFps.dataset.fps, 10) || 30;
     if (mf > 0) u += '&max_fps=' + mf;
@@ -1108,7 +1108,7 @@
   // 【0.1.232】推流不再用滑动条：画质三档（省流 55 / 均衡 70 / 清晰 85）+ 帧率两档（30 / 60）
   const perfNow = document.getElementById('perfNow');
   const PERF_Q = [55, 70, 85];
-  let perfFps = 30, perfQ = 70;
+  let perfFps = 60, perfQ = 70;   // 【0.1.279】默认 60，实际值由 /api/perf 回来后覆盖
   let tuneTimer = 0, perfTimer = 0;
 
   function nearQ(q) {
