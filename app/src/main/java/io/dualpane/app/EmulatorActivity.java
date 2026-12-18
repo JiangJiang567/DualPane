@@ -1841,7 +1841,12 @@ public class EmulatorActivity extends Activity {
             // 0.1.90：滤镜开着且 shader 可用时由 shader 画完（含旋转/镜像/反拉伸），否则走原路径
             // 0.1.93：判断不能只看 filterMode —— 只开色彩（filterMode=OFF、tintMode!=OFF）时
             // 也要走 shader（内部会切成 FILTER_PLAIN 直通档），否则色彩档形同虚设。
-            boolean drawn = drawFiltered(canvas);
+            // 【0.1.298】「铺满」档直接走 Canvas 原路径，不进 shader。
+            // 原因是 RuntimeShader 的 uTex 采样方式是固定的，实测把 fpaint.setFilterBitmap(true)
+            // 也切不出双线性（铺满 vs 像素精确 差异仅 0.07%，全是帧间抖动），
+            // 所以要让"铺满"真的是柔和的双线性铺满，只能绕开 shader；代价是这一档不吃滤镜效果，
+            // 「像素精确」「整数倍」两档照旧走 shader（滤镜 + 最近邻）。
+            boolean drawn = (pixelPerfect || forceNearest) && drawFiltered(canvas);
             if (!drawn) {
                 paint.setFilterBitmap(!(pixelPerfect || forceNearest));
                 canvas.drawBitmap(bmp, mtx, paint);
@@ -1941,7 +1946,11 @@ public class EmulatorActivity extends Activity {
                 sh.setInputShader("uTex", bsh);
                 fpaint.reset();
                 fpaint.setShader(sh);
-                fpaint.setFilterBitmap(false);
+                // 【0.1.298】采样方式跟着缩放档走：RuntimeShader 的 uTex 采样滤波由绘制 Paint 的
+                // isFilterBitmap 决定，原来这里写死 false ⇒ 只要开了滤镜，「铺满」档永远拿不到
+                // 双线性，三档在滤镜开时退化成两档（实测 480x440 下铺满/像素精确差异仅 0.17%，
+                // 且几乎全是动画帧抖动）。改成跟随档位后语义才对得上按钮上的字。
+                fpaint.setFilterBitmap(!(pixelPerfect || forceNearest));
                 fpaint.setAntiAlias(false);
                 dstRect.set(0, 0, bmp.getWidth(), bmp.getHeight());
                 mtx.mapRect(dstRect);
