@@ -2748,7 +2748,12 @@ public final class MjpegServer {
         if (u.contains("edge/")) return true;          // EdgeHTML（WP10 移动版也在内）
         if (u.contains("windows phone")) return true;
         if (u.contains("android 4.")) return true;
-        if (u.contains("nintendo")) return true;
+        // 【0.1.301】Switch 上的 chromium-nx 是**完整 Chromium**，它的 UA 里既有 `Nintendo` 也有
+        // `Chrome/1xx`。以前一行 `contains("nintendo")` 把它和 Wii U / 3DS 的 NintendoBrowser
+        // 一起打进了兼容版，等于「Switch 一进根地址就只配拿到 pad-legacy」——P0-6 W1 卡在这。
+        // 判据改成「带 Nintendo 且**没有** Chrome」：真老内核（Wii U / 3DS / Switch 系统浏览器）
+        // 的 UA 都无 Chrome，chromium-nx 有。宁可让新内核走现代页再自动降级，也不要一上来就砍功能。
+        if (u.contains("nintendo") && !u.contains("chrome/") && !u.contains("cros/")) return true;
         // 真 Safari 5/6 才拦。注意别用 contains("safari/5")：Chrome 的 UA 里都有
         // "Safari/537.36"，那样会把所有安卓 Chrome 一起打成老内核（0.1.291 第一次编出来就踩了）。
         if (!u.contains("chrome/") && !u.contains("crios/")) {
