@@ -3746,7 +3746,9 @@ public class MainActivity extends Activity {
     }
 
     private String coreNameFor(SystemDef d) {
-        return "snes".equals(d.id) ? "Snes9x" : "mGBA";
+        if ("snes".equals(d.id)) return "Snes9x";
+        if ("md".equals(d.id) || "gg".equals(d.id) || "sms".equals(d.id)) return "Genesis Plus GX";
+        return "mGBA";
     }
 
     /** 主机 native 路径（0.1.230 起 NES / GBA / GB / GBC / SFC 共用）。 */
@@ -5950,17 +5952,27 @@ public class MainActivity extends Activity {
             }
             if (sd != null && sd.nativeRetro() && !"nes".equals(sd.id)) {
                 // 【0.1.230】GBA / GB / GBC / SFC：libretro 前端，单屏 4:3，声音走整机音频
+                // 【0.1.302】再加 MD / GG / SMS：同为 libretro 前端，内核换成 Genesis Plus GX
                 File saveDir = new File(getFilesDir(), sd.id);
                 if (!saveDir.exists()) saveDir.mkdirs();
-                CoreSource rc = "snes".equals(sd.id)
-                        ? new SnesCore(file.getAbsolutePath(), saveDir.getAbsolutePath())
-                        : new GbaCore(file.getAbsolutePath(), saveDir.getAbsolutePath());
+                CoreSource rc;
+                String dpTag;
+                if ("snes".equals(sd.id)) {
+                    rc = new SnesCore(file.getAbsolutePath(), saveDir.getAbsolutePath());
+                    dpTag = "Snes";
+                } else if ("md".equals(sd.id) || "gg".equals(sd.id) || "sms".equals(sd.id)) {
+                    rc = new MdCore(file.getAbsolutePath(), saveDir.getAbsolutePath());
+                    dpTag = "Md";
+                } else {
+                    rc = new GbaCore(file.getAbsolutePath(), saveDir.getAbsolutePath());
+                    dpTag = "Gba";
+                }
                 BootTrace.stage(this, "load:" + sd.id + " native-load 返回 " + rc.isReady());
                 if (rc.isReady()) {
                     attach(rc, file.getName());
                 } else {
                     Toast.makeText(this, sd.label + " 载入失败：内核拒绝了这款 ROM（看 logcat 的 Dp"
-                            + ("snes".equals(sd.id) ? "Snes" : "Gba") + "）", Toast.LENGTH_LONG).show();
+                            + dpTag + "）", Toast.LENGTH_LONG).show();
                     rc.release();
                 }
                 refreshRomText();

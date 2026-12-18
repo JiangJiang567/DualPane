@@ -36,10 +36,19 @@ var KEY = q.get('k'), NAME = q.get('n') || 'ROM';
 // 【0.1.251】加 fceumm（FC/NES）：libretro 版 FCEUmm 的 mapper 表比 jsnes 全，
 // 主页面遇到 jsnes 不认的 mapper 会带 c=fceumm 进来。
 // 认不出的值一律回 mgba，宁可跑错内核也别白屏。
+// 【0.1.302】再加两个：genesis_plus_gx（MD / GG / SMS）、mednafen_pce（PCE / TG16），
+// 核心资产同样在 /emu/ejs/data/cores/<core>-wasm.data，随 APK 打包、不走 CDN。
 var CQ = q.get('c');
-var CORE = (CQ === 'snes9x' || CQ === 'fceumm') ? CQ : 'mgba';
-// EJS 内核名（fceumm 在小写里就叫 fceumm）
-var CORE_TITLE = CORE === 'snes9x' ? 'Snes9x' : (CORE === 'fceumm' ? 'FCEUmm' : 'mGBA');
+var CORE_OK = {
+  'snes9x': 1, 'fceumm': 1, 'genesis_plus_gx': 1, 'mednafen_pce': 1
+};
+var CORE = CORE_OK[CQ] ? CQ : 'mgba';
+// EJS 内核名（fceumm / genesis_plus_gx / mednafen_pce 在 EJS 里就是这几个小写名）
+var CORE_TITLES = {
+  'snes9x': 'Snes9x', 'fceumm': 'FCEUmm',
+  'genesis_plus_gx': 'Genesis Plus GX', 'mednafen_pce': 'Mednafen PCE'
+};
+var CORE_TITLE = CORE_TITLES[CORE] || 'mGBA';
 
 function fail(msg) {
   var w = document.getElementById('wait');

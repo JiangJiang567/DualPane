@@ -222,15 +222,21 @@ function isNes(r) {
 // 关掉就是干净的 teardown，不会和本页的 jsnes 全局打架
 // 【0.1.229】SFC/SNES 也走同一个 iframe，换 Snes9x 内核（子页按 c= 参数选 .data）
 function isGba(r) {
-  if (/gba|gbc|snes|sfc/i.test(r.sys || '')) return true;
-  return /\.(gba|gbc|gb|sgb|smc|sfc|fig|swc)$/i.test(r.name || '');
+  // 【0.1.302】sys 是后端给的机种 id（md / gg / sms / pce），命不中再看扩展名
+  if (/gba|gbc|snes|sfc|genesis|mega ?drive|\bmd\b|\bsms\b|master ?system|game ?gear|\bgg\b|\bpce\b|tg16/i.test(r.sys || '')) return true;
+  return /\.(gba|gbc|gb|sgb|smc|sfc|fig|swc|md|gen|smd|32x|sms|gg|pce|sgx)$/i.test(r.name || '');
 }
 
 // ROM → EmulatorJS 核心名；认不出来返回空，子页就报错而不是白屏
+// 【0.1.302】加 MD/GG/SMS（genesis_plus_gx）与 PCE/TG16（mednafen_pce）
 function ejsCoreOf(r) {
   var n = (r && r.name || '').toLowerCase(), s = (r && r.sys || '').toLowerCase();
   if (/snes|sfc/.test(s) || /\.(smc|sfc|fig|swc)$/.test(n)) return 'snes9x';
   if (/gba|gbc|gb/.test(s) || /\.(gba|gbc|gb|sgb)$/.test(n)) return 'mgba';
+  if (/genesis|mega ?drive|\bmd\b/.test(s) || /\.(md|gen|smd|32x)$/.test(n)) return 'genesis_plus_gx';
+  if (/game ?gear/.test(s) || /\.gg$/.test(n)) return 'genesis_plus_gx';
+  if (/\bsms\b|master ?system/.test(s) || /\.sms$/.test(n)) return 'genesis_plus_gx';
+  if (/\bpce\b|tg16|turbografx/.test(s) || /\.(pce|sgx)$/.test(n)) return 'mednafen_pce';
   return '';
 }
 
@@ -385,6 +391,8 @@ function openEjs(key, r, coreOverride) {
     '&c=' + encodeURIComponent(core);
   log((core === 'snes9x' ? 'SFC 内核：EmulatorJS + Snes9x'
        : core === 'fceumm' ? 'FC 内核：EmulatorJS + FCEUmm（mapper 兼容比 jsnes 全）'
+       : core === 'genesis_plus_gx' ? 'MD/GG/SMS 内核：EmulatorJS + Genesis Plus GX'
+       : core === 'mednafen_pce' ? 'PCE 内核：EmulatorJS + Mednafen PCE'
        : 'GBA 内核：EmulatorJS + mGBA') + '（ROM 由本机库直供，不再走网络）');
 }
 

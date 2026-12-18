@@ -107,3 +107,95 @@ target_compile_definitions(dualpane_snes PRIVATE
 target_compile_options(dualpane_snes PRIVATE -O2 -fno-strict-aliasing -Wno-unused-parameter)
 set_target_properties(dualpane_snes PROPERTIES CXX_STANDARD 11)
 target_link_libraries(dualpane_snes log m)
+
+# ---------- MD / 32X / GG / SMS：Genesis Plus GX ----------
+# 【0.1.302】源码直编（同 Snes9x 的路子）。不接 Sega CD（HAVE_CHD=0），
+# 所以跳过 libchdr / lzma / zstd，只留 zlib + tremor（CD 音轨 ogg 用得上）。
+set(GPX_ROOT "E:/Refs/cores/genplusgx" CACHE PATH "genplusgx source dir")
+set(GPX_LRC  "${GPX_ROOT}/libretro/libretro-common")
+
+file(GLOB GPX_CORE_C
+        ${GPX_ROOT}/core/*.c
+        ${GPX_ROOT}/core/z80/*.c
+        ${GPX_ROOT}/core/m68k/*.c
+        ${GPX_ROOT}/core/ntsc/*.c
+        ${GPX_ROOT}/core/sound/*.c
+        ${GPX_ROOT}/core/sound/minimp3/*.c
+        ${GPX_ROOT}/core/sound/tremor/*.c
+        ${GPX_ROOT}/core/input_hw/*.c
+        ${GPX_ROOT}/core/cd_hw/*.c
+        ${GPX_ROOT}/core/cart_hw/*.c
+        ${GPX_ROOT}/core/cart_hw/svp/*.c)
+
+set(GPX_COMMON_C
+        ${GPX_LRC}/streams/file_stream.c
+        ${GPX_LRC}/streams/file_stream_transforms.c
+        ${GPX_LRC}/compat/fopen_utf8.c
+        ${GPX_LRC}/compat/compat_snprintf.c
+        ${GPX_LRC}/compat/compat_strl.c
+        ${GPX_LRC}/compat/compat_strcasestr.c
+        ${GPX_LRC}/compat/compat_posix_string.c
+        ${GPX_LRC}/encodings/encoding_utf.c
+        ${GPX_LRC}/file/file_path.c
+        ${GPX_LRC}/file/retro_dirent.c
+        ${GPX_LRC}/lists/string_list.c
+        ${GPX_LRC}/lists/dir_list.c
+        ${GPX_LRC}/memmap/memalign.c
+        ${GPX_LRC}/string/stdstring.c
+        ${GPX_LRC}/vfs/vfs_implementation.c)
+
+set(GPX_ZLIB_C
+        ${GPX_ROOT}/libretro/deps/zlib-1.2.11/adler32.c
+        ${GPX_ROOT}/libretro/deps/zlib-1.2.11/crc32.c
+        ${GPX_ROOT}/libretro/deps/zlib-1.2.11/inffast.c
+        ${GPX_ROOT}/libretro/deps/zlib-1.2.11/inflate.c
+        ${GPX_ROOT}/libretro/deps/zlib-1.2.11/inftrees.c
+        ${GPX_ROOT}/libretro/deps/zlib-1.2.11/zutil.c)
+
+add_library(dualpane_md SHARED
+        ${GPX_CORE_C} ${GPX_COMMON_C} ${GPX_ZLIB_C}
+        ${GPX_ROOT}/libretro/libretro.c
+        md_core.cpp)
+
+target_include_directories(dualpane_md PRIVATE
+        ${GPX_ROOT}/core
+        ${GPX_ROOT}/core/z80
+        ${GPX_ROOT}/core/m68k
+        ${GPX_ROOT}/core/ntsc
+        ${GPX_ROOT}/core/sound
+        ${GPX_ROOT}/core/sound/minimp3
+        ${GPX_ROOT}/core/input_hw
+        ${GPX_ROOT}/core/cd_hw
+        ${GPX_ROOT}/core/cart_hw
+        ${GPX_ROOT}/core/cart_hw/svp
+        ${GPX_ROOT}/libretro
+        ${GPX_LRC}/include
+        ${GPX_ROOT}/libretro/deps/zlib-1.2.11)
+
+target_compile_definitions(dualpane_md PRIVATE
+        __LIBRETRO__
+        ANDROID
+        NDEBUG
+        USE_LIBTREMOR
+        USE_LIBRETRO_VFS
+        USE_16BPP_RENDERING
+        FRONTEND_SUPPORTS_RGB565
+        LSB_FIRST
+        BYTE_ORDER=LITTLE_ENDIAN
+        HAVE_ZLIB
+        HAVE_YM3438_CORE
+        HAVE_OPLL_CORE
+        M68K_OVERCLOCK_SHIFT=20
+        Z80_OVERCLOCK_SHIFT=20
+        MAXROMSIZE=33554432
+        "INLINE=static inline")
+target_compile_options(dualpane_md PRIVATE -Os -ffunction-sections -fdata-sections -fno-strict-aliasing -Wno-unused-parameter -Wno-incompatible-pointer-types)
+# 体积：Genesis Plus GX 有一堆编译期大表，默认全部导出会撑出几 MB 的重定位表。
+# 只留 JNIEXPORT 那批（宏里带 visibility default），其余隐藏 + 死代码回收，strip 后能砍掉一半。
+set_target_properties(dualpane_md PROPERTIES
+        CXX_STANDARD 11
+        C_VISIBILITY_PRESET hidden
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+target_link_options(dualpane_md PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+target_link_libraries(dualpane_md log m)

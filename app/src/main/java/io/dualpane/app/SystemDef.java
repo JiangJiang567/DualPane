@@ -55,21 +55,23 @@ final class SystemDef {
             new String[]{".smc", ".sfc", ".fig", ".swc"},
             "主机 Snes9x 投屏 / 副屏本地 EmulatorJS", false));
 
-    static final SystemDef MD = add(new SystemDef("md", "MD / Genesis", "MD", MODE_WEB, false,
+    // 【0.1.302】MD / GG / SMS 升级成双路线：主机 native（Genesis Plus GX，源码直编）
+    // + 副屏本地（EmulatorJS genesis_plus_gx）。PCE 只有副屏那条，主机侧没接。
+    static final SystemDef MD = add(new SystemDef("md", "MD / Genesis", "MD", MODE_RETRO, true,
             new String[]{".md", ".gen", ".smd", ".32x", ".bin"},
-            "浏览器通道（T8-2）；.bin 视为 MD", true));
+            "主机 Genesis Plus GX 投屏 / 副屏本地 EmulatorJS；.bin 视为 MD", true));
 
-    static final SystemDef GG = add(new SystemDef("gg", "Game Gear", "GG", MODE_WEB, false,
+    static final SystemDef GG = add(new SystemDef("gg", "Game Gear", "GG", MODE_RETRO, true,
             new String[]{".gg"},
-            "浏览器通道（T8-2）", false));
+            "主机 Genesis Plus GX 投屏 / 副屏本地 EmulatorJS", false));
 
-    static final SystemDef SMS = add(new SystemDef("sms", "SMS", "SMS", MODE_WEB, false,
+    static final SystemDef SMS = add(new SystemDef("sms", "SMS", "SMS", MODE_RETRO, true,
             new String[]{".sms"},
-            "浏览器通道（T8-2）", false));
+            "主机 Genesis Plus GX 投屏 / 副屏本地 EmulatorJS", false));
 
-    static final SystemDef PCE = add(new SystemDef("pce", "PCE / TG16", "PCE", MODE_WEB, false,
+    static final SystemDef PCE = add(new SystemDef("pce", "PCE / TG16", "PCE", MODE_WEB, true,
             new String[]{".pce", ".sgx"},
-            "浏览器通道（T8-2）", false));
+            "副屏本地（Mednafen PCE）", false));
 
     static final SystemDef ARCADE = add(new SystemDef("arcade", "街机", "ARC", MODE_TODO, false,
             new String[]{".zip"},
