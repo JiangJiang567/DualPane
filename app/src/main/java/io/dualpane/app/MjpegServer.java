@@ -1097,12 +1097,15 @@ public final class MjpegServer {
             String upgrade = null;
             String wsKey = null;
             String rangeHeader = null;
+            String uaHdr = null;
             while (true) {
                 String header = readLine(in);
                 if (header == null || header.isEmpty()) break;
                 String lower = header.toLowerCase();
                 if (lower.startsWith("content-length:")) {
                     contentLength = Integer.parseInt(header.substring(15).trim());
+                } else if (lower.startsWith("user-agent:")) {
+                    uaHdr = header.substring(11).trim();
                 } else if (lower.startsWith("upgrade:")) {
                     upgrade = header.substring(8);
                 } else if (lower.startsWith("sec-websocket-key:")) {
@@ -1251,6 +1254,10 @@ public final class MjpegServer {
                 // 明确回失败，避免页面把 404 当成网络错误弹一堆提示。
                 respond(out, "application/json; charset=utf-8",
                         "{\"ok\":false,\"msg\":\"副屏本地模式不提供存档\"}".getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/snap")) {
+                // 【0.1.291 / P0-7 续】单帧 JPEG：老浏览器不吃 multipart MJPEG 时的兜底，
+                // 页面每 N 毫秒换一次 src 就成了「幻灯片」看画面，任何浏览器都能显示。
+                handleSnap(out, path);
             } else if (path.startsWith("/stream")) {
                 // 连流时顺手带上副屏的像素宽高（/stream?sid=..&w=..&h=..），出第一帧就是对的分辨率；
                 // 0.1.192 起还带 cid，服务端据此把同一台副屏的旧流顶掉
@@ -1484,7 +1491,15 @@ public final class MjpegServer {
                 // 上屏/按钮/全屏三个按钮），用户从不同入口进来看到的完全不是一套东西。
                 // 现在 `/`、`/rtc-page`、`/ws-page` 全部落到 rtc.html：菜单收进 ☰，
                 // WebRTC / MJPEG / 手柄 / 全屏都在同一页里切。
-                respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
+                //
+                // 【0.1.291】但老内核（IE/EdgeHTML/WP8-10/Safari 5-6/Android 4/Wii U）跑不动
+                // rtc.html 的 ES6，白屏就是"连不上"的全部真相。这类 UA 进根地址直接给兼容版，
+                // 不再让用户自己猜着敲 /pad-legacy。显式访问 /rtc-page 的仍按原样给新页。
+                if (isLegacyBrowser(uaHdr)) {
+                    respond(out, "text/html; charset=utf-8", readAsset("web/pad-legacy.html"));
+                } else {
+                    respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
+                }
             }
         } catch (Exception ignored) {
         } finally {
@@ -2544,8 +2559,68 @@ public final class MjpegServer {
 
     /** 请求里没带 sid 时，落到当前内核的主屏。
      *  另支持别名：sid=bottom/touch → 可触摸屏，sid=top/main → 主屏（C-2 单屏模式）。 */
-    private String resolveSid(String path) {
-        String sid = sidOf(path);
+    /**
+     * 【0.1.291】老内核识别：这些 UA 跑不动 rtc.html 的 ES6，进根地址必须给兼容版。
+     *
+     * 注意 EdgeHTML 是 `Edge/`，Chromium Edge 是 `Edg/`（少一个 e），别写成一样。
+     * Wii U / 3DS 浏览器 UA 里带 `Nintendo`，一并归进来。
+     */
+    private static boolean isLegacyBrowser(String ua) {
+        if (ua == null || ua.isEmpty()) return false;
+        String u = ua.toLowerCase(Locale.US);
+        if (u.contains("msie ")) return true;          // IE 10 及以下
+        if (u.contains("trident/")) return true;       // IE 11
+        if (u.contains("edge/")) return true;          // EdgeHTML（WP10 移动版也在内）
+        if (u.contains("windows phone")) return true;
+        if (u.contains("android 4.")) return true;
+        if (u.contains("nintendo")) return true;
+        // 真 Safari 5/6 才拦。注意别用 contains("safari/5")：Chrome 的 UA 里都有
+        // "Safari/537.36"，那样会把所有安卓 Chrome 一起打成老内核（0.1.291 第一次编出来就踩了）。
+        if (!u.contains("chrome/") && !u.contains("crios/")) {
+            java.util.regex.Matcher m =
+                    java.util.regex.Pattern.compile("safari/(\\d+)").matcher(u);
+            if (m.find()) {
+                try {
+                    if (Integer.parseInt(m.group(1)) < 7) return true;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 【0.1.291】`GET /snap?sid=top|bottom|<sid>` —— 单帧图（JPEG 或无损档下的 PNG）。
+     *
+     * 存在的意义：IE/EdgeHTML 那代浏览器对 `multipart/x-mixed-replace` 支持很差，
+     * MJPEG 的 `<img>` 永远不出图。页面每 600ms 把 `src` 换成一个带时间戳的 /snap 地址，
+     * 就变成 1.7fps 的幻灯片 —— 看菜单、看剧情文字够用，动作类认命。
+     * 直接读编码缓存，不加锁、不再压一遍，对推流线程零打扰。
+     */
+    private void handleSnap(OutputStream out, String path) throws IOException {
+        String sid = resolveSid(path);
+        byte[] f = latestBySid.get(sid);
+        if (f == null && core != null && core.isReady()) {
+            try {
+                android.graphics.Bitmap b = core.frame(sid);
+                if (b != null) f = compressForStream(b);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (f == null) {
+            respond(out, "text/plain; charset=utf-8",
+                    "no frame yet".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + mimeOf(f)
+                + "\r\nContent-Length: " + f.length
+                + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        out.write(f);
+        out.flush();
+    }
+
+    private String resolveSid(String path) {        String sid = sidOf(path);
         boolean ready = core != null && core.isReady();
         if (sid != null) {
             if ("bottom".equals(sid) || "touch".equals(sid)) {

@@ -115,9 +115,16 @@
   function openStreams() {
     // 每次重连都换一个 cid 段：服务端按 cid 顶掉同一条旧流，避免老 img 的连接僵在那儿占带宽
     CID = 'lg' + Math.floor(Math.random() * 1e9).toString(36);
+    if (slow) {
+      slowLoop(imgTop, 'top');
+      slowLoop(imgBot, 'bottom');
+      return;
+    }
+    gotFrame = false;
     imgTop.src = streamUrl('top');
     imgBot.src = streamUrl('bottom');
     setMsg('');
+    armWatchdog();
   }
   function setMsg(text) {
     if (!text) { msg.style.display = 'none'; msg.innerHTML = ''; return; }
@@ -133,8 +140,57 @@
   }
   imgTop.onerror = onImgError;
   imgBot.onerror = onImgError;
-  imgTop.onload = function () { retry = 0; setMsg(''); };
-  imgBot.onload = function () { retry = 0; setMsg(''); };
+  imgTop.onload = function () { retry = 0; gotFrame = true; setMsg(''); };
+  imgBot.onload = function () { retry = 0; gotFrame = true; setMsg(''); };
+
+  // ---------- 慢速模式（单帧轮询）----------
+  // 【0.1.291】IE / EdgeHTML 那一代浏览器对 multipart/x-mixed-replace 支持很差，MJPEG 的
+  // img 可能永远不出图（既不 onload 也不 onerror）。这时每 600ms 换一次 /snap 单帧 src，
+  // 就变成约 1.7fps 的幻灯片：看菜单、看剧情文字够用，动作类认命。
+  var slow = Q.slow === '1';
+  var slowGap = parseInt(Q.gap, 10) || 600;
+  var gotFrame = false;
+  var wdTimer = 0;
+
+  function slowLoop(img, sid) {
+    function next() {
+      setTimeout(function () {
+        img.src = '/snap?sid=' + sid + '&t=' + new Date().getTime();
+      }, slowGap);
+    }
+    img.onload = function () { retry = 0; gotFrame = true; setMsg(''); next(); };
+    img.onerror = function () { setTimeout(next, 1500); };
+    img.src = '/snap?sid=' + sid + '&t=' + new Date().getTime();
+  }
+  function goSlow(reason) {
+    if (slow) return;
+    slow = true;
+    setMsg('慢速模式（约 1.5 帧/秒）· ' + reason);
+    slowLoop(imgTop, 'top');
+    slowLoop(imgBot, 'bottom');
+  }
+  function armWatchdog() {
+    if (wdTimer) clearTimeout(wdTimer);
+    if (slow) return;
+    wdTimer = setTimeout(function () {
+      if (!gotFrame) goSlow('MJPEG 3 秒没出图，已自动切换');
+    }, 3000);
+  }
+
+  // ---------- 自动布局 ----------
+  // 【0.1.291】单屏机种（GBA/FC 之类）默认只显示上屏，双屏默认并排。
+  // 显式给了 ?layout= 就不猜；主机 stub（还没载 ROM）也不猜，等它载入。
+  function autoLayout() {
+    if (Q.layout) return;
+    getJson('/api/screens', function (s) {
+      if (!s || s.stub || !s.screens) return;
+      if (s.screens.length <= 1 && layout !== 'top') {
+        layout = 'top';
+        document.getElementById('bLayout').innerHTML = LAYOUT_TXT.top;
+        layoutNow();
+      }
+    });
+  }
 
   // ---------- 布局 ----------
   var padH = 0;
@@ -320,7 +376,13 @@
   function pollState() {
     getJson('/api/state', function (s) {
       if (!s) { st.innerHTML = '主机没响应（同一 WiFi？）'; return; }
-      var rom = s.rom || '（没载入游戏）';
+      var rom = s.rom || '';
+      if (!rom) {
+        // 【0.1.291】以前这里只写「（没载入游戏）」，双屏全黑时用户以为连不上；给一句明确的
+        st.innerHTML = '主机没载入游戏 · 等载入';
+        if (!slow && !retry) setMsg('主机还没载入游戏：先在主机上打开一个 ROM');
+        return;
+      }
       if (rom.length > 26) rom = rom.substring(0, 26) + '…';
       st.innerHTML = rom + ' · ' + (s.fps || 0) + 'fps · 副屏 '
         + (s.clients || 0) + ' 路' + (s.rtc ? ' / RTC ' + s.rtc : '');
@@ -330,6 +392,12 @@
   buildPad();
   layoutNow();
   window.onresize = layoutNow;
+  if (slow) {
+    setMsg('慢速模式（约 1.5 帧/秒）');
+    slowLoop(imgTop, 'top');
+    slowLoop(imgBot, 'bottom');
+  }
+  autoLayout();
   openStreams();
   pollState();
   setInterval(pollState, 5000);

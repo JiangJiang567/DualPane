@@ -48,7 +48,7 @@
 
 <div class="hd">
   <h1>DualPane 说明书</h1>
-  <div class="ver">适用版本 0.1.290 · 离线内置 · 内容只写已上线能力</div>
+  <div class="ver">适用版本 0.1.291 · 离线内置 · 内容只写已上线能力</div>
 </div>
 
 <nav class="toc">
@@ -153,6 +153,8 @@
     <li>键位：上/下/左/右、A(=OK)、B、X、Y、L、R、START、SELECT。数字键能直接跳链接的老浏览器，按数字更快。</li>
     <li><b>按不住</b>：链接表达不了「按住」，动作类游戏玩不了；菜单、回合制、文字类够用。</li>
     <li>想连画面一起看，用 <code>/pad-legacy</code>（纯 ES5 + MJPEG，老浏览器也能出图）；只想确认主机在干什么，用 <code>/peek</code>。</li>
+    <li><b>老浏览器不用自己找入口</b>：IE / 老 Edge / WP / 老安卓 / Wii U 打开根地址会自动给兼容版；万一那台机器连 MJPEG 都不显示，兼容版 3 秒内会自动切成 <code>/snap</code> 单帧慢速模式（约 1.5 帧/秒）。想手动切：<code>/pad-legacy?slow=1</code>。</li>
+    <li>单屏机种（GBA/FC 这类）进兼容版只显示上屏，双屏机种自动并排。</li>
   </ul>
 </section>
 
