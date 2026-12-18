@@ -361,7 +361,11 @@
   }
   function layoutNow() {
     var W = stage.clientWidth, H = stage.clientHeight;
-    padH = showPad ? Math.min(150, Math.max(110, Math.round(H * 0.42))) : 0;
+    // 【0.1.293】横屏（宽 > 高）时屏幕矮，按键区按 34% 高度走，画面能多留一截；竖屏仍 42%
+    var landscape = W > H;
+    var frac = landscape ? 0.34 : 0.42;
+    var lo = landscape ? 96 : 110, hi = landscape ? 140 : 150;
+    padH = showPad ? Math.min(hi, Math.max(lo, Math.round(H * frac))) : 0;
     var top = 0, areaH = H - padH - 14;
     if (layout === 'top') {
       paneBot.style.display = 'none';
@@ -396,9 +400,9 @@
   }
   function releaseAll() { if (mask !== 0) { mask = 0; sendMask(); } }
 
+  // 【0.1.292】BTNS 里的 x/y 是旧的比例坐标，0.1.293 起改由 layoutPad 按「两个簇 + 四个角键」
+  // 现算（窄屏/横屏不会再挤在一起：480 宽的窗口下 L 和 ▲ 原本会重叠 11px）。
   var BTNS = [
-    // 菱形 ABXY 放右半；十字放左半；L/R 顶角；Select/Start 底中。坐标按「键盘区」的宽高比例给，
-    // 854×480 的 GamePad 和普通平板都能落到位（以前按 side 缩放，结果全挤在左半边）。
     { bit: 0,  label: 'A',  x: .930, y: .46, d: 46, g: 'g-ab' },
     { bit: 1,  label: 'B',  x: .905, y: .80, d: 46, g: 'g-ab' },
     { bit: 10, label: 'X',  x: .905, y: .12, d: 46, g: 'g-ab' },
@@ -423,15 +427,44 @@
     var top = H - padH - 10;
     pad.style.left = '0px'; pad.style.top = top + 'px';
     pad.style.width = W + 'px'; pad.style.height = padH + 'px';
+
+    // 【0.1.294】尺寸先按键盘区高度定：上下两臂 + 一颗键的直径必须塞进 padH - 2m，
+    // 再用屏宽兜一层（窄屏按键不能大得没处放）。簇心竖直居中，四角键贴边留 m 的余量，
+    // 避免 0.1.293 里「▼/B/Sel/Sta 压到 pad 下沿、露半个键」的问题。
+    var m = 6;
+    var d = Math.round(Math.min(52, (padH - 2 * m) / 2.68, W / 12));
+    d = Math.max(d, 26);
+    var small = Math.round(d * 0.78);
+    var cy = Math.round(padH / 2);
+    var armX = d, armY = Math.round(d * 0.84);
+    var lcx = Math.round(Math.max(W * 0.13, armX + d / 2 + 2));
+    var rcx = W - lcx;
+    // 极窄屏下 A（右簇最右那颗）可能顶出右边界，把两簇往中间收
+    var over = rcx + armX + d / 2 - (W - m);
+    if (over > 0) { lcx = lcx + Math.round(over / 2); rcx = W - lcx; }
+    var ly = Math.round(small / 2 + 2);
+
+    var P = {};
+    P[6] = { x: lcx, y: cy - armY, s: d };        // ▲
+    P[7] = { x: lcx, y: cy + armY, s: d };        // ▼
+    P[5] = { x: lcx - armX, y: cy, s: d };        // ◀
+    P[4] = { x: lcx + armX, y: cy, s: d };        // ▶
+    P[10] = { x: rcx, y: cy - armY, s: d };       // X
+    P[1] = { x: rcx, y: cy + armY, s: d };        // B
+    P[11] = { x: rcx - armX, y: cy, s: d };       // Y
+    P[0] = { x: rcx + armX, y: cy, s: d };        // A
+    P[9] = { x: Math.round(small / 2 + m), y: ly, s: small };            // L
+    P[8] = { x: W - Math.round(small / 2 + m), y: ly, s: small };        // R
+    P[2] = { x: Math.round(W * 0.42), y: cy, s: small };                 // Sel
+    P[3] = { x: Math.round(W * 0.58), y: cy, s: small };                 // Sta
+
     for (var i = 0; i < els.length; i++) {
-      var b = BTNS[i], e = els[i];
-      var d = Math.round(b.d * Math.min(1, padH / 140));
-      if (d < 28) d = 28;
-      e.style.width = d + 'px';
-      e.style.height = d + 'px';
-      e.style.lineHeight = (d - 2) + 'px';
-      e.style.left = Math.round(W * b.x - d / 2) + 'px';
-      e.style.top = Math.round(padH * b.y - d / 2) + 'px';
+      var b = BTNS[i], e = els[i], p = P[b.bit] || { x: W / 2, y: cy, s: d };
+      e.style.width = p.s + 'px';
+      e.style.height = p.s + 'px';
+      e.style.lineHeight = (p.s - 2) + 'px';
+      e.style.left = Math.round(p.x - p.s / 2) + 'px';
+      e.style.top = Math.round(p.y - p.s / 2) + 'px';
     }
   }
   function buildPad() {
