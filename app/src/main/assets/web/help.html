@@ -48,7 +48,7 @@
 
 <div class="hd">
   <h1>DualPane 说明书</h1>
-  <div class="ver">适用版本 0.1.294 · 离线内置 · 内容只写已上线能力</div>
+  <div class="ver">适用版本 0.1.295 · 离线内置 · 内容只写已上线能力</div>
 </div>
 
 <nav class="toc">
@@ -155,6 +155,7 @@
     <li>想连画面一起看，用 <code>/pad-legacy</code>（纯 ES5 + MJPEG，老浏览器也能出图）；只想确认主机在干什么，用 <code>/peek</code>。</li>
     <li><b>老浏览器不用自己找入口</b>：IE / 老 Edge / WP / 老安卓 / Wii U 打开根地址会自动给兼容版；万一那台机器连 MJPEG 都不显示，兼容版 3 秒内会自动切成 <code>/snap</code> 单帧慢速模式（约 1.5 帧/秒）。想手动切：<code>/pad-legacy?slow=1</code>。</li>
     <li>单屏机种（GBA/FC 这类）进兼容版只显示上屏，双屏机种自动并排。</li>
+    <li><b>主机端能查全部页面地址</b>：设置 → 副屏与推流 → 「副屏页面地址（手动选）」，把当前 IP:端口下的每一条页面（<code>/</code>、<code>/rtc-page</code>、<code>/pad-legacy</code>、<code>/pad-legacy?slow=1</code>、<code>/pad-page</code>、<code>/keypad</code>、<code>/peek</code>）连同用途一起列出来，点一行就把整条地址复制到剪贴板；自动分流把设备认错、或换成别的设备时，直接在这里挑一条粘过去。</li>
   </ul>
 </section>
 

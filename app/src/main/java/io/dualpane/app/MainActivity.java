@@ -579,6 +579,15 @@ public class MainActivity extends Activity {
         qrTip.setPadding(0, 8, 0, 0);
         sec_stream.addView(qrTip);
 
+        // 【0.1.295】副屏页面一览：自动分流失灵时（老设备被 UA 认错而白屏、只有慢速才出图、
+        // 没有触屏只能按键……）用户可以自己挑最合适那页，点一行即复制整条地址。
+        Button pagesBtn = button("副屏页面地址（手动选）", v -> showPagePicker());
+        LinearLayout.LayoutParams pagesLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pagesLp.gravity = Gravity.CENTER_HORIZONTAL;
+        pagesLp.topMargin = 8;
+        sec_stream.addView(pagesBtn, pagesLp);
+
         // 0.1.136：副屏协议可切。默认 WebRTC（低延迟、60fps、丢包隐藏），
         // 老设备/老浏览器认不了 WebRTC 时退回 MJPEG 页，地址和二维码一起跟着变。
         protoBtn = button("", v -> toggleStreamProto());
@@ -4362,6 +4371,104 @@ public class MainActivity extends Activity {
                     Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /**
+     * 【0.1.295】副屏页面一览：把主机端所有副屏页面按「IP:端口 + 路径」列全，点一行复制整条地址。
+     * 自动分流（`/` 按 UA 给页）只在 UA 认得出的时候管用——老设备被误判成新内核就是白屏、
+     * 电视浏览器也可能不认 WebRTC；出了这种情况，用户在这里手动挑页面比猜路径快。
+     */
+    private void showPagePicker() {
+        String ip = localIp();
+        if (ip == null || ip.isEmpty() || "设备IP".equals(ip)) ip = usbIp();
+        if (ip == null || ip.isEmpty()) {
+            Toast.makeText(this, "还没连上局域网：先连 WiFi 或插 USB 共享", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String base = "http://" + ip + ":" + MjpegServer.PORT;
+        // 当前默认走哪条（0.1.136 的协议开关决定），列表里标出来，免得用户挑重
+        final String cur = getSharedPreferences("dp_pref", MODE_PRIVATE)
+                .getBoolean("streamRtc", true) ? "/rtc-page" : "/";
+        final String[] names = {
+                "自动分流（默认）",
+                "完整页 · WebRTC / MJPEG",
+                "兼容版 · 双屏 MJPEG",
+                "兼容版 · 慢速单帧",
+                "虚拟手柄（无画面）",
+                "按键遥控（无触屏机）",
+                "看一眼（低帧镜像）"
+        };
+        final String[] paths = {
+                "/", "/rtc-page", "/pad-legacy", "/pad-legacy?slow=1", "/pad-page", "/keypad", "/peek"
+        };
+        final String[] notes = {
+                "按 UA 自己分：新内核→完整页，老内核→兼容版；认错了就白屏，换下面几条",
+                "rtc.html 一套页面，☰ 里切 WebRTC / MJPEG，新设备首选，60fps 低延迟",
+                "老浏览器专用（IE / 旧 Edge / WP / 老安卓 / 老 Safari / Wii U）",
+                "一帧一帧拉、最省流量：卡顿、花屏、被当成掉线时走这条",
+                "只有画面开关和手柄，副屏自己当手柄用",
+                "零 JS 的按键页，S60 按键机 / 电视遥控器也点得动",
+                "低帧镜像，手机上只想瞄一眼时用，省电"
+        };
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(14), dp(4), dp(14), dp(4));
+        // 对话框自己是半透明的，内容区必须给不透明底色，否则后面的设置页文字会透上来
+        list.setBackgroundColor(0xFF14181E);
+        TextView hintRow = new TextView(this);
+        hintRow.setText("共 " + paths.length + " 条 · 上下滑动 · 点一行就把整条地址拷到剪贴板");
+        hintRow.setTextColor(UI_MUTED);
+        hintRow.setTextSize(12f);
+        hintRow.setPadding(dp(10), dp(6), dp(10), dp(6));
+        list.addView(hintRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        for (int i = 0; i < paths.length; i++) {
+            final String url = base + paths[i];
+            boolean isCur = paths[i].equals(cur);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(10), dp(9), dp(10), dp(9));
+            TextView t1 = new TextView(this);
+            t1.setText(names[i] + (isCur ? "　· 当前默认" : ""));
+            t1.setTextColor(isCur ? UI_ACCENT : UI_TEXT);
+            t1.setTextSize(15f);
+            row.addView(t1);
+            TextView t2 = new TextView(this);
+            t2.setText(url);
+            t2.setTextColor(0xFF8FD3FF);
+            t2.setTextSize(13f);
+            t2.setPadding(0, dp(3), 0, dp(3));
+            t2.setTextIsSelectable(true);
+            row.addView(t2);
+            TextView t3 = new TextView(this);
+            t3.setText(notes[i]);
+            t3.setTextColor(UI_MUTED);
+            t3.setTextSize(12f);
+            row.addView(t3);
+            row.setOnClickListener(v -> {
+                android.content.ClipboardManager cm =
+                        (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("dualpane-url", url));
+                    Toast.makeText(this, "已复制：" + url, Toast.LENGTH_SHORT).show();
+                }
+            });
+            if (i > 0) {
+                android.view.View line = new android.view.View(this);
+                line.setBackgroundColor(0x22FFFFFF);
+                list.addView(line, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+            }
+            list.addView(row, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+        android.widget.ScrollView sc = new android.widget.ScrollView(this);
+        sc.addView(list);
+        new AlertDialog.Builder(this)
+                .setTitle("副屏页面地址（点一行复制）")
+                .setView(sc)
+                .setPositiveButton("关闭", null)
                 .show();
     }
 
