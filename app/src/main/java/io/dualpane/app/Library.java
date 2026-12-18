@@ -52,6 +52,13 @@ final class Library {
      */
     private volatile boolean cancelRequested;
 
+    /**
+     * 【0.1.304】被 .cue 压掉的 .bin/.img 路径。
+     * 这些文件不是「不见了」，是「故意不入库」，所以不能走 missing 保留那条路，
+     * 否则库里会一直挂着一条永远点不开的假条目。
+     */
+    private final java.util.Set<String> suppressedPaths = new java.util.HashSet<>();
+
     void requestCancel() {
         cancelRequested = true;
     }
@@ -138,6 +145,7 @@ final class Library {
         } catch (Throwable ignored) {
         }
         LinkedHashMap<String, RomEntry> next = new LinkedHashMap<>();
+        suppressedPaths.clear();
         lastScanHadAllFiles = hasAllFiles();
 
         // 1) 受管根 roms/（可递归到 4 层，用户自己分文件夹也认）
@@ -209,6 +217,7 @@ final class Library {
         // 上次有、这次没有 → 标 missing，不直接删（文件可能只是暂时拔了卡）
         for (RomEntry old : map.values()) {
             if (next.containsKey(old.key())) continue;
+            if (old.path != null && suppressedPaths.contains(old.path)) continue; // 被 .cue 接管，直接丢
             if (isUnderScannedRoot(old)) {
                 old.missing = true;
                 next.put(old.key(), old);
@@ -234,6 +243,14 @@ final class Library {
         if (depth > SCAN_MAX_DEPTH || dir == null || cancelRequested) return;
         File[] kids = dir.listFiles();
         if (kids == null) return;
+        // 【0.1.304】PS1 的 .bin/.img 和 .cue 是一对：库里只留 .cue。
+        // 不这样做，同一款游戏会多出一条 .bin 假条目，点开必然失败。
+        java.util.Set<String> cueBases = new java.util.HashSet<>();
+        for (File k : kids) {
+            if (k == null || !k.isFile()) continue;
+            String n = k.getName().toLowerCase(Locale.ROOT);
+            if (n.endsWith(".cue")) cueBases.add(n.substring(0, n.length() - 4));
+        }
         for (File f : kids) {
             if (cancelRequested) return;
             if (f == null) continue;
@@ -244,6 +261,12 @@ final class Library {
                 continue;
             }
             if (!f.isFile() || f.length() <= 0) continue;
+            String lower = f.getName().toLowerCase(Locale.ROOT);
+            if ((lower.endsWith(".bin") || lower.endsWith(".img"))
+                    && cueBases.contains(lower.substring(0, lower.length() - 4))) {
+                suppressedPaths.add(f.getAbsolutePath());
+                continue;
+            }
             SystemDef d = SystemDef.detect(f.getName());
             if (d == null) continue;
             RomEntry e = new RomEntry();

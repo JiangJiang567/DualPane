@@ -199,3 +199,24 @@ set_target_properties(dualpane_md PROPERTIES
         VISIBILITY_INLINES_HIDDEN ON)
 target_link_options(dualpane_md PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
 target_link_libraries(dualpane_md log m)
+
+# ---------- PS1：PCSX-ReARMed ----------
+# 【0.1.303】这个内核没有 CMake 化：Makefile.libretro 里按平台/架构/GPU/dynarec 分了几十个
+# 条件分支，直接重写成 CMake 的出错面远大于收益。做法是拿 NDK 的 make 跑原版 Makefile
+#   platform=unix ARCH=aarch64 DYNAREC=ari64 BUILTIN_GPU=neon HAVE_CHD=0
+# 产出一份完整的 libretro 核心 so，本 target 只编前端骨架并按 NEEDED 依赖它。
+# 注意：Android 没有独立的 libpthread/libdl，跑 make 时要传 LIBPTHREAD= LIBDL=。
+set(PS1_CORE_SO "E:/DualPane/app/src/main/jniLibs/arm64-v8a/libdualpane_ps1core.so" CACHE FILEPATH "pcsx_rearmed core so")
+
+# 注意别用 IMPORTED target + 绝对路径链接：那份 .so 没有 SONAME，ld 会把整条 Windows 路径
+# 写进 DT_NEEDED，装机后必然找不到。改成 -L + -l:<文件名>，NEEDED 就只留文件名。
+get_filename_component(PS1_CORE_DIR "${PS1_CORE_SO}" DIRECTORY)
+get_filename_component(PS1_CORE_NAME "${PS1_CORE_SO}" NAME)
+
+add_library(dualpane_ps1 SHARED ps1_core.cpp)
+target_include_directories(dualpane_ps1 PRIVATE "E:/Refs/cores/pcsx_rearmed/deps/libretro-common/include")
+target_compile_options(dualpane_ps1 PRIVATE -O2 -Wno-unused-parameter)
+set_target_properties(dualpane_ps1 PROPERTIES CXX_STANDARD 11)
+target_link_options(dualpane_ps1 PRIVATE -Wl,--allow-shlib-undefined)
+target_link_directories(dualpane_ps1 PRIVATE "${PS1_CORE_DIR}")
+target_link_libraries(dualpane_ps1 "-l:${PS1_CORE_NAME}" log m)

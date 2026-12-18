@@ -73,6 +73,13 @@ final class SystemDef {
             new String[]{".pce", ".sgx"},
             "副屏本地（Mednafen PCE）", false));
 
+    // 【0.1.303】PS1：主机 native（PCSX-ReARMed，aarch64 + ari64 dynarec + neon GPU）。
+    // 只走主机这条路：副屏 WASM 那边 pcsx_rearmed 的 .data 有四十几 MB，不适合塞 APK。
+    // .bin 已归 MD，PS1 的 .bin 靠 .cue 指路，所以这里只认 cue / chd / pbp / iso。
+    static final SystemDef PS1 = add(new SystemDef("ps1", "PS1", "PS1", MODE_RETRO, true,
+            new String[]{".cue", ".chd", ".pbp", ".iso", ".img"},
+            "主机 PCSX-ReARMed 投屏；BIOS 放 files/ps1", false));
+
     static final SystemDef ARCADE = add(new SystemDef("arcade", "街机", "ARC", MODE_TODO, false,
             new String[]{".zip"},
             "需 ROM set 校验（T8-3）", true));
@@ -142,13 +149,17 @@ final class SystemDef {
         if (MODE_3DS.equals(mode)) return "主机 native（Azahar）";
         if (MODE_NDS.equals(mode)) return "主机 native（melonDS）";
         if (MODE_NES.equals(mode)) return "主机 native（FCEUmm）";
-        if (MODE_RETRO.equals(mode)) return "主机 native + 副屏本地双路线";
+        if (MODE_RETRO.equals(mode)) {
+            // 【0.1.303】PS1 只有主机那条：副屏 WASM 版 pcsx 的资产太大，不进 APK
+            return "ps1".equals(id) ? "主机 native（PCSX-ReARMed）" : "主机 native + 副屏本地双路线";
+        }
         if (MODE_WEB.equals(mode)) return available ? "副屏本地（浏览器内核）" : "浏览器通道（未接入）";
         return "未接入";
     }
 
     /** 【0.1.229】能不能在副屏本地跑（webemu 页 + EmulatorJS）。 */
     boolean webPlayable() {
+        if ("ps1".equals(id)) return false;   // 【0.1.303】副屏没有 pcsx 核心
         return available && (MODE_WEB.equals(mode) || MODE_RETRO.equals(mode));
     }
 }

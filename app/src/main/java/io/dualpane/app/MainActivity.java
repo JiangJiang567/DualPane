@@ -3711,8 +3711,13 @@ public class MainActivity extends Activity {
             return;
         }
         // 【0.1.230】GBA / GB / GBC / SFC 有两条路线，先让用户选，不替他决定
+        // 【0.1.303】只有主机那条的机种（PS1）直接进，不弹「副屏本地」这种点了会失败的选项
         if (d.nativeRetro()) {
-            showRouteChoice(e, d);
+            if (d.webPlayable()) {
+                showRouteChoice(e, d);
+            } else {
+                proceedNative(e, d);
+            }
             return;
         }
         if (!d.runnable()) {
@@ -3747,6 +3752,8 @@ public class MainActivity extends Activity {
 
     private String coreNameFor(SystemDef d) {
         if ("snes".equals(d.id)) return "Snes9x";
+        // 【0.1.303】PS1 走 PCSX-ReARMed
+        if ("ps1".equals(d.id)) return "PCSX-ReARMed";
         if ("md".equals(d.id) || "gg".equals(d.id) || "sms".equals(d.id)) return "Genesis Plus GX";
         return "mGBA";
     }
@@ -5963,6 +5970,10 @@ public class MainActivity extends Activity {
                 } else if ("md".equals(sd.id) || "gg".equals(sd.id) || "sms".equals(sd.id)) {
                     rc = new MdCore(file.getAbsolutePath(), saveDir.getAbsolutePath());
                     dpTag = "Md";
+                } else if ("ps1".equals(sd.id)) {
+                    // 【0.1.303】PS1：saveDir 就是 files/ps1，内核在其中直接找 scph*.bin 与记忆卡
+                    rc = new Ps1Core(file.getAbsolutePath(), saveDir.getAbsolutePath());
+                    dpTag = "Ps1";
                 } else {
                     rc = new GbaCore(file.getAbsolutePath(), saveDir.getAbsolutePath());
                     dpTag = "Gba";
