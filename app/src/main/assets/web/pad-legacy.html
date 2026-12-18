@@ -4,52 +4,150 @@
 <meta charset="utf-8">
 <!-- 【#174】Wii U 浏览器默认视口 980px，必须显式声明，否则整页被缩成一条 -->
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="format-detection" content="telephone=no">
 <title>DualPane 副屏 · 兼容版</title>
 <style>
-  /* 【#174】纯 ES5 + 老 WebKit 能吃的最小 CSS：不用 flex、不用 grid、不用 vmin。
-     坐标全靠 JS 绝对定位算，Safari 5.1 那一代也不会错位。 */
-  html, body { margin: 0; padding: 0; background: #000; color: #dfe7ee;
+  /* 【#174】纯 ES5 + 老 WebKit 能吃的最小 CSS：不用 flex、不用 grid、不用 vmin、不用 gap、
+     不用 aspect-ratio。坐标全靠 JS 绝对定位算，Safari 5.1 那一代也不会错位。
+     【0.1.292】美化只加：渐变、圆角、内阴影、过渡、动画——这些老内核都有。 */
+  html, body { margin: 0; padding: 0; background: #05070a; color: #dfe7ee;
     height: 100%; overflow: hidden;
     font: 13px/1.4 "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
-    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  #bar { position: absolute; left: 0; top: 0; width: 100%; height: 34px; background: #12171d;
-    border-bottom: 1px solid #2a3540; }
-  #bar .t { position: absolute; left: 8px; top: 0; height: 34px; line-height: 34px;
-    white-space: nowrap; overflow: hidden; color: #8fa6b8; }
-  #bar .b { position: absolute; top: 4px; height: 26px; padding: 0 10px; border-radius: 13px;
-    border: 1px solid #3f5163; background: #1b2129; color: #dfe7ee; font-size: 12px; }
-  #bar .b:active { background: #2b3a49; }
-  #stage { position: absolute; left: 0; top: 34px; right: 0; bottom: 0; }
-  .pane { position: absolute; overflow: hidden; background: #000; }
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    -webkit-text-size-adjust: 100%; }
+
+  /* ---------- 顶栏 ---------- */
+  #bar { position: absolute; left: 0; top: 0; width: 100%; height: 40px;
+    background: #0f141a;
+    background: -webkit-linear-gradient(top, #1a222b 0, #0f141a 100%);
+    border-bottom: 1px solid #223040;
+    -webkit-box-shadow: 0 1px 6px rgba(0,0,0,.5); box-shadow: 0 1px 6px rgba(0,0,0,.5); }
+  #dot { position: absolute; left: 10px; top: 16px; width: 8px; height: 8px; border-radius: 50%;
+    background: #6b7f90; -webkit-transition: background .3s; transition: background .3s; }
+  #dot.ok { background: #43d17a; -webkit-box-shadow: 0 0 6px #43d17a; box-shadow: 0 0 6px #43d17a; }
+  #dot.bad { background: #e5544b; -webkit-box-shadow: 0 0 6px #e5544b; box-shadow: 0 0 6px #e5544b; }
+  #dot.wait { background: #e0a33a; }
+  #st { position: absolute; left: 26px; top: 0; height: 40px; line-height: 40px;
+    right: 128px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    color: #93a9bb; font-size: 12px; }
+  .b { position: absolute; top: 6px; height: 28px; padding: 0 12px; line-height: 26px;
+    border-radius: 14px; border: 1px solid #3b4d60;
+    background: #1b232c; background: -webkit-linear-gradient(top, #26313d 0, #18202a 100%);
+    color: #dfe7ee; font-size: 12px; font-family: inherit;
+    -webkit-appearance: none; appearance: none; }
+  .b:active { background: #2f4152; border-color: #56718a; }
+  .b.on { border-color: #4f9ad6; color: #cfe6ff; }
+  #bLayout { right: 62px; }
+  #bMenu { right: 8px; width: 34px; padding: 0; text-align: center; font-size: 15px; }
+
+  /* ---------- 弹出菜单 ---------- */
+  #menu { position: absolute; left: 8px; right: 8px; top: 46px; z-index: 30;
+    background: #131a22; background: -webkit-linear-gradient(top, #18212b 0, #10161d 100%);
+    border: 1px solid #2b3a4a; border-radius: 10px;
+    -webkit-box-shadow: 0 8px 22px rgba(0,0,0,.65); box-shadow: 0 8px 22px rgba(0,0,0,.65);
+    padding: 6px 0; display: none; }
+  #menu.show { display: block; }
+  #menu .row { padding: 7px 10px; white-space: nowrap; overflow: hidden;
+    border-bottom: 1px solid #1e2833; }
+  #menu .row:last-child { border-bottom: 0; }
+  #menu .lb { display: inline-block; width: 46px; color: #6f8496; font-size: 12px; }
+  .m { display: inline-block; height: 30px; padding: 0 11px; margin: 0 6px 0 0;
+    line-height: 28px; border-radius: 8px; border: 1px solid #33424f;
+    background: #1a222b; color: #c3d2df; font-size: 12px; font-family: inherit;
+    -webkit-appearance: none; appearance: none; }
+  .m:active { background: #2b3a49; }
+  .m.on { background: #1d4a6e; border-color: #3f8cc4; color: #dcefff; }
+
+  /* ---------- 画面 ---------- */
+  #stage { position: absolute; left: 0; top: 40px; right: 0; bottom: 0; }
+  .pane { position: absolute; overflow: hidden; background: #000;
+    border: 1px solid #1b2530; border-radius: 4px;
+    -webkit-box-shadow: inset 0 0 24px rgba(0,0,0,.9); box-shadow: inset 0 0 24px rgba(0,0,0,.9); }
   .pane img { position: absolute; left: 0; top: 0; display: block; background: #000; }
-  .tag { position: absolute; left: 4px; top: 3px; padding: 1px 5px; border-radius: 3px;
-    background: rgba(0,0,0,.45); color: #6f8496; font-size: 11px; pointer-events: none; }
+  .tag { position: absolute; left: 6px; top: 5px; padding: 1px 7px; border-radius: 9px; z-index: 2;
+    background: rgba(0,0,0,.5); border: 1px solid rgba(120,150,175,.28);
+    color: #8ea5b7; font-size: 10px; pointer-events: none; white-space: nowrap; }
+  .tag.pad { color: #cfe6ff; border-color: rgba(79,154,214,.6); }
+
+  /* 触摸涟漪：0 → 44px 的圆，靠 transition 淡出，老内核也有 */
+  #rip { position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px; z-index: 5;
+    border-radius: 50%; border: 2px solid #6fc0ff; background: rgba(80,160,255,.22);
+    opacity: 0; pointer-events: none; display: none;
+    -webkit-transition: opacity .38s ease-out; transition: opacity .38s ease-out; }
+  #rip.go { opacity: .95; }
+
+  /* ---------- 等待动画 ---------- */
+  #spin { position: absolute; left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px;
+    border: 2px solid rgba(120,160,200,.25); border-top-color: #5aa9e6; border-radius: 50%;
+    display: none; -webkit-animation: sp .9s linear infinite; animation: sp .9s linear infinite; }
+  @-webkit-keyframes sp { from { -webkit-transform: rotate(0); } to { -webkit-transform: rotate(360deg); } }
+  @keyframes sp { from { transform: rotate(0); } to { transform: rotate(360deg); } }
+
+  #msg { position: absolute; left: 10px; right: 10px; top: 44%; text-align: center;
+    color: #7e94a6; font-size: 13px; line-height: 1.6; display: none; }
+  #hint { position: absolute; left: 0; right: 0; bottom: 2px; text-align: center;
+    color: #3f4d5a; font-size: 10px; }
+
+  /* ---------- 按键 ---------- */
   #pad { position: absolute; pointer-events: none; }
   #pad .k { position: absolute; pointer-events: auto; border-radius: 50%;
-    border: 1px solid #8fa6b8; background: rgba(27,33,41,.72); color: #fff;
-    font-size: 13px; text-align: center; }
-  #pad .k.on { background: rgba(70,110,150,.85); }
-  #pad .sq { border-radius: 8px; }
-  #hint { position: absolute; left: 0; right: 0; bottom: 2px; text-align: center;
-    color: #4a5a68; font-size: 11px; }
-  #msg { position: absolute; left: 0; right: 0; top: 45%; text-align: center;
-    color: #6f8496; font-size: 13px; display: none; }
+    border: 1px solid #4a6a86;
+    background: rgba(24,34,44,.82); background: -webkit-linear-gradient(top, rgba(44,60,76,.9) 0, rgba(20,28,36,.85) 100%);
+    color: #dbe9f6; font-size: 13px; text-align: center; font-weight: 600;
+    -webkit-box-shadow: 0 2px 6px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.08);
+    box-shadow: 0 2px 6px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.08);
+    -webkit-transition: background .08s, -webkit-transform .08s;
+    transition: background .08s, transform .08s; }
+  #pad .k.on { background: #3f7fb0; border-color: #7fc4f5; color: #fff;
+    -webkit-transform: scale(.94); transform: scale(.94);
+    -webkit-box-shadow: 0 0 12px rgba(90,169,230,.75), inset 0 0 8px rgba(255,255,255,.25);
+    box-shadow: 0 0 12px rgba(90,169,230,.75), inset 0 0 8px rgba(255,255,255,.25); }
+  /* 分区配色：十字蓝灰 / ABXY 琥珀 / L R 青 / Sel Sta 灰 */
+  #pad .k.g-ab { border-color: #8a6a24; color: #ffd98a; }
+  #pad .k.g-ab.on { background: #c99218; border-color: #ffd98a; color: #241a04; }
+  #pad .k.g-lr { border-color: #2f6f74; color: #a9e7ea; }
+  #pad .k.g-lr.on { background: #1d7d84; border-color: #9feff3; color: #032022; }
+  #pad .k.g-sys { border-color: #4b5563; color: #b9c4cf; font-size: 11px; font-weight: 400; }
+  #pad .k.g-sys.on { background: #57687a; border-color: #b9c4cf; }
+  #pad .k.sq { border-radius: 9px; }
 </style>
 </head>
 <body>
 
 <div id="bar">
-  <div class="t" id="st">连接中…</div>
-  <button class="b" id="bLayout" style="right:104px">并排</button>
-  <button class="b" id="bReconnect" style="right:8px">重连</button>
+  <span id="dot" class="wait"></span>
+  <div id="st">连接中…</div>
+  <button class="b" id="bLayout">并排</button>
+  <button class="b" id="bMenu">☰</button>
+</div>
+
+<div id="menu">
+  <div class="row"><span class="lb">布局</span>
+    <button class="m" data-l="both">并排</button>
+    <button class="m" data-l="top">只看上屏</button>
+    <button class="m" data-l="bottom">只看下屏</button>
+  </div>
+  <div class="row"><span class="lb">画质</span>
+    <button class="m" data-q="0">流畅</button>
+    <button class="m" data-q="1">清晰</button>
+    <button class="m" data-q="2">无损</button>
+  </div>
+  <div class="row"><span class="lb">工具</span>
+    <button class="m" id="mPad">按键</button>
+    <button class="m" id="mSlow">慢速</button>
+    <button class="m" id="mFull">全屏</button>
+    <button class="m" id="mRe">重连</button>
+  </div>
 </div>
 
 <div id="stage">
-  <div class="pane" id="paneTop"><span class="tag">上屏</span><img id="imgTop" alt=""></div>
-  <div class="pane" id="paneBot"><span class="tag">下屏（点这里触控）</span><img id="imgBot" alt=""></div>
+  <div class="pane" id="paneTop"><span class="tag" id="tagTop">上屏</span><img id="imgTop" alt=""></div>
+  <div class="pane" id="paneBot"><span class="tag pad" id="tagBot">下屏（点这里触控）</span><img id="imgBot" alt=""></div>
   <div id="pad"></div>
+  <div id="rip"></div>
+  <div id="spin"></div>
   <div id="msg"></div>
-  <div id="hint">兼容版：MJPEG 画面 + 触摸 + 按键；不支持 WebRTC（老浏览器的极限就是这样）</div>
+  <div id="hint">兼容版 · 老浏览器专用：MJPEG / 单帧慢速 + 触摸 + 按键 · 不支持 WebRTC</div>
 </div>
 
 <script>
@@ -67,10 +165,28 @@
     }
   })();
 
+  // ---------- 偏好记忆（老浏览器可能没有 localStorage，全部 try 包住） ----------
+  var PREF = {};
+  (function () {
+    try {
+      var raw = window.localStorage.getItem('dp.lg');
+      if (raw) PREF = JSON.parse(raw) || {};
+    } catch (e) { PREF = {}; }
+  })();
+  function savePref() {
+    try {
+      window.localStorage.setItem('dp.lg', JSON.stringify({
+        layout: layout, pad: showPad ? 1 : 0, qg: qg, slow: slowManual ? 1 : 0
+      }));
+    } catch (e) {}
+  }
+
   var CID = 'lg' + Math.floor(Math.random() * 1e9).toString(36);
-  var layout = Q.layout || 'both';   // both | top | bottom
-  var showPad = Q.pad !== '0';
+  // 显式 query 优先，其次记忆，最后默认
+  var layout = Q.layout || PREF.layout || 'both';       // both | top | bottom
+  var showPad = Q.pad !== undefined ? Q.pad !== '0' : PREF.pad !== 0;
   var maxFps = parseInt(Q.fps, 10) || 0;
+  var qg = (PREF.qg === 0 || PREF.qg === 1 || PREF.qg === 2) ? PREF.qg : -1;
 
   var stage = document.getElementById('stage');
   var paneTop = document.getElementById('paneTop');
@@ -80,6 +196,12 @@
   var pad = document.getElementById('pad');
   var msg = document.getElementById('msg');
   var st = document.getElementById('st');
+  var dot = document.getElementById('dot');
+  var menu = document.getElementById('menu');
+  var spin = document.getElementById('spin');
+  var rip = document.getElementById('rip');
+  var tagTop = document.getElementById('tagTop');
+  var tagBot = document.getElementById('tagBot');
 
   // ---------- 网络（老浏览器只有 XMLHttpRequest，没有 fetch） ----------
   function post(url, body) {
@@ -121,33 +243,50 @@
       return;
     }
     gotFrame = false;
+    wireMjpeg();
     imgTop.src = streamUrl('top');
     imgBot.src = streamUrl('bottom');
     setMsg('');
     armWatchdog();
   }
   function setMsg(text) {
-    if (!text) { msg.style.display = 'none'; msg.innerHTML = ''; return; }
+    if (!text) {
+      msg.style.display = 'none'; msg.innerHTML = '';
+      spin.style.display = 'none';
+      return;
+    }
     msg.style.display = 'block';
     msg.innerHTML = text;
+    spin.style.display = 'none';
+  }
+  function setWaiting(text) {
+    msg.style.display = 'block';
+    msg.innerHTML = text;
+    spin.style.display = 'block';
   }
   var retry = 0;
   function onImgError() {
     retry++;
-    if (retry > 40) { setMsg('画面断了，点右上角「重连」'); return; }
-    setMsg('等待画面…（' + retry + '）');
+    if (retry > 40) { setMsg('画面断了，点右上角 ☰ → 重连'); return; }
+    setWaiting('等待画面…（' + retry + '）');
     setTimeout(openStreams, 2000);
   }
-  imgTop.onerror = onImgError;
-  imgBot.onerror = onImgError;
-  imgTop.onload = function () { retry = 0; gotFrame = true; setMsg(''); };
-  imgBot.onload = function () { retry = 0; gotFrame = true; setMsg(''); };
+  // MJPEG 模式的事件接线。0.1.292 重写页面时漏了这两行，结果 img 既不 onload 也不 onerror，
+  // 看门狗 3 秒就把好好的 MJPEG 打成慢速——装完立刻复现，补回。
+  function wireMjpeg() {
+    imgTop.onload = function () { retry = 0; gotFrame = true; setMsg(''); };
+    imgBot.onload = function () { retry = 0; gotFrame = true; setMsg(''); };
+    imgTop.onerror = onImgError;
+    imgBot.onerror = onImgError;
+  }
 
   // ---------- 慢速模式（单帧轮询）----------
   // 【0.1.291】IE / EdgeHTML 那一代浏览器对 multipart/x-mixed-replace 支持很差，MJPEG 的
   // img 可能永远不出图（既不 onload 也不 onerror）。这时每 600ms 换一次 /snap 单帧 src，
   // 就变成约 1.7fps 的幻灯片：看菜单、看剧情文字够用，动作类认命。
-  var slow = Q.slow === '1';
+  var slow = Q.slow !== undefined ? Q.slow === '1' : PREF.slow === 1;
+  // 只有用户手动点「慢速」才记进偏好；看门狗自动切的不记，免得现代浏览器偶尔卡一下就永久变幻灯片
+  var slowManual = Q.slow !== undefined ? Q.slow === '1' : PREF.slow === 1;
   var slowGap = parseInt(Q.gap, 10) || 600;
   var gotFrame = false;
   var wdTimer = 0;
@@ -162,9 +301,12 @@
     img.onerror = function () { setTimeout(next, 1500); };
     img.src = '/snap?sid=' + sid + '&t=' + new Date().getTime();
   }
-  function goSlow(reason) {
+  function goSlow(reason, persist) {
     if (slow) return;
     slow = true;
+    if (persist) slowManual = true;
+    savePref();
+    markTool();
     setMsg('慢速模式（约 1.5 帧/秒）· ' + reason);
     slowLoop(imgTop, 'top');
     slowLoop(imgBot, 'bottom');
@@ -173,26 +315,34 @@
     if (wdTimer) clearTimeout(wdTimer);
     if (slow) return;
     wdTimer = setTimeout(function () {
-      if (!gotFrame) goSlow('MJPEG 3 秒没出图，已自动切换');
+      // MJPEG 的 multipart 流在部分内核里根本不会触发 onload（流永远不结束），所以不能用
+      // gotFrame 当唯一依据：先看 naturalWidth——能出图的内核这时已经有值了。
+      if (gotFrame) return;
+      if (imgTop.naturalWidth > 0 || imgBot.naturalWidth > 0) return;
+      // 主机自己都还没出帧（ROM 还在载入）不算浏览器的锅，再等一轮
+      getJson('/api/state', function (s) {
+        if (!s || !s.rom || !s.frames) { armWatchdog(); return; }
+        if (imgTop.naturalWidth > 0 || imgBot.naturalWidth > 0) return;
+        goSlow('MJPEG 3 秒没出图，已自动切换', false);
+      });
     }, 3000);
   }
 
-  // ---------- 自动布局 ----------
+  // ---------- 布局 ----------
   // 【0.1.291】单屏机种（GBA/FC 之类）默认只显示上屏，双屏默认并排。
-  // 显式给了 ?layout= 就不猜；主机 stub（还没载 ROM）也不猜，等它载入。
+  // 显式给了 ?layout= 或记忆里有偏好就不猜；主机 stub（还没载 ROM）也不猜，等它载入。
   function autoLayout() {
-    if (Q.layout) return;
+    if (Q.layout || PREF.layout) return;
     getJson('/api/screens', function (s) {
       if (!s || s.stub || !s.screens) return;
       if (s.screens.length <= 1 && layout !== 'top') {
         layout = 'top';
-        document.getElementById('bLayout').innerHTML = LAYOUT_TXT.top;
+        syncLayoutUI();
         layoutNow();
       }
     });
   }
 
-  // ---------- 布局 ----------
   var padH = 0;
   function fit(pane, img, x, y, w, h, aspect) {
     pane.style.left = x + 'px'; pane.style.top = y + 'px';
@@ -215,6 +365,7 @@
     var top = 0, areaH = H - padH - 14;
     if (layout === 'top') {
       paneBot.style.display = 'none';
+      paneTop.style.display = 'block';
       fit(paneTop, imgTop, 0, top, W, areaH, aspectOf(imgTop, 400 / 240));
     } else if (layout === 'bottom') {
       paneTop.style.display = 'none';
@@ -226,6 +377,10 @@
       fit(paneTop, imgTop, 0, top, w1, areaH, aspectOf(imgTop, 400 / 240));
       fit(paneBot, imgBot, w1, top, w2, areaH, aspectOf(imgBot, 320 / 240));
     }
+    // 「只看上屏」时那块画面就是触摸板，标签要说清楚，否则用户不知道能点
+    tagTop.innerHTML = (layout === 'top') ? '上屏（点这里触控下屏）' : '上屏';
+    tagTop.className = (layout === 'top') ? 'tag pad' : 'tag';
+    tagBot.innerHTML = (layout === 'bottom') ? '下屏（点这里触控）' : '下屏';
     layoutPad(W, H);
   }
 
@@ -244,21 +399,24 @@
   var BTNS = [
     // 菱形 ABXY 放右半；十字放左半；L/R 顶角；Select/Start 底中。坐标按「键盘区」的宽高比例给，
     // 854×480 的 GamePad 和普通平板都能落到位（以前按 side 缩放，结果全挤在左半边）。
-    { bit: 0,  label: 'A',  x: .930, y: .46, d: 46 },
-    { bit: 1,  label: 'B',  x: .905, y: .80, d: 46 },
-    { bit: 10, label: 'X',  x: .905, y: .12, d: 46 },
-    { bit: 11, label: 'Y',  x: .825, y: .46, d: 46 },
+    { bit: 0,  label: 'A',  x: .930, y: .46, d: 46, g: 'g-ab' },
+    { bit: 1,  label: 'B',  x: .905, y: .80, d: 46, g: 'g-ab' },
+    { bit: 10, label: 'X',  x: .905, y: .12, d: 46, g: 'g-ab' },
+    { bit: 11, label: 'Y',  x: .825, y: .46, d: 46, g: 'g-ab' },
     { bit: 6,  label: '▲', x: .100, y: .16, d: 42 },
     { bit: 7,  label: '▼', x: .100, y: .84, d: 42 },
     { bit: 5,  label: '◀', x: .042, y: .50, d: 42 },
     { bit: 4,  label: '▶', x: .158, y: .50, d: 42 },
-    { bit: 9,  label: 'L',  x: .038, y: .16, d: 40, sq: 1 },
-    { bit: 8,  label: 'R',  x: .962, y: .16, d: 40, sq: 1 },
-    { bit: 2,  label: 'Sel', x: .455, y: .78, d: 38, sq: 1 },
-    { bit: 3,  label: 'Sta', x: .545, y: .78, d: 38, sq: 1 }
+    { bit: 9,  label: 'L',  x: .038, y: .16, d: 40, sq: 1, g: 'g-lr' },
+    { bit: 8,  label: 'R',  x: .962, y: .16, d: 40, sq: 1, g: 'g-lr' },
+    { bit: 2,  label: 'Sel', x: .455, y: .78, d: 38, sq: 1, g: 'g-sys' },
+    { bit: 3,  label: 'Sta', x: .545, y: .78, d: 38, sq: 1, g: 'g-sys' }
   ];
   var els = [];
 
+  function clsOf(b, on) {
+    return 'k' + (b.sq ? ' sq' : '') + (b.g ? ' ' + b.g : '') + (on ? ' on' : '');
+  }
   function layoutPad(W, H) {
     if (!showPad) { pad.style.display = 'none'; return; }
     pad.style.display = 'block';
@@ -280,17 +438,17 @@
     for (var i = 0; i < BTNS.length; i++) {
       (function (b) {
         var e = document.createElement('div');
-        e.className = 'k' + (b.sq ? ' sq' : '');
+        e.className = clsOf(b, false);
         e.innerHTML = b.label;
         var down = function (ev) {
           if (ev && ev.preventDefault) ev.preventDefault();
           press(b.bit, true);
-          e.className = 'k' + (b.sq ? ' sq' : '') + ' on';
+          e.className = clsOf(b, true);
         };
         var up = function (ev) {
           if (ev && ev.preventDefault) ev.preventDefault();
           press(b.bit, false);
-          e.className = 'k' + (b.sq ? ' sq' : '');
+          e.className = clsOf(b, false);
         };
         e.onmousedown = down; e.onmouseup = up; e.onmouseout = up;
         e.ontouchstart = down; e.ontouchend = up; e.ontouchcancel = up;
@@ -300,10 +458,14 @@
     }
   }
 
-  // ---------- 触摸（打在下屏上） ----------
+  // ---------- 触摸 ----------
   // 服务端约定：x / y 是 0~1 归一化坐标；不带 sid 时主机用当前内核的 touchSid，
   // 比自己猜 "3ds.bottom" / "nds.bottom" 稳（换内核不用改页面）。
+  // 【0.1.292】「只看上屏」时那块画面本身就是触摸板（对齐 rtc.html 的 mapAsPad 思路）：
+  // 老设备竖着拿只看得清上屏，但 NDS/3DS 的菜单全在下屏，没有这个就只能干瞪眼。
   var touching = false, lastX = 0, lastY = 0, lastAt = 0;
+  var tEl = null;
+  function touchElOf() { return (layout === 'top') ? imgTop : imgBot; }
   function norm(ev, el) {
     var r = el.getBoundingClientRect();
     var cx = (ev.touches && ev.touches[0]) ? ev.touches[0].clientX : ev.clientX;
@@ -317,19 +479,39 @@
   function touchSend(x, y, a) {
     post('/api/touch', 'x=' + x + '&y=' + y + '&action=' + a + '&t=' + new Date().getTime());
   }
+  function rippleAt(ev, el) {
+    var s = stage.getBoundingClientRect(), r = el.getBoundingClientRect();
+    var cx = (ev.touches && ev.touches[0]) ? ev.touches[0].clientX : ev.clientX;
+    var cy = (ev.touches && ev.touches[0]) ? ev.touches[0].clientY : ev.clientY;
+    rip.style.left = (cx - s.left) + 'px';
+    rip.style.top = (cy - s.top) + 'px';
+    rip.style.display = 'block';
+    rip.className = '';
+    // 强制一次重排，让 0 透明度先落地，过渡才会播
+    var _ = rip.offsetWidth;
+    rip.className = 'go';
+  }
+  function ripEnd() {
+    rip.className = '';
+    setTimeout(function () { rip.style.display = 'none'; }, 420);
+  }
   function tStart(ev) {
     if (ev && ev.preventDefault) ev.preventDefault();
-    var p = norm(ev, imgBot);
+    tEl = touchElOf();
+    // 并排时点在上屏不该发触摸（下屏才是触摸面）；只有当前那块「触摸面」才接手
+    if (ev && ev.currentTarget && ev.currentTarget !== tEl) return;
+    var p = norm(ev, tEl);
     touching = true; lastX = p.x; lastY = p.y; lastAt = new Date().getTime();
+    rippleAt(ev, tEl);
     touchSend(p.x, p.y, 'down');
   }
   function tMove(ev) {
-    if (!touching) return;
+    if (!touching || !tEl) return;
     if (ev && ev.preventDefault) ev.preventDefault();
     var now = new Date().getTime();
     if (now - lastAt < 50) return;
     lastAt = now;
-    var p = norm(ev, imgBot);
+    var p = norm(ev, tEl);
     lastX = p.x; lastY = p.y;
     touchSend(p.x, p.y, 'move');
   }
@@ -338,11 +520,16 @@
     if (ev && ev.preventDefault) ev.preventDefault();
     touching = false;
     touchSend(lastX, lastY, 'up');
+    ripEnd();
   }
-  imgBot.onmousedown = tStart; imgBot.onmousemove = tMove;
+  function bindTouch(img) {
+    img.onmousedown = tStart; img.onmousemove = tMove;
+    img.ontouchstart = tStart; img.ontouchmove = tMove;
+    img.ontouchend = tEnd; img.ontouchcancel = tEnd;
+  }
+  bindTouch(imgBot);
+  bindTouch(imgTop);
   document.onmouseup = tEnd;
-  imgBot.ontouchstart = tStart; imgBot.ontouchmove = tMove;
-  imgBot.ontouchend = tEnd; imgBot.ontouchcancel = tEnd;
 
   // ---------- 键盘（桌面浏览器 / 带键盘的老设备也能玩，方便在 PC 上先验这条链路） ----------
   var KEYMAP = { 65: 0, 66: 1, 88: 10, 89: 11, 38: 6, 40: 7, 37: 5, 39: 4, 81: 9, 87: 8, 13: 3, 16: 2 };
@@ -361,37 +548,153 @@
   // 切走就把所有键松开，免得焦点丢了还在游戏里按住 A
   window.onblur = releaseAll;
 
-  // ---------- 标题栏 ----------
-  var LAYOUTS = ['both', 'top', 'bottom'];
+  // ---------- 顶栏 / 菜单 ----------
   var LAYOUT_TXT = { both: '并排', top: '只看上屏', bottom: '只看下屏' };
-  document.getElementById('bLayout').onclick = function () {
+  var LAYOUTS = ['both', 'top', 'bottom'];
+  var bLayout = document.getElementById('bLayout');
+
+  function syncLayoutUI() {
+    bLayout.innerHTML = LAYOUT_TXT[layout] || '并排';
+    markRow('l', layout);
+  }
+  function markRow(attr, val) {
+    // 只动本组的按钮，另一组的高亮保持不动（改成同时扫两组会把画质高亮抹掉）
+    var nodes = menu.getElementsByTagName('button');
+    for (var i = 0; i < nodes.length; i++) {
+      var at = attr === 'l' ? 'data-l' : 'data-q';
+      var v = nodes[i].getAttribute(at);
+      if (v === null) continue;
+      nodes[i].className = 'm' + (String(v) === String(val) ? ' on' : '');
+    }
+  }
+  function markTool() {
+    var p = document.getElementById('mPad');
+    p.className = 'm' + (showPad ? ' on' : '');
+    p.innerHTML = showPad ? '按键开' : '按键关';
+    document.getElementById('mSlow').className = 'm' + (slow ? ' on' : '');
+  }
+  bLayout.onclick = function () {
     var i = 0;
     for (var k = 0; k < LAYOUTS.length; k++) if (LAYOUTS[k] === layout) i = k;
     layout = LAYOUTS[(i + 1) % LAYOUTS.length];
-    this.innerHTML = LAYOUT_TXT[layout];
+    syncLayoutUI();
     layoutNow();
+    savePref();
   };
-  document.getElementById('bReconnect').onclick = function () { retry = 0; openStreams(); };
+  document.getElementById('bMenu').onclick = function () {
+    menu.className = menu.className === 'show' ? '' : 'show';
+  };
+  stage.onclick = function () {
+    if (menu.className === 'show') menu.className = '';
+  };
 
-  function pollState() {
-    getJson('/api/state', function (s) {
-      if (!s) { st.innerHTML = '主机没响应（同一 WiFi？）'; return; }
-      var rom = s.rom || '';
-      if (!rom) {
-        // 【0.1.291】以前这里只写「（没载入游戏）」，双屏全黑时用户以为连不上；给一句明确的
-        st.innerHTML = '主机没载入游戏 · 等载入';
-        if (!slow && !retry) setMsg('主机还没载入游戏：先在主机上打开一个 ROM');
-        return;
+  (function () {
+    var nodes = menu.getElementsByTagName('button');
+    for (var i = 0; i < nodes.length; i++) {
+      (function (btn) {
+        var l = btn.getAttribute('data-l');
+        var q = btn.getAttribute('data-q');
+        if (l) {
+          btn.onclick = function () {
+            layout = l; syncLayoutUI(); layoutNow(); savePref();
+            menu.className = '';
+          };
+        } else if (q) {
+          btn.onclick = function () {
+            setQuality(parseInt(q, 10));
+            menu.className = '';
+          };
+        }
+      })(nodes[i]);
+    }
+  })();
+
+  document.getElementById('mPad').onclick = function () {
+    showPad = !showPad;
+    markTool(); layoutNow(); savePref();
+  };
+  document.getElementById('mSlow').onclick = function () {
+    if (slow) {
+      // 关慢速 = 回到 MJPEG：重新开流
+      slow = false;
+      slowManual = false;
+      wireMjpeg();
+      savePref(); markTool(); openStreams();
+    } else {
+      goSlow('手动切换', true);
+    }
+    menu.className = '';
+  };
+  document.getElementById('mFull').onclick = function () {
+    menu.className = '';
+    var d = document.documentElement;
+    var fn = d.requestFullscreen || d.webkitRequestFullscreen || d.webkitRequestFullScreen;
+    if (fn) {
+      try { fn.call(d); return; } catch (e) {}
+    }
+    setMsg('这台浏览器不支持全屏，只能横屏把画面看大一点');
+    setTimeout(function () { if (!gotFrame) return; setMsg(''); }, 2200);
+  };
+  document.getElementById('mRe').onclick = function () {
+    menu.className = '';
+    retry = 0; openStreams();
+  };
+
+  // ---------- 画质档（0 流畅 / 1 清晰 / 2 无损 PNG） ----------
+  function setQuality(g) {
+    if (g < 0 || g > 2) return;
+    qg = g;
+    post('/api/perf', 'qg=' + g);
+    markRow('q', g);
+    savePref();
+    if (g === 2 && slow) setMsg('无损档 + 慢速模式下每帧更大，等图会慢一点');
+  }
+  function syncQuality() {
+    getJson('/api/perf', function (p) {
+      if (!p) return;
+      var serverQ = (typeof p.qg === 'number') ? p.qg : 1;
+      if (qg < 0) {
+        qg = serverQ;
+      } else if (qg !== serverQ) {
+        // 记忆里的档位和主机当前档不一致：以记忆为准推一次，否则页面显示 2、流的还是 1
+        post('/api/perf', 'qg=' + qg);
       }
-      if (rom.length > 26) rom = rom.substring(0, 26) + '…';
-      st.innerHTML = rom + ' · ' + (s.fps || 0) + 'fps · 副屏 '
-        + (s.clients || 0) + ' 路' + (s.rtc ? ' / RTC ' + s.rtc : '');
+      markRow('q', qg);
     });
   }
 
+  // ---------- 状态轮询 ----------
+  var lastRom = '';
+  function setDot(kind) { dot.className = kind; }
+  function pollState() {
+    getJson('/api/state', function (s) {
+      if (!s) {
+        st.innerHTML = '主机没响应（同一 WiFi？）';
+        setDot('bad');
+        return;
+      }
+      var rom = s.rom || '';
+      if (!rom) {
+        st.innerHTML = '主机没载入游戏 · 等载入';
+        setDot('wait');
+        if (!slow && !retry) setMsg('主机还没载入游戏：先在主机上打开一个 ROM');
+        return;
+      }
+      setDot('ok');
+      lastRom = rom;
+      if (rom.length > 22) rom = rom.substring(0, 22) + '…';
+      st.innerHTML = rom + ' · ' + (s.fps || 0) + 'fps · 副屏 ' + (s.clients || 0) + ' 路'
+        + (slow ? ' · 慢速' : '');
+    });
+  }
+
+  // ---------- 启动 ----------
   buildPad();
+  syncLayoutUI();
+  markTool();
+  syncQuality();
   layoutNow();
-  window.onresize = layoutNow;
+  window.onresize = function () { layoutNow(); };
   if (slow) {
     setMsg('慢速模式（约 1.5 帧/秒）');
     slowLoop(imgTop, 'top');
