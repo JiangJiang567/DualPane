@@ -1152,7 +1152,7 @@ public final class MjpegServer {
                 if (!forceMenu && target != null) {
                     respondRedirect(out, target, null);
                 } else {
-                    respond(out, "text/html; charset=utf-8", readAsset("web/pick.html"));
+                    serveHtml(out, "web/pick.html");
                 }
             } else if (path.startsWith("/go")) {
                 // 【0.1.296】导航页里每一行的出口：只认 /pick 白名单里的序号，不接任意路径（防开放重定向）。
@@ -1170,7 +1170,7 @@ public final class MjpegServer {
                         : "dp_last=" + idx + "; Path=/; Max-Age=31536000";
                 respondRedirect(out, to, cookie);
             } else if (path.startsWith("/rtc-page")) {
-                respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
+                serveHtml(out, "web/rtc.html");
             } else if (path.startsWith("/api/rtc/offer")) {
                 byte[] body = readBody(in, contentLength);
                 // 0.1.138：cid 标记「同一个副屏页」，让多块副屏能同时在线；
@@ -1230,7 +1230,7 @@ public final class MjpegServer {
                 serveApk(out, rangeHeader);
             } else if (path.startsWith("/ws-page")) {
                 // 统一到集合菜单页（原来这里是只含「上屏/按钮/全屏」三个按钮的 ws.html）
-                respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
+                serveHtml(out, "web/rtc.html");
             } else if (path.startsWith("/asset/")) {
                 // 副屏共用脚本（T10-2 的三档渲染逻辑），只放 assets/web/ 下的平铺文件名
                 String name = path.substring("/asset/".length());
@@ -1318,13 +1318,13 @@ public final class MjpegServer {
                 respond(out, "application/json; charset=utf-8",
                         Devices.listJson().getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/pad-page")) {
-                respond(out, "text/html; charset=utf-8", readAsset("web/pad.html"));
+                serveHtml(out, "web/pad.html");
             } else if (path.startsWith("/peek")) {
                 // 【0.1.212】手机"看一眼"：低帧镜像页，按 ?fps= 给这条流单独节流
-                respond(out, "text/html; charset=utf-8", readAsset("web/peek.html"));
+                serveHtml(out, "web/peek.html");
             } else if (path.startsWith("/help")) {
                 // 【0.1.210】内置说明书：与 App 内 HelpActivity 读的同一份文件，只此一份
-                respond(out, "text/html; charset=utf-8", readAsset("web/help.html"));
+                serveHtml(out, "web/help.html");
             } else if (path.startsWith("/emu")) {
                 // B 通道前端（T1-1）：/emu/* → assets/webemu/*
                 serveEmu(out, path);
@@ -1349,7 +1349,7 @@ public final class MjpegServer {
                 handleCaps(out, path);
             } else if (path.startsWith("/caps-page")) {
                 // C-2：协议自测页（浏览器里把 caps → ws 帧 → 整数倍上屏 走一遍）
-                respond(out, "text/html; charset=utf-8", readAsset("web/caps.html"));
+                serveHtml(out, "web/caps.html");
             } else if (path.startsWith("/api/perf")) {
                 byte[] body = readBody(in, contentLength);
                 handlePerf(out, body, requestLine.startsWith("POST"));
@@ -1362,7 +1362,7 @@ public final class MjpegServer {
                 // 【0.1.211】ROM 推送入库（手机/电视 → 主机），写完直接扫一次库
                 handleRomUpload(out, path, in, contentLength);
             } else if (path.startsWith("/rom-send")) {
-                respond(out, "text/html; charset=utf-8", readAsset("web/send.html"));
+                serveHtml(out, "web/send.html");
             } else if (path.startsWith("/api/save/export")) {
                 handleSaveExport(out);
             } else if (path.startsWith("/api/save/import")) {
@@ -1381,17 +1381,17 @@ public final class MjpegServer {
                 respond(out, "application/json; charset=utf-8",
                         "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/nav-page")) {
-                respond(out, "text/html; charset=utf-8", readAsset("web/nav.html"));
+                serveHtml(out, "web/nav.html");
             } else if (path.startsWith("/keypad")) {
                 // 【0.1.290 / P0-7】零 JS 按键页：S60 按键手机 / 电视遥控器 / 只有方向键的浏览器
-                respond(out, "text/html; charset=utf-8", readAsset("web/keypad.html"));
+                serveHtml(out, "web/keypad.html");
             } else if (path.startsWith("/api/tap")) {
                 // 【0.1.290 / P0-7】单发脉冲：GET 直链就能按一下（<a href> 可用），约 90ms 后自动抬起
                 handleTap(out, path);
             } else if (path.startsWith("/pad-legacy")) {
                 // 【#174】老浏览器副屏客户端：纯 ES5 + MJPEG，给 Wii U 浏览器 / 旧 iPad / 老安卓平板兜底。
                 // 与 / 的 rtc.html 并列，不替换任何现有页面；参数见页面顶部注释（layout / pad / fps）。
-                respond(out, "text/html; charset=utf-8", readAsset("web/pad-legacy.html"));
+                serveHtml(out, "web/pad-legacy.html");
             } else if (path.startsWith("/api/pad")) {
                 // 0.1.207：中枢模式下给"本地跑游戏的那台机器"推按键（SSE，长连接）
                 servePadEvents(out);
@@ -1529,15 +1529,15 @@ public final class MjpegServer {
                 // 【0.1.296】两头都认不出（老 Chromium 电视浏览器、PSV、杂牌机顶盒……）时不再赌一把，
                 // 给 /pick 导航页让用户自己点：点一次记进 cookie，下次直接进，不会每次都问。
                 if (isLegacyBrowser(uaHdr)) {
-                    respond(out, "text/html; charset=utf-8", readAsset("web/pad-legacy.html"));
+                    serveHtml(out, "web/pad-legacy.html");
                 } else if (isModernBrowser(uaHdr)) {
-                    respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
+                    serveHtml(out, "web/rtc.html");
                 } else {
                     String last = pickTarget(cookieValue(cookieHdr, "dp_last"));
                     if (last != null) {
                         respondRedirect(out, last, null);
                     } else {
-                        respond(out, "text/html; charset=utf-8", readAsset("web/pick.html"));
+                        serveHtml(out, "web/pick.html");
                     }
                 }
             }
@@ -2623,6 +2623,61 @@ public final class MjpegServer {
             return (i > 0 && i < PICK_PATHS.length) ? PICK_PATHS[i] : null;
         } catch (NumberFormatException e) {
             return null;
+        }
+    }
+
+    /**
+     * 【0.1.297】白屏逃生条：每个副屏 HTML 页面顶部注入一条可点的「换一个页面」。
+     * 场景是"页面渲染出来了但一片白/按钮没反应"——这时页脚、抽屉里的入口都点不到，
+     * 只有 fixed 定位、纯内联样式、不依赖任何框架的这一条能浮在最上面。正常页面 1.6s 后自己收掉。
+     */
+    private static final String ESC_BAR = "<div id=\"escbar\" style='position:fixed;left:0;right:0;top:0;z-index:2147483647;background:#241a06;border-bottom:1px solid #6a4f12;color:#ffd479;font:13px/1.6 sans-serif;padding:6px 10px;text-align:center;cursor:pointer'><span id=\"escTip\">画面白屏或按钮没反应？</span> <a href=\"/pick?menu=1\" style='color:#8FD3FF;text-decoration:underline'>换一个页面</a></div>";
+
+    /** 配合 ESC_BAR 的 ES5 保命脚本：捕获任何未处理错误就把条重新亮出来 */
+    private static final String ESC_JS = ""
+            + "<script>(function(){"
+            + "var bar=document.getElementById('escbar');if(!bar)return;"
+            + "var tip=document.getElementById('escTip');"
+            + "function show(m){try{if(m&&tip)tip.textContent=m;bar.style.display='block';bar.setAttribute('data-warn','1');}catch(e){}}"
+            + "try{"
+            + "window.addEventListener('error',function(e){var m=(e&&e.message)?String(e.message):'';"
+            + "show(m?('脚本出错：'+m):'脚本出错，这台设备的浏览器可能太老');},false);"
+            + "window.addEventListener('unhandledrejection',function(){show('连接或网络出错，这一页可能用不了');},false);"
+            + "setTimeout(function(){try{if(bar.getAttribute('data-warn'))return;"
+            + "if(window.__dpBoot){bar.style.display='none';}"
+            + "else{show('这一页的脚本没能跑起来，这台设备可能太老');}}catch(e){}},1600);"
+            + "}catch(e){}})();</script>";
+
+    /** 往 HTML 里塞逃生条；已经塞过、或没有 body 的原样返回 */
+    private static byte[] injectEscapeBar(byte[] raw) {
+        try {
+            String html = new String(raw, "UTF-8");
+            if (html.indexOf("id=\"escbar\"") >= 0) return raw;
+            int b = html.indexOf("<body");
+            if (b < 0) return raw;
+            int bodyEnd = html.indexOf('>', b);
+            if (bodyEnd < 0) return raw;
+            int e = html.lastIndexOf("</body>");
+            StringBuilder sb = new StringBuilder(html.length() + 1400);
+            sb.append(html, 0, bodyEnd + 1).append(ESC_BAR);
+            if (e > bodyEnd) {
+                sb.append(html, bodyEnd + 1, e).append(ESC_JS).append(html, e, html.length());
+            } else {
+                sb.append(html, bodyEnd + 1, html.length());
+            }
+            return sb.toString().getBytes("UTF-8");
+        } catch (Exception ex) {
+            return raw;
+        }
+    }
+
+    /** 输出一个 web/ 下的页面，顺带注入白屏逃生条（`/pick` 自己就是菜单，不注入） */
+    private void serveHtml(OutputStream out, String asset) throws IOException {
+        byte[] raw = readAsset(asset);
+        if (asset.endsWith("pick.html")) {
+            respond(out, "text/html; charset=utf-8", raw);
+        } else {
+            respond(out, "text/html; charset=utf-8", injectEscapeBar(raw));
         }
     }
 

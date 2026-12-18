@@ -89,7 +89,7 @@
 
 <div id="toast"></div>
 
-<script>
+<script>window.__dpBoot=1;
   // ---- 席位 ----
   const params = new URLSearchParams(location.search);
   let slot = parseInt(params.get('player') || localStorage.getItem('dp_slot') || '1', 10);
