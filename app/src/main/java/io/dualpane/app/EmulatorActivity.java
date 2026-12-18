@@ -497,7 +497,21 @@ public class EmulatorActivity extends Activity {
         // 【0.1.300】锐利强度：老用户没有这个键，默认 100 = 纯 Catmull-Rom（与升级前一致）
         sharpStrength = Math.max(0, Math.min(100, pref.getInt("sharpStrength", 100)));
         currentFilter = pref.getInt("filter" + lookTag(),
-                is3ds ? ScreenView.FILTER_SHARP : ScreenView.FILTER_PIXEL);
+                is3ds ? ScreenView.FILTER_FSR1 : ScreenView.FILTER_PIXEL);
+        // 【0.1.301】3DS 默认滤镜从「锐利」升到「锐利+」。凭据：关掉 MSAA 后马力欧 1-1
+        //   锐利(0% 强度) 内核 10.0~11.8ms / 锐利+ 13.0~14.5ms，两者都是 fps=60.0；
+        //   动森标题 锐利+ 也是 60.0~60.1fps、内核 9.0~10.8ms。也就是这 3ms 在预算内，
+        //   换来的是 400×240 放大 5.7 倍后的边缘重建，属白送的清晰度。
+        // 迁移只做一次，且只动「还是旧默认值（锐利）」的人：手动选过「关」的不碰。
+        if (is3ds && "".equals(lookTag()) && !pref.getBoolean("filter3dsV301", false)) {
+            android.content.SharedPreferences.Editor ed = pref.edit();
+            if (pref.getInt("filter3ds", ScreenView.FILTER_SHARP) == ScreenView.FILTER_SHARP) {
+                ed.putInt("filter3ds", ScreenView.FILTER_FSR1);
+                currentFilter = ScreenView.FILTER_FSR1;
+            }
+            ed.putBoolean("filter3dsV301", true);
+            ed.apply();
+        }
         if (!is3ds && !retro) {
             android.content.SharedPreferences.Editor ed = pref.edit();
             boolean dirty = false;
