@@ -5439,8 +5439,8 @@ public class MainActivity extends Activity {
         int capW = 400 * q;
         String ratio = capW >= screenW ? "≈1:1 或更高" : String.format("%.2fx 放大", screenW / (float) capW);
         Toast.makeText(this, "3DS 画质：" + q + "x（抓帧 " + capW + "×" + (240 * q)
-                        + "，屏宽 " + screenW + "，" + ratio + "）",
-                Toast.LENGTH_SHORT).show();
+                        + "，屏宽 " + screenW + "，" + ratio + "）· 重进游戏生效",
+                Toast.LENGTH_LONG).show();
     }
 
     /**
@@ -5713,7 +5713,8 @@ public class MainActivity extends Activity {
         }
         if (aaBtn != null) {
             int a = Emulator3DS.aa();
-            aaBtn.setText(a == 0 ? "抗锯齿：关" : (a == 1 ? "抗锯齿：2x" : "抗锯齿：4x"));
+            // 【0.1.301】「关」这一档标出满帧，别再让用户以为 2x 才是推荐值
+            aaBtn.setText(a == 0 ? "抗锯齿：关·满帧" : (a == 1 ? "抗锯齿：2x" : "抗锯齿：4x"));
         }
         if (rotBtn != null) {
             int r = Emulator3DS.screenRotate();
@@ -5755,15 +5756,25 @@ public class MainActivity extends Activity {
                 Toast.LENGTH_SHORT).show();
     }
 
-    /** 3DS 抗锯齿：只削多边形边缘的锯齿，2D 文字和 UI 不受影响。 */
+    /**
+     * 3DS 抗锯齿：只削多边形边缘的锯齿，2D 文字和 UI 不受影响。
+     *
+     * 【0.1.301】推荐档从 2x 改为「关」。真机 A/B（0.1.300，OPPO K12s）：
+     *   动森标题   2x = 40.6fps / 内核 22.8ms，关 = 60.1fps / 10.4ms
+     *   马里奥3D大陆 1-1  2x = 50.8~52.5fps / 内核 19.9~20.1ms，关 = 60.0fps / 11.4ms
+     *   （另测：关 AA + 内部倍率 2x，动森 47.2fps / 17.7ms —— 倍率 2x 也补不回满帧）
+     * PICA 的 MSAA 只有 关/2x/4x 三档，是硬件规格，没有中间档；
+     * 想满帧就得关，想要边缘干净就得接受掉帧。属"载入前设"，要重进游戏才生效。
+     */
     private void cycle3dsAA() {
         int a = Emulator3DS.aa() + 1;
         if (a > 2) a = 0;
         Emulator3DS.setAA(a);
         getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putInt("aa3ds", a).apply();
         updateQualityBtn();
-        Toast.makeText(this, a == 0 ? "3DS 抗锯齿：关" : (a == 1 ? "3DS 抗锯齿：MSAA 2x（推荐）"
-                        : "3DS 抗锯齿：MSAA 4x（最吃带宽）"), Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, a == 0 ? "3DS 抗锯齿：关（重 3D 满帧，推荐）· 重进游戏生效"
+                        : (a == 1 ? "3DS 抗锯齿：MSAA 2x（边缘更顺，动森/马里奥3D 掉到 40~52fps）· 重进游戏生效"
+                        : "3DS 抗锯齿：MSAA 4x（最吃带宽）· 重进游戏生效"), Toast.LENGTH_LONG).show();
     }
 
     private void reloadCurrent() {
