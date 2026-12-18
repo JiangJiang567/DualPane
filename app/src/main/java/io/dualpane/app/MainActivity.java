@@ -4375,6 +4375,51 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * 【0.1.300】副屏页面列表里的一行：标题（当前默认高亮）+ 地址 + 一句说明，点一下复制整条地址。
+     * 抽出来是为了「常用 / 高级折叠」两组共用同一套渲染，恢复折叠不改行逻辑。
+     */
+    private void addPageRow(LinearLayout list, String name, String url, String note,
+                            boolean isCur, boolean first) {
+        final String clip = url;
+        if (!first) {
+            android.view.View line = new android.view.View(this);
+            line.setBackgroundColor(0x22FFFFFF);
+            list.addView(line, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(10), dp(9), dp(10), dp(9));
+        TextView t1 = new TextView(this);
+        t1.setText(name + (isCur ? "　· 当前默认" : ""));
+        t1.setTextColor(isCur ? UI_ACCENT : UI_TEXT);
+        t1.setTextSize(15f);
+        row.addView(t1);
+        TextView t2 = new TextView(this);
+        t2.setText(url);
+        t2.setTextColor(0xFF8FD3FF);
+        t2.setTextSize(13f);
+        t2.setPadding(0, dp(3), 0, dp(3));
+        t2.setTextIsSelectable(true);
+        row.addView(t2);
+        TextView t3 = new TextView(this);
+        t3.setText(note);
+        t3.setTextColor(UI_MUTED);
+        t3.setTextSize(12f);
+        row.addView(t3);
+        row.setOnClickListener(v -> {
+            android.content.ClipboardManager cm =
+                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("dualpane-url", clip));
+                Toast.makeText(this, "已复制：" + clip, Toast.LENGTH_SHORT).show();
+            }
+        });
+        list.addView(row, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    }
+
+    /**
      * 【0.1.295】副屏页面一览：把主机端所有副屏页面按「IP:端口 + 路径」列全，点一行复制整条地址。
      * 自动分流（`/` 按 UA 给页）只在 UA 认得出的时候管用——老设备被误判成新内核就是白屏、
      * 电视浏览器也可能不认 WebRTC；出了这种情况，用户在这里手动挑页面比猜路径快。
@@ -4419,52 +4464,45 @@ public class MainActivity extends Activity {
         // 对话框自己是半透明的，内容区必须给不透明底色，否则后面的设置页文字会透上来
         list.setBackgroundColor(0xFF14181E);
         TextView hintRow = new TextView(this);
-        hintRow.setText("共 " + paths.length + " 条 · 上下滑动 · 点一行就把整条地址拷到剪贴板");
+        hintRow.setText("4 条常用 + 4 条高级（折叠在下面）· 上下滑动 · 点一行就把整条地址拷到剪贴板");
         hintRow.setTextColor(UI_MUTED);
         hintRow.setTextSize(12f);
         hintRow.setPadding(dp(10), dp(6), dp(10), dp(6));
         list.addView(hintRow, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        for (int i = 0; i < paths.length; i++) {
-            final String url = base + paths[i];
-            boolean isCur = paths[i].equals(cur);
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.VERTICAL);
-            row.setPadding(dp(10), dp(9), dp(10), dp(9));
-            TextView t1 = new TextView(this);
-            t1.setText(names[i] + (isCur ? "　· 当前默认" : ""));
-            t1.setTextColor(isCur ? UI_ACCENT : UI_TEXT);
-            t1.setTextSize(15f);
-            row.addView(t1);
-            TextView t2 = new TextView(this);
-            t2.setText(url);
-            t2.setTextColor(0xFF8FD3FF);
-            t2.setTextSize(13f);
-            t2.setPadding(0, dp(3), 0, dp(3));
-            t2.setTextIsSelectable(true);
-            row.addView(t2);
-            TextView t3 = new TextView(this);
-            t3.setText(notes[i]);
-            t3.setTextColor(UI_MUTED);
-            t3.setTextSize(12f);
-            row.addView(t3);
-            row.setOnClickListener(v -> {
-                android.content.ClipboardManager cm =
-                        (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                if (cm != null) {
-                    cm.setPrimaryClip(android.content.ClipData.newPlainText("dualpane-url", url));
-                    Toast.makeText(this, "已复制：" + url, Toast.LENGTH_SHORT).show();
-                }
-            });
-            if (i > 0) {
-                android.view.View line = new android.view.View(this);
-                line.setBackgroundColor(0x22FFFFFF);
-                list.addView(line, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
-            }
-            list.addView(row, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // 【0.1.300】只折叠不删除：常用 4 条直接列，冷门的 4 条收进「高级」折叠区。
+        // 顺序按实际会用到的主次排：自动分流 → 完整页 → 兼容版 → 导航页。
+        final int[] mainOrder = {1, 2, 3, 0};
+        final int[] advOrder = {4, 5, 6, 7};
+        for (int k = 0; k < mainOrder.length; k++) {
+            int i = mainOrder[k];
+            addPageRow(list, names[i], base + paths[i], notes[i], paths[i].equals(cur), k == 0);
         }
+
+        final String advLabel = "高级 · 另外 4 条（慢速单帧 / 无画面 / 按键 / 镜像）";
+        final LinearLayout advBox = new LinearLayout(this);
+        advBox.setOrientation(LinearLayout.VERTICAL);
+        advBox.setVisibility(android.view.View.GONE);
+        for (int k = 0; k < advOrder.length; k++) {
+            int i = advOrder[k];
+            addPageRow(advBox, names[i], base + paths[i], notes[i], paths[i].equals(cur), k == 0);
+        }
+        final TextView advBtn = new TextView(this);
+        advBtn.setText("▸ " + advLabel);
+        advBtn.setTextColor(UI_ACCENT);
+        advBtn.setTextSize(14f);
+        advBtn.setPadding(dp(10), dp(12), dp(10), dp(12));
+        advBtn.setOnClickListener(av -> {
+            boolean open = advBox.getVisibility() == android.view.View.VISIBLE;
+            advBox.setVisibility(open ? android.view.View.GONE : android.view.View.VISIBLE);
+            advBtn.setText((open ? "▸ " : "▾ ") + advLabel);
+        });
+        list.addView(advBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        list.addView(advBox, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
         android.widget.ScrollView sc = new android.widget.ScrollView(this);
         sc.addView(list);
         new AlertDialog.Builder(this)

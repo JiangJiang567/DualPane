@@ -181,6 +181,12 @@ public class EmulatorActivity extends Activity {
     private int currentTint = 0;
     private TextView filterBtn;
     private TextView tintBtn;
+    /** 【0.1.300】Q5 锐利强度（0~100）：Catmull-Rom 与纯双线性的混合比例，只在「锐利」档生效。
+     *  100 = 纯三次核（老行为）；越低越软，用来给「太锐出白边」的 2D 游戏降火。 */
+    private int sharpStrength = 100;
+    private LinearLayout sharpRow;
+    private TextView sharpLabel;
+    private android.widget.SeekBar sharpSeek;
     /** 0.1.113：实时帧率角标（PerfProbe 快照，0.5s 刷新）；默认开，可在 ⚙ 面板里关 */
     private TextView fpsOverlay;
     private boolean fpsOverlayOn = true;
@@ -488,6 +494,8 @@ public class EmulatorActivity extends Activity {
         // 原因是「保边」每帧在全显示分辨率上跑 8 次邻域采样（AGSL RuntimeShader），
         // 和 melonDS GL 抢同一块 GPU，形成互相等待；「像素画」是 Scale2x 单 pass，采样少一半以上。
         // 只在没手动改过滤镜的 ROM 上生效：显式点过「滤镜」的 ROM 存的还是自己的档。
+        // 【0.1.300】锐利强度：老用户没有这个键，默认 100 = 纯 Catmull-Rom（与升级前一致）
+        sharpStrength = Math.max(0, Math.min(100, pref.getInt("sharpStrength", 100)));
         currentFilter = pref.getInt("filter" + lookTag(),
                 is3ds ? ScreenView.FILTER_SHARP : ScreenView.FILTER_PIXEL);
         if (!is3ds && !retro) {
@@ -1445,6 +1453,8 @@ public class EmulatorActivity extends Activity {
     private static class ScreenView extends View {
         private Bitmap bmp;
         private boolean pixelPerfect = true;
+        /** 【0.1.300】Q5 锐利强度 0~100（100 = 纯 Catmull-Rom，0 = 纯双线性），只在「锐利」档生效 */
+        private int sharpStrength = 100;
         /** 0.1.131：整数倍缩放。开启后按 floor(可用倍数) 绘制并居中，像素在屏幕上严格等大 */
         private boolean integerScale = false;
         /** 0.1.134：整数倍取不到 2 倍时的兜底——等比铺满 + 最近邻（等价于「硬边但不缩幅」） */
@@ -1517,6 +1527,9 @@ public class EmulatorActivity extends Activity {
                     // 偏移 → 硬件双线性（保边档还会在边缘自己收紧）。这样「铺满 / 像素精确」
                     // 的差别才真的进得了 shader，滤镜和色彩不用再让路。
                     + "uniform float uSnap;\n"
+                    // 【0.1.300】Q5 锐利强度：只在「锐利」档被用到（三次核结果与纯双线性按比例混合），
+                    // 其它档不用这个 uniform，编译器会当常量折叠掉，setFloatUniform 用 try 兜住。
+                    + "uniform float uSharp;\n"
                     + "float2 dpSnap(float2 f) {\n"
                     + "  return uSnap > 0.5 ? float2(0.0) : f;\n"
                     + "}\n"
@@ -1627,7 +1640,14 @@ public class EmulatorActivity extends Activity {
                         + "  float2 f = dpSnap(p - g);\n"
                         // 【0.1.100】原来这里 4×4 双层循环 = 16 次采样，换成 dpBicubic 的 4 次，
                         // 采样点合并后权重和仍归一，画质与完整 16 tap 的差异肉眼不可辨。
+                        // 【0.1.300】Q5：uSharp < 1 时和纯双线性混合 —— p 本身就是 texel 空间的连续
+                        // 坐标，uTex.eval(p) 一次采样即双线性结果（与 canvas 路径同源）。
+                        // uSharp=1（默认）时这条分支不参与计算，等于原来的纯三次核。
                         + "  half4 o = dpBicubic(g, f);\n"
+                        + "  if (uSharp < 0.999) {\n"
+                        + "    half4 bil = uTex.eval(p);\n"
+                        + "    o = mix(bil, o, half(max(uSharp, 0.0)));\n"
+                        + "  }\n"
                         + "  return half4(dpTone(o.rgb), o.a);\n"
                         + "}\n");
 
@@ -1739,6 +1759,14 @@ public class EmulatorActivity extends Activity {
         void setPixelPerfect(boolean v) {
             if (pixelPerfect == v) return;
             pixelPerfect = v;
+            invalidate();
+        }
+
+        /** 【0.1.300】Q5 锐利强度（0~100 → shader 的 uSharp 0~1）；只影响「锐利」档。 */
+        void setSharpStrength(int v) {
+            int n = Math.max(0, Math.min(100, v));
+            if (sharpStrength == n) return;
+            sharpStrength = n;
             invalidate();
         }
 
@@ -1953,6 +1981,11 @@ public class EmulatorActivity extends Activity {
                     sh.setFloatUniform("uSnap", (pixelPerfect || forceNearest) ? 1f : 0f);
                 } catch (Throwable ignored) {
                     // 哪一档的 shader 没用上 uSnap 就按双线性走，不影响其它 uniform
+                }
+                // 【0.1.300】Q5 锐利强度：只有 AGSL_SHARP 用得上，其它档被优化掉会抛异常，照样兜住
+                try {
+                    sh.setFloatUniform("uSharp", Math.max(0f, Math.min(1f, sharpStrength / 100f)));
+                } catch (Throwable ignored) {
                 }
                 sh.setInputShader("uTex", bsh);
                 fpaint.reset();
@@ -2184,6 +2217,7 @@ public class EmulatorActivity extends Activity {
 
     private void setFilter(int m) {
         currentFilter = m;
+        refreshSharpLabel();
         topView.setFilterMode(m);
         bottomView.setFilterMode(m);
         // 按内核分别记，NDS 与 3DS 的最佳档位不一样；【0.1.232】单屏复古单独一份
@@ -2540,6 +2574,41 @@ public class EmulatorActivity extends Activity {
         });
         addQuickRow(filterBtn);
 
+        // 【0.1.300】Q5 锐利强度滑条：只在「锐利」档露出来（其它档没有可调的东西）。
+        // 拖动中只改内存值、松手才落盘，避免一路拖一路写 SharedPreferences。
+        sharpRow = new LinearLayout(this);
+        sharpRow.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable sBg = new GradientDrawable();
+        sBg.setCornerRadius(dp(8));
+        sBg.setColor(Q_CARD);
+        sBg.setStroke(dp(1), Q_BORDER);
+        sharpRow.setBackground(sBg);
+        sharpRow.setPadding(dp(10), dp(6), dp(10), dp(2));
+        sharpLabel = new TextView(this);
+        sharpLabel.setTextSize(12f);
+        sharpLabel.setTextColor(Q_TEXT);
+        sharpRow.addView(sharpLabel, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        sharpSeek = new android.widget.SeekBar(this);
+        sharpSeek.setMax(100);
+        sharpSeek.setProgress(sharpStrength);
+        sharpSeek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar sb, int val, boolean fromUser) {
+                sharpStrength = val;
+                refreshSharpLabel();
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { }
+            @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {
+                getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                        .putInt("sharpStrength", sharpStrength).apply();
+                toast("锐利强度 " + sharpStrength + "%");
+            }
+        });
+        sharpRow.addView(sharpSeek, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        addQuickSlider(sharpRow);
+        refreshSharpLabel();
+
         // 0.1.93：色彩档（NDS 淡色 / 3DS 浓艳），与滤镜正交，可以叠着开
         tintBtn = quickItem("◐", "色彩", tintName(currentTint));
         tintBtn.setOnClickListener(v -> {
@@ -2778,6 +2847,34 @@ public class EmulatorActivity extends Activity {
     }
 
     /** 清单里一行：统一宽度和卡片样式，避免长短不一撑成锯齿 */
+    /** 【0.1.300】往当前分组里塞一条非 TextView 的整行控件（SeekBar 用），宽度与普通行同为 160dp */
+    private void addQuickSlider(android.view.View v) {
+        if (v == null || quickCurrentGroup == null) return;
+        if (v.getParent() != null) ((android.view.ViewGroup) v.getParent()).removeView(v);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(160),
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(3);
+        quickCurrentGroup.addView(v, lp);
+    }
+
+    /** 【0.1.300】锐利强度那一行的文案与可见性：只跟「锐利」档显示，切走就收起来 */
+    private void refreshSharpLabel() {
+        if (topView != null) topView.setSharpStrength(sharpStrength);
+        if (bottomView != null) bottomView.setSharpStrength(sharpStrength);
+        if (sharpRow != null) {
+            sharpRow.setVisibility(currentFilter == ScreenView.FILTER_SHARP
+                    ? android.view.View.VISIBLE : android.view.View.GONE);
+        }
+        if (sharpLabel == null) return;
+        String lv;
+        if (sharpStrength >= 100) lv = "满 · 纯三次核";
+        else if (sharpStrength <= 0) lv = "关 · 纯双线性";
+        else if (sharpStrength >= 70) lv = "强";
+        else if (sharpStrength >= 35) lv = "中";
+        else lv = "弱";
+        sharpLabel.setText("锐利强度 " + sharpStrength + "% · " + lv);
+    }
+
     private void addQuickRow(TextView v) {
         if (v == null || quickCurrentGroup == null) return;
         v.setTextSize(12f);
