@@ -1512,6 +1512,14 @@ public class EmulatorActivity extends Activity {
             return "uniform shader uTex;\n"
                     + "uniform float uA, uB, uC, uD, uE, uF;\n"
                     + "uniform float uGamma, uSat, uGainR, uGainG, uGainB, uLift;\n"
+                    // 【0.1.299】缩放档的落点：uSnap=1 时把"落在 texel 内部的偏移"清零，
+                    // 4 点采样自然退化成单点（取最近 texel 中心）= 像素精确；uSnap=0 保持
+                    // 偏移 → 硬件双线性（保边档还会在边缘自己收紧）。这样「铺满 / 像素精确」
+                    // 的差别才真的进得了 shader，滤镜和色彩不用再让路。
+                    + "uniform float uSnap;\n"
+                    + "float2 dpSnap(float2 f) {\n"
+                    + "  return uSnap > 0.5 ? float2(0.0) : f;\n"
+                    + "}\n"
                     + "float2 toTex(float2 c) {\n"
                     + "  return float2(uA * c.x + uC * c.y + uE, uB * c.x + uD * c.y + uF);\n"
                     + "}\n"
@@ -1591,7 +1599,7 @@ public class EmulatorActivity extends Activity {
                 "half4 main(float2 coord) {\n"
                         + "  float2 p = toTex(coord) - 0.5;\n"
                         + "  float2 g = floor(p);\n"
-                        + "  float2 f = p - g;\n"
+                        + "  float2 f = dpSnap(p - g);\n"
                         + "  half4 c00 = uTex.eval(g + float2(0.5, 0.5));\n"
                         + "  half4 c10 = uTex.eval(g + float2(1.5, 0.5));\n"
                         + "  half4 c01 = uTex.eval(g + float2(0.5, 1.5));\n"
@@ -1616,7 +1624,7 @@ public class EmulatorActivity extends Activity {
                 "half4 main(float2 coord) {\n"
                         + "  float2 p = toTex(coord) - 0.5;\n"
                         + "  float2 g = floor(p);\n"
-                        + "  float2 f = p - g;\n"
+                        + "  float2 f = dpSnap(p - g);\n"
                         // 【0.1.100】原来这里 4×4 双层循环 = 16 次采样，换成 dpBicubic 的 4 次，
                         // 采样点合并后权重和仍归一，画质与完整 16 tap 的差异肉眼不可辨。
                         + "  half4 o = dpBicubic(g, f);\n"
@@ -1634,7 +1642,7 @@ public class EmulatorActivity extends Activity {
                 "half4 main(float2 coord) {\n"
                         + "  float2 p = toTex(coord) - 0.5;\n"
                         + "  float2 g = floor(p);\n"
-                        + "  float2 f = p - g;\n"
+                        + "  float2 f = dpSnap(p - g);\n"
                         + "  half4 C = uTex.eval(g + float2(0.5, 0.5));\n"
                         + "  half4 U = uTex.eval(g + float2(0.5, -0.5));\n"
                         + "  half4 D = uTex.eval(g + float2(0.5, 1.5));\n"
@@ -1667,7 +1675,7 @@ public class EmulatorActivity extends Activity {
                 "half4 main(float2 coord) {\n"
                         + "  float2 p = toTex(coord) - 0.5;\n"
                         + "  float2 g = floor(p);\n"
-                        + "  float2 f = p - g;\n"
+                        + "  float2 f = dpSnap(p - g);\n"
                         // 【0.1.100】基底由 16 tap 换成 4 次采样的 dpBicubic；锐化后级仍要那 4 个
                         // 原始邻点做局部对比度估计，所以这一档总采样 4 + 4 = 8 次（原 16 + 4 = 20）。
                         + "  half4 base4 = dpBicubic(g, f);\n"
@@ -1696,7 +1704,7 @@ public class EmulatorActivity extends Activity {
                 "half4 main(float2 coord) {\n"
                         + "  float2 p = toTex(coord) - 0.5;\n"
                         + "  float2 g = floor(p);\n"
-                        + "  float2 f = p - g;\n"
+                        + "  float2 f = dpSnap(p - g);\n"
                         + "  half4 c00 = uTex.eval(g + float2(0.5, 0.5));\n"
                         + "  half4 c10 = uTex.eval(g + float2(1.5, 0.5));\n"
                         + "  half4 c01 = uTex.eval(g + float2(0.5, 1.5));\n"
@@ -1841,12 +1849,9 @@ public class EmulatorActivity extends Activity {
             // 0.1.90：滤镜开着且 shader 可用时由 shader 画完（含旋转/镜像/反拉伸），否则走原路径
             // 0.1.93：判断不能只看 filterMode —— 只开色彩（filterMode=OFF、tintMode!=OFF）时
             // 也要走 shader（内部会切成 FILTER_PLAIN 直通档），否则色彩档形同虚设。
-            // 【0.1.298】「铺满」档直接走 Canvas 原路径，不进 shader。
-            // 原因是 RuntimeShader 的 uTex 采样方式是固定的，实测把 fpaint.setFilterBitmap(true)
-            // 也切不出双线性（铺满 vs 像素精确 差异仅 0.07%，全是帧间抖动），
-            // 所以要让"铺满"真的是柔和的双线性铺满，只能绕开 shader；代价是这一档不吃滤镜效果，
-            // 「像素精确」「整数倍」两档照旧走 shader（滤镜 + 最近邻）。
-            boolean drawn = (pixelPerfect || forceNearest) && drawFiltered(canvas);
+            // 【0.1.299】三档统一走 shader：档位差别由 uSnap 带进去（原来铺满要绕开 shader 才
+            // 拿得到双线性，代价是滤镜和色彩一起丢；现在不用绕了）。
+            boolean drawn = drawFiltered(canvas);
             if (!drawn) {
                 paint.setFilterBitmap(!(pixelPerfect || forceNearest));
                 canvas.drawBitmap(bmp, mtx, paint);
@@ -1943,6 +1948,12 @@ public class EmulatorActivity extends Activity {
                 sh.setFloatUniform("uE", m[2]);
                 sh.setFloatUniform("uF", m[5]);
                 applyTintUniforms(sh);
+                // 【0.1.299】把缩放档传进 shader：像素精确/整数倍要贴像素格，铺满要双线性
+                try {
+                    sh.setFloatUniform("uSnap", (pixelPerfect || forceNearest) ? 1f : 0f);
+                } catch (Throwable ignored) {
+                    // 哪一档的 shader 没用上 uSnap 就按双线性走，不影响其它 uniform
+                }
                 sh.setInputShader("uTex", bsh);
                 fpaint.reset();
                 fpaint.setShader(sh);
