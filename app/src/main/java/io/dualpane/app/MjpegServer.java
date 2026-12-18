@@ -1098,6 +1098,7 @@ public final class MjpegServer {
             String wsKey = null;
             String rangeHeader = null;
             String uaHdr = null;
+            String cookieHdr = null;
             while (true) {
                 String header = readLine(in);
                 if (header == null || header.isEmpty()) break;
@@ -1106,6 +1107,8 @@ public final class MjpegServer {
                     contentLength = Integer.parseInt(header.substring(15).trim());
                 } else if (lower.startsWith("user-agent:")) {
                     uaHdr = header.substring(11).trim();
+                } else if (lower.startsWith("cookie:")) {
+                    cookieHdr = header.substring(7).trim();
                 } else if (lower.startsWith("upgrade:")) {
                     upgrade = header.substring(8);
                 } else if (lower.startsWith("sec-websocket-key:")) {
@@ -1139,6 +1142,33 @@ public final class MjpegServer {
             } else if (path.startsWith("/ws") && WsStreamer.isWebSocket(upgrade) && wsKey != null) {
                 WsStreamer.handshake(out, wsKey);
                 WsStreamer.pump(out, this, resolveSid(path), in);
+            } else if (path.startsWith("/pick")) {
+                // 【0.1.296】导航页：UA 认不出时先给这一页让用户自己点，避免「猜错就白屏」。
+                // 点过的目标写进 cookie（dp_last=序号），下次再进 /pick 直接跳过去；
+                // 想重新看菜单走 /pick?menu=1（pad-legacy 页脚和 rtc.html 抽屉里都挂了入口）。
+                boolean forceMenu = path.indexOf("menu=1") >= 0;
+                String last = cookieValue(cookieHdr, "dp_last");
+                String target = pickTarget(last);
+                if (!forceMenu && target != null) {
+                    respondRedirect(out, target, null);
+                } else {
+                    respond(out, "text/html; charset=utf-8", readAsset("web/pick.html"));
+                }
+            } else if (path.startsWith("/go")) {
+                // 【0.1.296】导航页里每一行的出口：只认 /pick 白名单里的序号，不接任意路径（防开放重定向）。
+                // p=0 表示「回到自动」：清掉 cookie 再按 UA 分一次，否则 / → /pick → / 会死循环。
+                int idx = -1;
+                String pv = queryParam(path, "p");
+                try {
+                    if (pv != null) idx = Integer.parseInt(pv);
+                } catch (NumberFormatException ignored) {
+                }
+                if (idx < 0 || idx >= PICK_PATHS.length) idx = 0;
+                String to = PICK_PATHS[idx];
+                String cookie = (idx == 0)
+                        ? "dp_last=; Path=/; Max-Age=0"
+                        : "dp_last=" + idx + "; Path=/; Max-Age=31536000";
+                respondRedirect(out, to, cookie);
             } else if (path.startsWith("/rtc-page")) {
                 respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
             } else if (path.startsWith("/api/rtc/offer")) {
@@ -1495,10 +1525,20 @@ public final class MjpegServer {
                 // 【0.1.291】但老内核（IE/EdgeHTML/WP8-10/Safari 5-6/Android 4/Wii U）跑不动
                 // rtc.html 的 ES6，白屏就是"连不上"的全部真相。这类 UA 进根地址直接给兼容版，
                 // 不再让用户自己猜着敲 /pad-legacy。显式访问 /rtc-page 的仍按原样给新页。
+                //
+                // 【0.1.296】两头都认不出（老 Chromium 电视浏览器、PSV、杂牌机顶盒……）时不再赌一把，
+                // 给 /pick 导航页让用户自己点：点一次记进 cookie，下次直接进，不会每次都问。
                 if (isLegacyBrowser(uaHdr)) {
                     respond(out, "text/html; charset=utf-8", readAsset("web/pad-legacy.html"));
-                } else {
+                } else if (isModernBrowser(uaHdr)) {
                     respond(out, "text/html; charset=utf-8", readAsset("web/rtc.html"));
+                } else {
+                    String last = pickTarget(cookieValue(cookieHdr, "dp_last"));
+                    if (last != null) {
+                        respondRedirect(out, last, null);
+                    } else {
+                        respond(out, "text/html; charset=utf-8", readAsset("web/pick.html"));
+                    }
                 }
             }
         } catch (Exception ignored) {
@@ -2555,6 +2595,86 @@ public final class MjpegServer {
         String v = path.substring(q + 4);
         int amp = v.indexOf('&');
         return amp < 0 ? v : v.substring(0, amp);
+    }
+
+    /**
+     * 【0.1.296】`/pick` 导航页的固定选项：序号即链接里的 `p`，也是 cookie `dp_last` 的值。
+     * 只认这张表，别的一律按 0 处理——既省得解析 URL 编码，也顺手堵掉开放重定向。
+     */
+    private static final String[] PICK_PATHS = {
+            "/", "/rtc-page", "/pad-legacy", "/pad-legacy?slow=1", "/pad-page", "/keypad", "/peek"
+    };
+
+    /** cookie 里取一个键；没有返回 null */
+    private static String cookieValue(String cookieHdr, String name) {
+        if (cookieHdr == null || cookieHdr.isEmpty()) return null;
+        for (String part : cookieHdr.split(";")) {
+            String s = part.trim();
+            if (s.startsWith(name + "=")) return s.substring(name.length() + 1).trim();
+        }
+        return null;
+    }
+
+    /** cookie 里的序号 → 目标路径；0（回到自动）或非法值返回 null（= 老实显示菜单） */
+    private static String pickTarget(String v) {
+        if (v == null) return null;
+        try {
+            int i = Integer.parseInt(v);
+            return (i > 0 && i < PICK_PATHS.length) ? PICK_PATHS[i] : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** 302 跳转；setCookie 为 null 表示不写 cookie */
+    private static void respondRedirect(OutputStream out, String location, String setCookie)
+            throws IOException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP/1.1 302 Found\r\nLocation: ").append(location).append("\r\n");
+        if (setCookie != null) sb.append("Set-Cookie: ").append(setCookie).append("\r\n");
+        sb.append("Content-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+        out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        out.flush();
+    }
+
+    /**
+     * 【0.1.296】现代内核白名单：能跑 rtc.html 的那一类。
+     *
+     * 只看「有没有 chrome/」不够——老的 Chromium 电视浏览器、安卓 4 上的 Chrome 2x 也有这个词，
+     * 但 ES6 缺得厉害。所以按主版本号卡：Chrome/Chromium 系 >= 51、Firefox >= 45、Safari >= 9。
+     * 卡不进来的既不判老也不判新，交给 `/pick` 让用户自己选（多点一下，不会白屏）。
+     */
+    private static boolean isModernBrowser(String ua) {
+        if (ua == null || ua.isEmpty()) return false;
+        String u = ua.toLowerCase(Locale.US);
+        java.util.regex.Matcher m =
+                java.util.regex.Pattern.compile("(chrome|crios|edg|opr|samsungbrowser)/(\\d+)").matcher(u);
+        if (m.find()) {
+            try {
+                return Integer.parseInt(m.group(2)) >= 51;
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+        m = java.util.regex.Pattern.compile("(firefox|fxios)/(\\d+)").matcher(u);
+        if (m.find()) {
+            try {
+                return Integer.parseInt(m.group(2)) >= 45;
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+        if (u.contains("safari/")) {
+            m = java.util.regex.Pattern.compile("version/(\\d+)").matcher(u);
+            if (m.find()) {
+                try {
+                    return Integer.parseInt(m.group(1)) >= 9;
+                } catch (NumberFormatException ignored) {
+                    return false;
+                }
+            }
+        }
+        return false;
     }
 
     /** 请求里没带 sid 时，落到当前内核的主屏。

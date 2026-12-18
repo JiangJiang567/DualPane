@@ -4391,6 +4391,7 @@ public class MainActivity extends Activity {
         final String cur = getSharedPreferences("dp_pref", MODE_PRIVATE)
                 .getBoolean("streamRtc", true) ? "/rtc-page" : "/";
         final String[] names = {
+                "页面导航（让副屏自己选）",
                 "自动分流（默认）",
                 "完整页 · WebRTC / MJPEG",
                 "兼容版 · 双屏 MJPEG",
@@ -4400,10 +4401,11 @@ public class MainActivity extends Activity {
                 "看一眼（低帧镜像）"
         };
         final String[] paths = {
-                "/", "/rtc-page", "/pad-legacy", "/pad-legacy?slow=1", "/pad-page", "/keypad", "/peek"
+                "/pick", "/", "/rtc-page", "/pad-legacy", "/pad-legacy?slow=1", "/pad-page", "/keypad", "/peek"
         };
         final String[] notes = {
-                "按 UA 自己分：新内核→完整页，老内核→兼容版；认错了就白屏，换下面几条",
+                "纯 HTML 菜单页（零 JS）：副屏在自己那端点一下选页，选过会记住；主机认不出的设备会自动落这页",
+                "按 UA 自己分：认得出的直接给页，认不出的落到导航页",
                 "rtc.html 一套页面，☰ 里切 WebRTC / MJPEG，新设备首选，60fps 低延迟",
                 "老浏览器专用（IE / 旧 Edge / WP / 老安卓 / 老 Safari / Wii U）",
                 "一帧一帧拉、最省流量：卡顿、花屏、被当成掉线时走这条",

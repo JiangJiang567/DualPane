@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DualPane 副屏 · 选一个页面</title>
+<!--
+  【0.1.296】纯 HTML + 超链接，零 JS、无 flex/grid/ES6：
+  这一页的使命就是「在最烂的浏览器上也一定能显示」，所以只敢用 table 和 block 链接。
+  每个链接都走 /go?p=<序号>，服务端写 cookie dp_last，下次进来直接跳那一页；
+  想重新看菜单：/pick?menu=1（pad-legacy 页脚与 rtc.html 抽屉里都挂了入口）。
+-->
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0;
+    background: #0B0F13; color: #E6EDF3;
+    font: 16px/1.5 -apple-system, "Segoe UI", Arial, sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 14px 12px 24px; }
+  .h1 { font-size: 20px; font-weight: 700; padding: 6px 2px 2px; }
+  .sub { color: #8FB3C8; font-size: 13px; padding: 2px 2px 12px; }
+  a.row {
+    display: block; padding: 14px 14px;
+    border: 1px solid #26313A; border-top: 0;
+    background: #121820; color: #E6EDF3;
+    text-decoration: none;
+  }
+  a.row:first-of-type { border-top: 1px solid #26313A; }
+  a.row:hover, a.row:focus { background: #1B2530; outline: 0; }
+  .n { display: inline-block; width: 26px; color: #FFD24C; font-weight: 700; }
+  .t { font-size: 17px; font-weight: 600; }
+  .d { display: block; color: #8FB3C8; font-size: 13px; padding: 3px 0 0 26px; }
+  .ok { color: #7EE787; }
+  .foot { color: #6F8797; font-size: 12px; padding: 16px 2px 0; }
+  .foot a { color: #8FD3FF; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="h1">双屏副屏 · 选一个页面</div>
+  <div class="sub">主机认不出这台设备的内核，所以先把几个页面列出来。不知道选哪个就从第 1 条试起；开了白屏或黑屏，回退到下一条。</div>
+
+  <a class="row" href="/go?p=1">
+    <span class="n">1</span><span class="t">完整页（新设备）</span>
+    <span class="d">WebRTC / MJPEG 都在页内菜单切换，60fps 低延迟。2020 年后的浏览器选这个。</span>
+  </a>
+
+  <a class="row" href="/go?p=2">
+    <span class="n">2</span><span class="t">兼容版（老浏览器）</span>
+    <span class="d">纯 ES5 + MJPEG，IE / 旧 Edge / Windows Phone / 老安卓 / 老 Safari / Wii U 用这个。</span>
+  </a>
+
+  <a class="row" href="/go?p=3">
+    <span class="n">3</span><span class="t">兼容版 · 慢速</span>
+    <span class="d">一帧一帧拉、最省流量：上面那条画面卡住、花屏、只剩一幅幅图时换这条。</span>
+  </a>
+
+  <a class="row" href="/go?p=5">
+    <span class="n">4</span><span class="t">按键页（没有触屏的机器）</span>
+    <span class="d">零 JS，每颗键是一条链接，按键手机 / 电视遥控器点得动；只能按，不能按住。</span>
+  </a>
+
+  <a class="row" href="/go?p=6">
+    <span class="n">5</span><span class="t">看一眼（低帧镜像）</span>
+    <span class="d">帧率压到很低，只想瞄一眼主机在干什么、又怕费电费流量时用。</span>
+  </a>
+
+  <a class="row" href="/go?p=4">
+    <span class="n">6</span><span class="t">虚拟手柄（只要按键）</span>
+    <span class="d">不要画面，只把这一台当手柄用；适合旁边已经有主屏在显示。</span>
+  </a>
+
+  <a class="row" href="/go?p=0">
+    <span class="n">7</span><span class="t">回到自动判断</span>
+    <span class="d">清掉记住的选择，下次打开根地址重新按浏览器能力自动挑一页。</span>
+  </a>
+
+  <div class="foot">
+    选过一次会记住，下次打开根地址直接进那一页，不再问。<br>
+    想换页面：<a href="/pick?menu=1">重新打开这个菜单</a>，或在本页第 7 条清掉记忆。
+  </div>
+
+</div>
+</body>
+</html>

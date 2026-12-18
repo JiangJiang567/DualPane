@@ -284,10 +284,19 @@
     <div class="tip">车机允许“安装未知来源”才能装；装好打开就是全屏横屏，不受浏览器窗口限制</div>
   </div>
 
+  <!-- 【0.1.296】换页面入口：万一这页在这台设备上不对劲（画面不出、太卡），
+       回到 /pick 让用户自己挑兼容版/慢速/按键页，不用回地址栏重新敲路径。 -->
+  <div class="sec">
+    <div class="t">这一页不对？</div>
+    <div class="tip">换别的副屏页面：兼容版（老浏览器）、慢速单帧、按键页、看一眼。</div>
+    <div class="row">
+      <button id="pickBtn">换页面</button>
+    </div>
+  </div>
+
   <div class="sec">
     <div class="t">状态</div>
-    <div id="stat" class="tip">状态加载中…</div>
-    <div id="diagBox" style="display:none;max-height:170px;overflow:auto;white-space:pre-wrap;
+    <div id="stat" class="tip">状态加载中…</div>    <div id="diagBox" style="display:none;max-height:170px;overflow:auto;white-space:pre-wrap;
       font:11px/1.4 ui-monospace,monospace;color:#8FB3C8;background:#0B0F13;
       border:1px solid #26313A;border-radius:6px;padding:6px;margin:6px 0;"></div>
     <div class="row">
@@ -1380,6 +1389,12 @@
     if (recTimer) { clearTimeout(recTimer); recTimer = 0; }
     if (fbTimer) { clearTimeout(fbTimer); fbTimer = 0; }
     connect();
+  });
+
+  // 【0.1.296】换页面：回 /pick 导航页（?menu=1 强制显示菜单，不吃 cookie 的「上次选择」）
+  document.getElementById('pickBtn').addEventListener('click', function (e) {
+    e.stopPropagation();
+    location.href = '/pick?menu=1';
   });
 
   // 【0.1.261】「本地小游戏」入口已下架：连上主机还没画面时，改由欢迎页说明怎么开始。
