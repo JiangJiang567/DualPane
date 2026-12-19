@@ -16,6 +16,12 @@
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
     -webkit-text-size-adjust: 100%; }
 
+  /* 【0.1.308】整页旋转容器：老设备（S60 / WP8.1 / 老 WebKit）的浏览器窗口常常锁死竖着，
+     页面自己不转就只能看窄条。这里把 #rot 的宽高按视口互换再 rotate(-90/90)，
+     里面所有坐标（顶栏 40px、stage、pad 绝对定位）仍在「横屏坐标系」里算，不用改一套。 */
+  #rot { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+    -webkit-transform-origin: 0 0; transform-origin: 0 0; }
+
   /* ---------- 顶栏 ---------- */
   #bar { position: absolute; left: 0; top: 0; width: 100%; height: 40px;
     background: #0f141a;
@@ -28,7 +34,7 @@
   #dot.bad { background: #e5544b; -webkit-box-shadow: 0 0 6px #e5544b; box-shadow: 0 0 6px #e5544b; }
   #dot.wait { background: #e0a33a; }
   #st { position: absolute; left: 26px; top: 0; height: 40px; line-height: 40px;
-    right: 128px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    right: 172px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     color: #93a9bb; font-size: 12px; }
   .b { position: absolute; top: 6px; height: 28px; padding: 0 12px; line-height: 26px;
     border-radius: 14px; border: 1px solid #3b4d60;
@@ -37,7 +43,9 @@
     -webkit-appearance: none; appearance: none; }
   .b:active { background: #2f4152; border-color: #56718a; }
   .b.on { border-color: #4f9ad6; color: #cfe6ff; }
-  #bLayout { right: 62px; }
+  #bLayout { right: 106px; }
+  /* 旋转钮：横 / 竖 / 反 三态，字少才不会在 320 宽的老屏上挤爆顶栏 */
+  #bRot { right: 62px; width: 40px; padding: 0; text-align: center; }
   #bMenu { right: 8px; width: 34px; padding: 0; text-align: center; font-size: 15px; }
 
   /* ---------- 弹出菜单 ---------- */
@@ -114,10 +122,13 @@
 </head>
 <body>
 
+<div id="rot">
+
 <div id="bar">
   <span id="dot" class="wait"></span>
   <div id="st">连接中…</div>
   <button class="b" id="bLayout">并排</button>
+  <button class="b" id="bRot">横</button>
   <button class="b" id="bMenu">☰</button>
 </div>
 
@@ -150,6 +161,8 @@
   <div id="hint">兼容版 · 老浏览器专用：MJPEG / 单帧慢速 + 触摸 + 按键 · 不支持 WebRTC<br><a href="/pick?menu=1" style="color:#8FD3FF">这页不对？换别的页面</a></div>
 </div>
 
+</div><!-- /#rot -->
+
 <script>window.__dpBoot=1;
 (function () {
   'use strict';
@@ -176,7 +189,7 @@
   function savePref() {
     try {
       window.localStorage.setItem('dp.lg', JSON.stringify({
-        layout: layout, pad: showPad ? 1 : 0, qg: qg, slow: slowManual ? 1 : 0
+        layout: layout, pad: showPad ? 1 : 0, qg: qg, slow: slowManual ? 1 : 0, rot: rotPref
       }));
     } catch (e) {}
   }
@@ -187,6 +200,12 @@
   var showPad = Q.pad !== undefined ? Q.pad !== '0' : PREF.pad !== 0;
   var maxFps = parseInt(Q.fps, 10) || 0;
   var qg = (PREF.qg === 0 || PREF.qg === 1 || PREF.qg === 2) ? PREF.qg : -1;
+  // 【0.1.308】横竖屏：auto = 竖屏窗口自动侧转成横屏（老设备默认走这条），
+  // 0/90/270 = 用户手动钉死的角度。地址栏 ?rot=0|90|270|auto 优先于记忆。
+  var rotPref = 'auto';
+  if (Q.rot === '0' || Q.rot === '90' || Q.rot === '180' || Q.rot === '270' || Q.rot === 'auto') rotPref = Q.rot;
+  else if (PREF.rot === '0' || PREF.rot === '90' || PREF.rot === '180' || PREF.rot === '270' || PREF.rot === 'auto') rotPref = PREF.rot;
+  var rot = 0;                       // 实际生效角度
 
   var stage = document.getElementById('stage');
   var paneTop = document.getElementById('paneTop');
@@ -202,6 +221,70 @@
   var rip = document.getElementById('rip');
   var tagTop = document.getElementById('tagTop');
   var tagBot = document.getElementById('tagBot');
+  var rotWrap = document.getElementById('rot');
+
+  // ---------- 横竖屏（整页侧转）----------
+  // 推导（#rot 在 0,0，宽 A 高 B）：
+  //   rot=90 ：transform: translateX(W) rotate(90deg)，元素宽取视口高、高取视口宽；
+  //            局部 (x,y) → 屏幕 (W - y, x)
+  //   rot=270：transform: translateY(H) rotate(-90deg)，同样互换宽高；
+  //            局部 (x,y) → 屏幕 (y, H - x)
+  // 老内核没有 screen.orientation.lock，只能这么转；180 只留给车机倒装（坐标不互换）。
+  function vp() {
+    var d = document.documentElement;
+    return { w: d.clientWidth || window.innerWidth || 320, h: d.clientHeight || window.innerHeight || 480 };
+  }
+  function rotDeg() {
+    if (rotPref === 'auto') { var v = vp(); return (v.w < v.h) ? 90 : 0; }
+    return parseInt(rotPref, 10) || 0;
+  }
+  function applyRot() {
+    var v = vp(), deg = rotDeg(), s = rotWrap.style;
+    rot = deg;
+    if (deg === 90) {
+      s.width = v.h + 'px'; s.height = v.w + 'px';
+      s.webkitTransform = 'translateX(' + v.w + 'px) rotate(90deg)';
+      s.transform = 'translateX(' + v.w + 'px) rotate(90deg)';
+    } else if (deg === 270) {
+      s.width = v.h + 'px'; s.height = v.w + 'px';
+      s.webkitTransform = 'translateY(' + v.h + 'px) rotate(-90deg)';
+      s.transform = 'translateY(' + v.h + 'px) rotate(-90deg)';
+    } else if (deg === 180) {
+      s.width = v.w + 'px'; s.height = v.h + 'px';
+      s.webkitTransform = 'translate(' + v.w + 'px,' + v.h + 'px) rotate(180deg)';
+      s.transform = 'translate(' + v.w + 'px,' + v.h + 'px) rotate(180deg)';
+    } else {
+      rot = 0;
+      s.width = '100%'; s.height = '100%';
+      s.webkitTransform = ''; s.transform = '';
+    }
+    syncRotBtn();
+    layoutNow();
+  }
+  function syncRotBtn() {
+    var b = document.getElementById('bRot');
+    // 横=侧转成横屏 / 正=不转（跟随窗口）/ 反=反方向横屏 / 倒=倒装（车机）
+    b.innerHTML = (rot === 90) ? '横' : (rot === 270) ? '反' : (rot === 180) ? '倒' : '正';
+    b.className = 'b' + (rot ? ' on' : '');
+  }
+  // 屏幕坐标 → #rot 内部（未旋转）坐标。整页转过之后，触点、涟漪、触摸板归一化都要先过这里。
+  function localPt(ev) {
+    var tp = ev.touches && ev.touches[0];
+    var cx = tp ? tp.clientX : ev.clientX;
+    var cy = tp ? tp.clientY : ev.clientY;
+    if (rot === 90) { var a = vp(); return { x: cy, y: a.w - cx }; }
+    if (rot === 270) { var b = vp(); return { x: b.h - cy, y: cx }; }
+    if (rot === 180) { var c = vp(); return { x: c.w - cx, y: c.h - cy }; }
+    return { x: cx, y: cy };
+  }
+  // 元素在 #rot 坐标系里的矩形。不能用 getBoundingClientRect：旋转后拿到的是外接矩形（宽高互换）。
+  function localRect(el) {
+    var x = 0, y = 0, n = el;
+    while (n && n !== rotWrap && n !== document.body && n !== document.documentElement) {
+      x += n.offsetLeft || 0; y += n.offsetTop || 0; n = n.offsetParent;
+    }
+    return { left: x, top: y, width: el.offsetWidth, height: el.offsetHeight };
+  }
 
   // ---------- 网络（老浏览器只有 XMLHttpRequest，没有 fetch） ----------
   function post(url, body) {
@@ -500,11 +583,9 @@
   var tEl = null;
   function touchElOf() { return (layout === 'top') ? imgTop : imgBot; }
   function norm(ev, el) {
-    var r = el.getBoundingClientRect();
-    var cx = (ev.touches && ev.touches[0]) ? ev.touches[0].clientX : ev.clientX;
-    var cy = (ev.touches && ev.touches[0]) ? ev.touches[0].clientY : ev.clientY;
-    var x = (cx - r.left) / Math.max(r.width, 1);
-    var y = (cy - r.top) / Math.max(r.height, 1);
+    var p = localPt(ev), r = localRect(el);
+    var x = (p.x - r.left) / Math.max(r.width, 1);
+    var y = (p.y - r.top) / Math.max(r.height, 1);
     if (x < 0) x = 0; if (x > 1) x = 1;
     if (y < 0) y = 0; if (y > 1) y = 1;
     return { x: Math.round(x * 10000) / 10000, y: Math.round(y * 10000) / 10000 };
@@ -513,11 +594,9 @@
     post('/api/touch', 'x=' + x + '&y=' + y + '&action=' + a + '&t=' + new Date().getTime());
   }
   function rippleAt(ev, el) {
-    var s = stage.getBoundingClientRect(), r = el.getBoundingClientRect();
-    var cx = (ev.touches && ev.touches[0]) ? ev.touches[0].clientX : ev.clientX;
-    var cy = (ev.touches && ev.touches[0]) ? ev.touches[0].clientY : ev.clientY;
-    rip.style.left = (cx - s.left) + 'px';
-    rip.style.top = (cy - s.top) + 'px';
+    var p = localPt(ev), s = localRect(stage);
+    rip.style.left = (p.x - s.left) + 'px';
+    rip.style.top = (p.y - s.top) + 'px';
     rip.style.display = 'block';
     rip.className = '';
     // 强制一次重排，让 0 透明度先落地，过渡才会播
@@ -613,6 +692,16 @@
     syncLayoutUI();
     layoutNow();
     savePref();
+  };
+  // 【0.1.308】旋转钮：横(90) → 竖(0) → 反横(270) → 倒(180) → 横(90) 循环；
+  // auto 状态下按当前实际角度接着往下走，点一下就变成手动钉死（记进偏好）。
+  document.getElementById('bRot').onclick = function () {
+    var seq = [90, 0, 270, 180];
+    var cur = rot, i = 0;
+    for (var k = 0; k < seq.length; k++) if (seq[k] === cur) i = k;
+    rotPref = String(seq[(i + 1) % seq.length]);
+    savePref();
+    applyRot();
   };
   document.getElementById('bMenu').onclick = function () {
     menu.className = menu.className === 'show' ? '' : 'show';
@@ -722,12 +811,18 @@
   }
 
   // ---------- 启动 ----------
+  // 先定方向再建按键：layoutNow() 依赖 stage 的 clientWidth/Height，转完才是横屏尺寸
+  applyRot();
   buildPad();
   syncLayoutUI();
   markTool();
   syncQuality();
   layoutNow();
-  window.onresize = function () { layoutNow(); };
+  window.onresize = function () { applyRot(); };
+  // 老 iOS / 部分老 Android 转屏只发 orientationchange 不发 resize；进全屏改了视口也不一定发 resize
+  window.onorientationchange = function () { setTimeout(applyRot, 260); };
+  document.onfullscreenchange = applyRot;
+  document.onwebkitfullscreenchange = applyRot;
   if (slow) {
     setMsg('慢速模式（约 1.5 帧/秒）');
     slowLoop(imgTop, 'top');
