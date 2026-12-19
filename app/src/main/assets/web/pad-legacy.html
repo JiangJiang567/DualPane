@@ -22,11 +22,14 @@
   #rot { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
     -webkit-transform-origin: 0 0; transform-origin: 0 0; }
 
-  /* ---------- 顶栏（0.1.309：改成半透明浮层，不再占画面高度） ---------- */
+  /* ---------- 顶栏（0.1.309：改成半透明浮层，不再占画面高度） ----------
+     3 秒没操作自动淡到 30%，画面上永远是画面；点顶栏任意位置只负责「叫醒」，不会误触按钮。 */
   #bar { position: absolute; left: 0; top: 0; width: 100%; height: 40px; z-index: 20;
     background: rgba(9,13,18,.72);
     background: -webkit-linear-gradient(top, rgba(26,34,43,.82) 0, rgba(8,12,16,.68) 100%);
-    border-bottom: 1px solid rgba(34,48,64,.55); }
+    border-bottom: 1px solid rgba(34,48,64,.55);
+    -webkit-transition: opacity .5s; transition: opacity .5s; }
+  #bar.dim { opacity: .3; }
   #dot { position: absolute; left: 10px; top: 16px; width: 8px; height: 8px; border-radius: 50%;
     background: #6b7f90; -webkit-transition: background .3s; transition: background .3s; }
   #dot.ok { background: #43d17a; -webkit-box-shadow: 0 0 6px #43d17a; box-shadow: 0 0 6px #43d17a; }
@@ -526,6 +529,7 @@
   // 1 并排 / 2 只看上屏 / 3 只看下屏。不用 Tab 循环：老浏览器里 Tab 是焦点跳转，抢不过浏览器自己。
   var HOTKEY = { 49: 'both', 50: 'top', 51: 'bottom' };
   document.onkeydown = function (e) {
+    barShow();
     if (!HOTKEY[e.keyCode]) return;
     if (e.preventDefault) e.preventDefault();
     layout = HOTKEY[e.keyCode];
@@ -577,7 +581,34 @@
   };
   stage.onclick = function () {
     if (menu.className === 'show') menu.className = '';
+    barShow();
   };
+
+  // ---------- 顶栏自动淡出（0.1.309）----------
+  // 3 秒没操作淡到 30%，把顶上那条也让给画面；摸一下画面、按任意键、点顶栏 → 立刻满不透明并重新计时。
+  // 淡化状态下点顶栏只「叫醒」，那一下不会触发按钮 —— 否则想叫醒却把菜单点开了。
+  var barEl = document.getElementById('bar');
+  var dimTimer = null, barDim = false;
+  function barShow() {
+    if (barDim) { barDim = false; barEl.className = ''; }
+    if (dimTimer) clearTimeout(dimTimer);
+    dimTimer = setTimeout(function () { barDim = true; barEl.className = 'dim'; }, 3000);
+  }
+  // 捕获阶段拦：先于按钮自己的 onclick，叫醒后把这一次点击吞掉
+  barEl.addEventListener('click', function (e) {
+    if (!barDim) return;
+    if (e.stopPropagation) e.stopPropagation();
+    if (e.preventDefault) e.preventDefault();
+    barShow();
+  }, true);
+  // 摸画面（点/触）也立刻叫醒；点在顶栏上的那一下交给上面的捕获拦，不算「操作」
+  function inBar(e) {
+    var t = e.target || e.srcElement;
+    while (t && t !== document.body) { if (t === barEl) return true; t = t.parentNode; }
+    return false;
+  }
+  document.ontouchstart = function (e) { if (!inBar(e)) barShow(); };
+  document.onmousedown = function (e) { if (!inBar(e)) barShow(); };
 
   (function () {
     var nodes = menu.getElementsByTagName('button');
@@ -683,6 +714,7 @@
   syncQuality();
   layoutNow();
   markSlow();
+  barShow();
   window.onresize = function () { applyRot(); };
   // 老 iOS / 部分老 Android 转屏只发 orientationchange 不发 resize；进全屏改了视口也不一定发 resize
   window.onorientationchange = function () { setTimeout(applyRot, 260); };
