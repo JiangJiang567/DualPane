@@ -1203,15 +1203,6 @@ public final class MjpegServer {
                     }
                 }
                 respond(out, "text/plain; charset=utf-8", "ok".getBytes(StandardCharsets.UTF_8));
-            } else if (path.startsWith("/mjpeg-page")) {
-                // 【0.1.193】旧 MJPEG 页已经合并进统一页：这里只做跳转，保留老书签/老二维码能用。
-                String q = "";
-                int qm = path.indexOf('?');
-                if (qm >= 0) q = path.substring(qm);
-                out.write(("HTTP/1.1 302 Found\r\nLocation: /rtc-page" + q
-                        + "\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
-                        .getBytes(StandardCharsets.UTF_8));
-                out.flush();
             } else if (path.startsWith("/api/apk")) {
                 // 副屏客户端安装包的信息：页面拿来显示版本，也用来提示「主机换了新包」
                 String name = apkPath == null ? "" : new java.io.File(apkPath).getName();
@@ -1228,9 +1219,6 @@ public final class MjpegServer {
                         + "}").getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/apk")) {
                 serveApk(out, rangeHeader);
-            } else if (path.startsWith("/ws-page")) {
-                // 统一到集合菜单页（原来这里是只含「上屏/按钮/全屏」三个按钮的 ws.html）
-                serveHtml(out, "web/rtc.html");
             } else if (path.startsWith("/asset/")) {
                 // 副屏共用脚本（T10-2 的三档渲染逻辑），只放 assets/web/ 下的平铺文件名
                 String name = path.substring("/asset/".length());
@@ -1245,39 +1233,6 @@ public final class MjpegServer {
                             : (name.endsWith(".css") ? "text/css; charset=utf-8"
                             : "application/octet-stream");
                     respond(out, ct, data);
-                }
-            } else if (path.startsWith("/mini/")) {
-                // 【0.1.198】副屏本地小游戏：把 assets/minigame/ 下的独立游戏页直接发给副屏，
-                // 逻辑、渲染、按键全在副屏本地跑，不再需要主机截图当帧源。
-                String name = path.substring("/mini/".length());
-                int qm = name.indexOf('?');
-                if (qm >= 0) name = name.substring(0, qm);
-                if (!name.matches("[A-Za-z0-9._-]{1,40}")) {
-                    notFound(out, "bad mini asset name");
-                } else {
-                    byte[] data = readAsset("minigame/" + name);
-                    String ct = name.endsWith(".html")
-                            ? "text/html; charset=utf-8"
-                            : (name.endsWith(".js") ? "application/javascript; charset=utf-8"
-                            : (name.endsWith(".css") ? "text/css; charset=utf-8"
-                            : "application/octet-stream"));
-                    // 【0.1.200】副屏裁剪 + 缓存。开发者面板是主机调试用的，副屏上只会碍事；
-                    // 整页 690KB，给一小时缓存后重进就是秒开（改版后最多等一小时才刷新），不用每次都重下。
-                    if (name.endsWith(".html")) {
-                        String html = new String(data, StandardCharsets.UTF_8);
-                        if (!html.contains("dpMiniHide")) {
-                            html = html.replaceFirst("(?i)</head>",
-                                    "<style id=\"dpMiniHide\">#dev-sec{display:none!important}"
-                                            + "#ed-save-builtin{display:none!important}</style></head>");
-                            data = html.getBytes(StandardCharsets.UTF_8);
-                        }
-                    }
-                    out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + ct
-                            + "\r\nContent-Length: " + data.length
-                            + "\r\nCache-Control: max-age=3600"
-                            + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-                    out.write(data);
-                    out.flush();
                 }
             } else if (path.startsWith("/__api/save-builtin") || path.startsWith("/__api/import-builtin")) {
                 // 【0.1.200】这两个接口是主机 WebView 的桥接，副屏上没有实现。
@@ -1375,13 +1330,24 @@ public final class MjpegServer {
             } else if (path.startsWith("/api/nav")) {
                 // 【0.1.208】菜单遥控：手机上的方向键/OK 走这里，由主界面翻译成 KeyEvent。
                 // 与 /api/key 分开：那条是内核掩码，这条只动 UI，混在一起会"按一下游戏里也在动"。
+                //
+                // 【0.1.309】从 JSON 改成「meta refresh 0 的空页 + 回跳」：原来 nav.html 要 JS
+                // 才能发 fetch，现在整套遥控并进零 JS 的 keypad.html，直接 <a href="/api/nav?k=up">
+                // 就能用，老内核（S60 浏览器、电视遥控器）不跑脚本也能操作主机菜单。
                 String k = queryParam(path, "k");
                 NavSink ns = navSink;
-                if (ns != null && k != null && !k.isEmpty()) ns.onNav(k);
-                respond(out, "application/json; charset=utf-8",
-                        "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
-            } else if (path.startsWith("/nav-page")) {
-                serveHtml(out, "web/nav.html");
+                final boolean ok = ns != null && k != null && !k.isEmpty();
+                if (ok) ns.onNav(k);
+                String to = queryParam(path, "to");
+                if (to == null || to.isEmpty() || to.charAt(0) != '/') to = "/keypad";
+                String html = "<!DOCTYPE html><meta charset=\"utf-8\">"
+                        + "<meta http-equiv=\"refresh\" content=\"0;url=" + to + "\">"
+                        + "<title>DualPane 菜单遥控</title>"
+                        + "<style>body{background:#0D1014;color:#E6EDF3;font:16px/1.6 system-ui,sans-serif;padding:16px}"
+                        + "a{color:#7CB7F5}</style>"
+                        + "<p>" + (ok ? "已发送 " + k : "主机没接上遥控（或参数缺 k）")
+                        + " · <a href=\"" + to + "\">回按键页</a></p>";
+                respond(out, "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/keypad")) {
                 // 【0.1.290 / P0-7】零 JS 按键页：S60 按键手机 / 电视遥控器 / 只有方向键的浏览器
                 serveHtml(out, "web/keypad.html");
@@ -1519,8 +1485,8 @@ public final class MjpegServer {
                 // 【0.1.134+lib6】副屏只保留一套界面（集合菜单那套 rtc.html）。
                 // 以前 `/` 给 index.html（顶部一整排菜单）、`/ws-page` 给 ws.html（只剩
                 // 上屏/按钮/全屏三个按钮），用户从不同入口进来看到的完全不是一套东西。
-                // 现在 `/`、`/rtc-page`、`/ws-page` 全部落到 rtc.html：菜单收进 ☰，
-                // WebRTC / MJPEG / 手柄 / 全屏都在同一页里切。
+                // 现在 `/` 与 `/rtc-page` 落到 rtc.html：菜单收进 ☰，WebRTC / MJPEG / 手柄 / 全屏
+                // 都在同一页里切。（【0.1.309】`/ws-page`、`/mjpeg-page` 两个历史别名已随页面合并删除。）
                 //
                 // 【0.1.291】但老内核（IE/EdgeHTML/WP8-10/Safari 5-6/Android 4/Wii U）跑不动
                 // rtc.html 的 ES6，白屏就是"连不上"的全部真相。这类 UA 进根地址直接给兼容版，

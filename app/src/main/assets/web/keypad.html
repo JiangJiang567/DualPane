@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DualPane · 按键遥控</title>
+<title>DualPane · 按键遥控 / 菜单遥控</title>
 <!--
   0.1.290 / P0-7：零 JS 按键页。
   每一颗键就是一个 <a href="/api/tap?m=掩码">，点一下 → 主机按下约 90ms 后自动抬起 →
@@ -11,6 +11,10 @@
   掩码位（InputMapping）：A=1 B=2 SELECT=4 START=8 RIGHT=16 LEFT=32 UP=64 DOWN=128 R=256 L=512 X=1024 Y=2048
   PS1 肩键（0.1.308 起）：L2=4096 R2=8192 L3=16384 R3=32768（服务端 /api/tap 上限已放到 0xFFFF）
   已知做不到：<a> 表达不了「按住」，动作类游戏不可玩；菜单 / 回合制 / 文字类够用。
+
+  0.1.309：原来的 nav.html（菜单遥控，要 JS 发 fetch）并进本页 —— /api/nav 改成和 /api/tap
+  一样回 meta refresh 0 的空页，于是主机菜单遥控也变成一串 <a href="/api/nav?k=...">，
+  整页仍然零 JS，老内核一样能操作主机菜单。
 -->
 <style>
   :root { color-scheme: dark; }
@@ -68,6 +72,28 @@
       <a class="b act" href="/api/tap?m=32768">R3<small>32768</small></a>
       <a class="b" href="/api/tap?m=8">START<small>8</small></a>
       <a class="b" href="/api/tap?m=4">SELECT<small>4</small></a>
+    </div>
+  </div>
+</div>
+
+<h1>主机菜单遥控 · 方向键移动焦点，OK 确认</h1>
+
+<div class="grid">
+  <div class="col dpad">
+    <table>
+      <tr><td></td><td><a class="b" href="/api/nav?k=up">▲<small>焦点上移</small></a></td><td></td></tr>
+      <tr>
+        <td><a class="b" href="/api/nav?k=left">◀<small>左</small></a></td>
+        <td><a class="b on" href="/api/nav?k=ok">OK<small>确认</small></a></td>
+        <td><a class="b" href="/api/nav?k=right">▶<small>右</small></a></td>
+      </tr>
+      <tr><td></td><td><a class="b" href="/api/nav?k=down">▼<small>焦点下移</small></a></td><td></td></tr>
+    </table>
+  </div>
+
+  <div class="col">
+    <div class="grid">
+      <a class="b" href="/api/nav?k=back">返回<small>退出手柄/上一层</small></a>
     </div>
   </div>
 </div>
