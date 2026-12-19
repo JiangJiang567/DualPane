@@ -22,12 +22,11 @@
   #rot { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
     -webkit-transform-origin: 0 0; transform-origin: 0 0; }
 
-  /* ---------- 顶栏 ---------- */
-  #bar { position: absolute; left: 0; top: 0; width: 100%; height: 40px;
-    background: #0f141a;
-    background: -webkit-linear-gradient(top, #1a222b 0, #0f141a 100%);
-    border-bottom: 1px solid #223040;
-    -webkit-box-shadow: 0 1px 6px rgba(0,0,0,.5); box-shadow: 0 1px 6px rgba(0,0,0,.5); }
+  /* ---------- 顶栏（0.1.309：改成半透明浮层，不再占画面高度） ---------- */
+  #bar { position: absolute; left: 0; top: 0; width: 100%; height: 40px; z-index: 20;
+    background: rgba(9,13,18,.72);
+    background: -webkit-linear-gradient(top, rgba(26,34,43,.82) 0, rgba(8,12,16,.68) 100%);
+    border-bottom: 1px solid rgba(34,48,64,.55); }
   #dot { position: absolute; left: 10px; top: 16px; width: 8px; height: 8px; border-radius: 50%;
     background: #6b7f90; -webkit-transition: background .3s; transition: background .3s; }
   #dot.ok { background: #43d17a; -webkit-box-shadow: 0 0 6px #43d17a; box-shadow: 0 0 6px #43d17a; }
@@ -67,12 +66,14 @@
   .m.on { background: #1d4a6e; border-color: #3f8cc4; color: #dcefff; }
 
   /* ---------- 画面 ---------- */
-  #stage { position: absolute; left: 0; top: 40px; right: 0; bottom: 0; }
+  /* 0.1.309：stage 从 y=0 起，画面吃满整屏；顶栏是浮在画面上的半透明层 */
+  #stage { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
   .pane { position: absolute; overflow: hidden; background: #000;
     border: 1px solid #1b2530; border-radius: 4px;
     -webkit-box-shadow: inset 0 0 24px rgba(0,0,0,.9); box-shadow: inset 0 0 24px rgba(0,0,0,.9); }
   .pane img { position: absolute; left: 0; top: 0; display: block; background: #000; }
-  .tag { position: absolute; left: 6px; top: 5px; padding: 1px 7px; border-radius: 9px; z-index: 2;
+  /* 标签要压在顶栏下面，否则被浮层盖住 */
+  .tag { position: absolute; left: 6px; top: 46px; padding: 1px 7px; border-radius: 9px; z-index: 2;
     background: rgba(0,0,0,.5); border: 1px solid rgba(120,150,175,.28);
     color: #8ea5b7; font-size: 10px; pointer-events: none; white-space: nowrap; }
   .tag.pad { color: #cfe6ff; border-color: rgba(79,154,214,.6); }
@@ -93,42 +94,10 @@
 
   #msg { position: absolute; left: 10px; right: 10px; top: 44%; text-align: center;
     color: #7e94a6; font-size: 13px; line-height: 1.6; display: none; }
-  #hint { position: absolute; left: 0; right: 0; bottom: 2px; text-align: center;
-    color: #3f4d5a; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* ---------- 按键层已移除（0.1.309）----------
+     老设备只做「画面 + 触摸」这一件事：兼容版不再画虚拟按键，画面上一个键都没有，
+     画面吃满整屏。按键需求交给 app 副屏模式（keypad.html）或实体手柄。 */
 
-  /* ---------- 按键 ---------- */
-  #pad { position: absolute; pointer-events: none; }
-  #pad .k { position: absolute; pointer-events: auto; border-radius: 50%;
-    border: 1px solid #4a6a86;
-    background: rgba(24,34,44,.82); background: -webkit-linear-gradient(top, rgba(44,60,76,.9) 0, rgba(20,28,36,.85) 100%);
-    color: #dbe9f6; font-size: 13px; text-align: center; font-weight: 600;
-    -webkit-box-shadow: 0 2px 6px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.08);
-    box-shadow: 0 2px 6px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.08);
-    -webkit-transition: background .08s, -webkit-transform .08s;
-    transition: background .08s, transform .08s; }
-  #pad .k.on { background: #3f7fb0; border-color: #7fc4f5; color: #fff;
-    -webkit-transform: scale(.94); transform: scale(.94);
-    -webkit-box-shadow: 0 0 12px rgba(90,169,230,.75), inset 0 0 8px rgba(255,255,255,.25);
-    box-shadow: 0 0 12px rgba(90,169,230,.75), inset 0 0 8px rgba(255,255,255,.25); }
-  /* 【0.1.309】叠加模式（默认）：按键半透明压在画面上，画面吃满整屏；「留边」模式沿用上面的实心键 */
-  #pad.over .k { background: rgba(10,16,22,.55);
-    background: -webkit-linear-gradient(top, rgba(40,54,68,.62) 0, rgba(10,16,22,.55) 100%); }
-  #pad.over .k.on { background: rgba(63,127,176,.9); border-color: #9ad6ff; }
-  #pad.over .k.g-ab.on { background: rgba(201,146,24,.92); }
-  #pad.over .k.g-lr.on { background: rgba(29,125,132,.92); }
-  #pad.over .k.g-lr2.on { background: rgba(29,125,132,.92); }
-  #pad.over .k.g-sys.on { background: rgba(87,104,122,.92); }
-  /* 分区配色：十字蓝灰 / ABXY 琥珀 / L R 青 / Sel Sta 灰 */
-  #pad .k.g-ab { border-color: #8a6a24; color: #ffd98a; }
-  #pad .k.g-ab.on { background: #c99218; border-color: #ffd98a; color: #241a04; }
-  #pad .k.g-lr { border-color: #2f6f74; color: #a9e7ea; }
-  #pad .k.g-lr.on { background: #1d7d84; border-color: #9feff3; color: #032022; }
-  /* PS1 的 L2/R2/L3/R3：同色系但更小更淡，一眼能和 L/R 分开 */
-  #pad .k.g-lr2 { border-color: #2a5c60; color: #8fd2d6; font-size: 11px; font-weight: 500; }
-  #pad .k.g-lr2.on { background: #1d7d84; border-color: #9feff3; color: #032022; }
-  #pad .k.g-sys { border-color: #4b5563; color: #b9c4cf; font-size: 11px; font-weight: 400; }
-  #pad .k.g-sys.on { background: #57687a; border-color: #b9c4cf; }
-  #pad .k.sq { border-radius: 9px; }
 </style>
 </head>
 <body>
@@ -155,24 +124,20 @@
     <button class="m" data-q="2">无损</button>
   </div>
   <div class="row"><span class="lb">工具</span>
-    <button class="m" id="mPad">按键</button>
-    <button class="m" id="mInset">留边</button>
     <button class="m" id="mSlow">慢速</button>
     <button class="m" id="mFull">全屏</button>
     <button class="m" id="mRe">重连</button>
     <button class="m" id="mPage">换页面</button>
   </div>
-  <div class="row" style="color:#6f8496;font-size:11px;border-bottom:0">快捷键：1 并排 · 2 上屏 · 3 下屏 · 0 按键（默认单屏、按键关；按键默认叠加在画面上）</div>
+  <div class="row" style="color:#6f8496;font-size:11px;border-bottom:0">兼容版只做画面 + 触摸（不画虚拟按键）· 快捷键：1 并排 · 2 上屏 · 3 下屏</div>
 </div>
 
 <div id="stage">
   <div class="pane" id="paneTop"><span class="tag" id="tagTop">上屏</span><img id="imgTop" alt=""></div>
   <div class="pane" id="paneBot"><span class="tag pad" id="tagBot">下屏（点这里触控）</span><img id="imgBot" alt=""></div>
-  <div id="pad"></div>
   <div id="rip"></div>
   <div id="spin"></div>
   <div id="msg"></div>
-  <div id="hint">兼容版 · MJPEG / 慢速 + 触摸 + 按键 · <a href="/pick?menu=1" style="color:#8FD3FF">换页面</a></div>
 </div>
 
 </div><!-- /#rot -->
@@ -203,7 +168,7 @@
   function savePref() {
     try {
       window.localStorage.setItem('dp.lg', JSON.stringify({
-        layout: layout, pad: showPad ? 1 : 0, qg: qg, slow: slowManual ? 1 : 0, rot: rotPref, padmode: padMode
+        layout: layout, qg: qg, slow: slowManual ? 1 : 0, rot: rotPref
       }));
     } catch (e) {}
   }
@@ -213,9 +178,8 @@
   // 【0.1.308】老设备默认「单屏 + 不开按键」：屏幕小、按键一铺画面就只剩一条，
   // 想看双屏或要按键点一下菜单（或按 1/0）就行，之后按记忆走。
   var layout = Q.layout || PREF.layout || 'top';        // both | top | bottom
-  var showPad = Q.pad !== undefined ? Q.pad !== '0' : PREF.pad === 1;
-  // 【0.1.309】按键摆放：over = 半透明叠加在画面上（默认，画面吃满整屏）；inset = 老做法，给按键留一条底边
-  var padMode = (Q.padmode === 'inset' || PREF.padmode === 'inset') ? 'inset' : 'over';
+  // 【0.1.309】兼容版不再画虚拟按键：老设备只负责「画面 + 触摸」，画面因此能吃满整屏。
+  // 地址里的 ?pad= / ?padmode= 只当历史参数忽略，不再影响版式。
   var maxFps = parseInt(Q.fps, 10) || 0;
   var qg = (PREF.qg === 0 || PREF.qg === 1 || PREF.qg === 2) ? PREF.qg : -1;
   // 【0.1.308】横竖屏：auto = 竖屏窗口自动侧转成横屏（老设备默认走这条），
@@ -230,7 +194,6 @@
   var paneBot = document.getElementById('paneBot');
   var imgTop = document.getElementById('imgTop');
   var imgBot = document.getElementById('imgBot');
-  var pad = document.getElementById('pad');
   var msg = document.getElementById('msg');
   var st = document.getElementById('st');
   var dot = document.getElementById('dot');
@@ -407,7 +370,7 @@
     slow = true;
     if (persist) slowManual = true;
     savePref();
-    markTool();
+    markSlow();
     setMsg('慢速模式（约 1.5 帧/秒）· ' + reason);
     slowLoop(imgTop, 'top');
     slowLoop(imgBot, 'bottom');
@@ -437,25 +400,16 @@
     var pinned = !!(Q.layout || PREF.layout);
     getJson('/api/screens', function (s) {
       if (!s || s.stub || !s.screens) return;
-      // PS1 才有 L2/R2/L3/R3：sid 形如 ps1.screen。这一步不受布局是否被钉死影响 ——
-      // 原来 layout 一旦有值就整段 return，会让 ?layout=top 的地址永远拿不到 PS1 肩键。
-      for (var i = 0; i < s.screens.length; i++) {
-        if (/^ps1\./.test(s.screens[i].sid || '')) { ps1 = true; break; }
-      }
-      if (ps1) applyPs1();
-      if (pinned) { if (ps1) layoutNow(); return; }
-      // 单屏机种仍然钉在「只看上屏」；双屏机种保持默认（现在是 top），不再自动改回并排
+      // 【0.1.309】不再判 PS1：肩键随按键层一起拿掉了，机种差异不再影响版式
+      if (pinned) return;
       if (s.screens.length <= 1 && layout !== 'top') {
         layout = 'top';
         syncLayoutUI();
-        layoutNow();
-      } else if (ps1) {
         layoutNow();
       }
     });
   }
 
-  var padH = 0;
   function fit(pane, img, x, y, w, h, aspect) {
     pane.style.left = x + 'px'; pane.style.top = y + 'px';
     pane.style.width = w + 'px'; pane.style.height = h + 'px';
@@ -473,14 +427,8 @@
   }
   function layoutNow() {
     var W = stage.clientWidth, H = stage.clientHeight;
-    // 【0.1.293】横屏（宽 > 高）时屏幕矮，按键区按 34% 高度走，画面能多留一截；竖屏仍 42%
-    var landscape = W > H;
-    var frac = landscape ? 0.34 : 0.42;
-    var lo = landscape ? 96 : 110, hi = landscape ? 140 : 150;
-    padH = showPad ? Math.min(hi, Math.max(lo, Math.round(H * frac))) : 0;
-    // 【0.1.309】叠加模式下画面不再给按键让位：constraint 只剩底部那条提示
-    var inset = (padMode === 'inset');
-    var top = 0, areaH = (showPad && inset) ? (H - padH - 14) : H;
+    // 【0.1.309】按键层整个拿掉了：画面直接用满整屏（顶栏是浮层，不参与计算）
+    var top = 0, areaH = H;
     if (layout === 'top') {
       paneBot.style.display = 'none';
       paneTop.style.display = 'block';
@@ -499,147 +447,11 @@
     tagTop.innerHTML = (layout === 'top') ? '上屏（点这里触控下屏）' : '上屏';
     tagTop.className = (layout === 'top') ? 'tag pad' : 'tag';
     tagBot.innerHTML = (layout === 'bottom') ? '下屏（点这里触控）' : '下屏';
-    // 叠加模式下按键压在画面最后一截，底部提示会整条被盖住，直接收起来省地方（按键关着或留边时照常显示）
-    document.getElementById('hint').style.display = (!showPad || inset) ? 'block' : 'none';
-    layoutPad(W, H);
   }
 
-  // ---------- 按键 ----------
-  // 位号与 rtc.html 一致（主机内核 key mask）：0 A / 1 B / 2 Select / 3 Start /
-  // 4 右 / 5 左 / 6 上 / 7 下 / 8 R / 9 L / 10 X / 11 Y / 12 L2 / 13 R2 / 14 L3 / 15 R3
-  var mask = 0;
-  function sendMask() { post('/api/key', 'mask=' + mask + '&cid=' + CID); }
-  function press(bit, down) {
-    var m = 1 << bit;
-    if (down) { if (mask & m) return; mask |= m; } else { if (!(mask & m)) return; mask &= ~m; }
-    sendMask();
-  }
-  function releaseAll() { if (mask !== 0) { mask = 0; sendMask(); } }
-
-  // 【0.1.292】BTNS 里的 x/y 是旧的比例坐标，0.1.293 起改由 layoutPad 按「两个簇 + 四个角键」
-  // 现算（窄屏/横屏不会再挤在一起：480 宽的窗口下 L 和 ▲ 原本会重叠 11px）。
-  var BTNS = [
-    { bit: 0,  label: 'A',  x: .930, y: .46, d: 46, g: 'g-ab' },
-    { bit: 1,  label: 'B',  x: .905, y: .80, d: 46, g: 'g-ab' },
-    { bit: 10, label: 'X',  x: .905, y: .12, d: 46, g: 'g-ab' },
-    { bit: 11, label: 'Y',  x: .825, y: .46, d: 46, g: 'g-ab' },
-    { bit: 6,  label: '▲', x: .100, y: .16, d: 42 },
-    { bit: 7,  label: '▼', x: .100, y: .84, d: 42 },
-    { bit: 5,  label: '◀', x: .042, y: .50, d: 42 },
-    { bit: 4,  label: '▶', x: .158, y: .50, d: 42 },
-    { bit: 9,  label: 'L',  x: .038, y: .16, d: 40, sq: 1, g: 'g-lr' },
-    { bit: 8,  label: 'R',  x: .962, y: .16, d: 40, sq: 1, g: 'g-lr' },
-    { bit: 2,  label: 'Sel', x: .455, y: .78, d: 38, sq: 1, g: 'g-sys' },
-    { bit: 3,  label: 'Sta', x: .545, y: .78, d: 38, sq: 1, g: 'g-sys' },
-    // 【0.1.308】PS1 才显示的四颗肩键（L2/R2/L3/R3），位置由 layoutPad 在「簇与 Sel/Sta 之间」现算；
-    // 非 PS1 时整体 display:none，所以不影响原来 12 颗键的版式。
-    { bit: 12, label: 'L2', x: 0, y: 0, d: 30, sq: 1, g: 'g-lr2', ps1: 1 },
-    { bit: 14, label: 'L3', x: 0, y: 0, d: 30, sq: 1, g: 'g-lr2', ps1: 1 },
-    { bit: 13, label: 'R2', x: 0, y: 0, d: 30, sq: 1, g: 'g-lr2', ps1: 1 },
-    { bit: 15, label: 'R3', x: 0, y: 0, d: 30, sq: 1, g: 'g-lr2', ps1: 1 }
-  ];
-  var els = [];
-  var ps1 = false;              // 由 /api/screens 的 sid 判定（ps1.screen）
-
-  function clsOf(b, on) {
-    return 'k' + (b.sq ? ' sq' : '') + (b.g ? ' ' + b.g : '') + (on ? ' on' : '');
-  }
-  function layoutPad(W, H) {
-    if (!showPad) { pad.style.display = 'none'; return; }
-    pad.style.display = 'block';
-    var inset = (padMode === 'inset');
-    pad.className = inset ? '' : 'over';           // over → 半透明叠加键（见 CSS #pad.over .k）
-    var top = inset ? (H - padH - 10) : (H - padH);
-    pad.style.left = '0px'; pad.style.top = top + 'px';
-    pad.style.width = W + 'px'; pad.style.height = padH + 'px';
-
-    // 【0.1.294】尺寸先按键盘区高度定：上下两臂 + 一颗键的直径必须塞进 padH - 2m，
-    // 再用屏宽兜一层（窄屏按键不能大得没处放）。簇心竖直居中，四角键贴边留 m 的余量，
-    // 避免 0.1.293 里「▼/B/Sel/Sta 压到 pad 下沿、露半个键」的问题。
-    var m = 6;
-    var d = Math.round(Math.min(52, (padH - 2 * m) / 2.68, W / 12));
-    d = Math.max(d, 26);
-    var small = Math.round(d * 0.78);
-    var cy = Math.round(padH / 2);
-    var armX = d, armY = Math.round(d * 0.84);
-    var lcx = Math.round(Math.max(W * 0.13, armX + d / 2 + 2));
-    var rcx = W - lcx;
-    // 极窄屏下 A（右簇最右那颗）可能顶出右边界，把两簇往中间收
-    var over = rcx + armX + d / 2 - (W - m);
-    if (over > 0) { lcx = lcx + Math.round(over / 2); rcx = W - lcx; }
-    var ly = Math.round(small / 2 + 2);
-
-    var P = {};
-    P[6] = { x: lcx, y: cy - armY, s: d };        // ▲
-    P[7] = { x: lcx, y: cy + armY, s: d };        // ▼
-    P[5] = { x: lcx - armX, y: cy, s: d };        // ◀
-    P[4] = { x: lcx + armX, y: cy, s: d };        // ▶
-    P[10] = { x: rcx, y: cy - armY, s: d };       // X
-    P[1] = { x: rcx, y: cy + armY, s: d };        // B
-    P[11] = { x: rcx - armX, y: cy, s: d };       // Y
-    P[0] = { x: rcx + armX, y: cy, s: d };        // A
-    P[9] = { x: Math.round(small / 2 + m), y: ly, s: small };            // L
-    P[8] = { x: W - Math.round(small / 2 + m), y: ly, s: small };        // R
-    P[2] = { x: Math.round(W * 0.42), y: cy, s: small };                 // Sel
-    P[3] = { x: Math.round(W * 0.58), y: cy, s: small };                 // Sta
-
-    // 【0.1.308】PS1 四颗肩键：塞进「左簇最右缘 → Sel 左缘」「Sta 右缘 → 右簇最左缘」两段空隙，
-    // 与 ▲/X 同一水平线，尺寸比 d 小一档；两段空隙都留 6px 余量，窄屏自动缩到 26 下限。
-    if (ps1) {
-      var anchorL = lcx + armX + d / 2;              // ▶ 右缘
-      var anchorR = rcx - armX - d / 2;              // Y 左缘
-      var gapL0 = anchorL + 6;
-      var gapR1 = anchorR - 6;
-      var s2 = Math.round(d * 0.62);
-      var room = Math.round(W * 0.42) - small / 2 - gapL0 - 6;   // 左边那段可用宽
-      if (Math.round(s2 * 2 + 4) > room) s2 = Math.max(26, Math.round((room - 4) / 2));
-      var yS = cy - armY;
-      P[12] = { x: gapL0 + s2 / 2, y: yS, s: s2 };                 // L2
-      P[14] = { x: gapL0 + s2 * 1.5 + 4, y: yS, s: s2 };           // L3
-      P[15] = { x: gapR1 - s2 / 2, y: yS, s: s2 };                 // R3
-      P[13] = { x: gapR1 - s2 * 1.5 - 4, y: yS, s: s2 };           // R2
-    }
-
-    for (var i = 0; i < els.length; i++) {
-      var b = BTNS[i], e = els[i], p = P[b.bit] || { x: W / 2, y: cy, s: d };
-      e.style.width = p.s + 'px';
-      e.style.height = p.s + 'px';
-      e.style.lineHeight = (p.s - 2) + 'px';
-      e.style.left = Math.round(p.x - p.s / 2) + 'px';
-      e.style.top = Math.round(p.y - p.s / 2) + 'px';
-    }
-  }
-  function buildPad() {
-    for (var i = 0; i < BTNS.length; i++) {
-      (function (b) {
-        var e = document.createElement('div');
-        e.className = clsOf(b, false);
-        e.innerHTML = b.label;
-        var down = function (ev) {
-          if (ev && ev.preventDefault) ev.preventDefault();
-          press(b.bit, true);
-          e.className = clsOf(b, true);
-        };
-        var up = function (ev) {
-          if (ev && ev.preventDefault) ev.preventDefault();
-          press(b.bit, false);
-          e.className = clsOf(b, false);
-        };
-        e.onmousedown = down; e.onmouseup = up; e.onmouseout = up;
-        e.ontouchstart = down; e.ontouchend = up; e.ontouchcancel = up;
-        if (b.ps1) e.style.display = 'none';      // 非 PS1 默认不显示，等 /api/screens 判定
-        pad.appendChild(e);
-        els.push(e);
-      })(BTNS[i]);
-    }
-  }
-  // 【0.1.308】PS1 才点亮的四颗肩键：只切 display，位置照旧由 layoutPad 算（隐藏时不影响命中）
-  function applyPs1() {
-    for (var i = 0; i < els.length; i++) {
-      if (!BTNS[i].ps1) continue;
-      els[i].style.display = ps1 ? 'block' : 'none';
-    }
-  }
+  // ---------- 按键：已移除（0.1.309）----------
+  // 兼容版不再画虚拟按键、也不再发 /api/key：老设备只做「画面 + 触摸」，画面因此吃满整屏。
+  // 需要按键就用 app 副屏模式（keypad.html）或实体手柄；旧实现看 git 提交 bee04cb。
 
   // ---------- 触摸 ----------
   // 服务端约定：x / y 是 0~1 归一化坐标；不带 sid 时主机用当前内核的 touchSid，
@@ -710,36 +522,15 @@
   bindTouch(imgTop);
   document.onmouseup = tEnd;
 
-  // ---------- 键盘（桌面浏览器 / 带键盘的老设备也能玩，方便在 PC 上先验这条链路） ----------
-  var KEYMAP = { 65: 0, 66: 1, 88: 10, 89: 11, 38: 6, 40: 7, 37: 5, 39: 4, 81: 9, 87: 8, 13: 3, 16: 2 };
-  // 【0.1.308】快捷键（数字键在 KEYMAP 里没被占用）：1 并排 / 2 只看上屏 / 3 只看下屏 / 0 按键开·关
-  // 不用 Tab 循环：老浏览器里 Tab 是焦点跳转，抢不过浏览器自己。
+  // ---------- 快捷键（0.1.309：只留布局切换，按键相关的键位映射随按键层一起删掉） ----------
+  // 1 并排 / 2 只看上屏 / 3 只看下屏。不用 Tab 循环：老浏览器里 Tab 是焦点跳转，抢不过浏览器自己。
   var HOTKEY = { 49: 'both', 50: 'top', 51: 'bottom' };
   document.onkeydown = function (e) {
-    if (HOTKEY[e.keyCode] || e.keyCode === 48) {
-      if (e.preventDefault) e.preventDefault();
-      if (e.keyCode === 48) {
-        showPad = !showPad;
-        markTool(); layoutNow(); savePref();
-      } else {
-        layout = HOTKEY[e.keyCode];
-        syncLayoutUI(); layoutNow(); savePref();
-      }
-      return;
-    }
-    var b = KEYMAP[e.keyCode];
-    if (b === undefined) return;
+    if (!HOTKEY[e.keyCode]) return;
     if (e.preventDefault) e.preventDefault();
-    press(b, true);
+    layout = HOTKEY[e.keyCode];
+    syncLayoutUI(); layoutNow(); savePref();
   };
-  document.onkeyup = function (e) {
-    var b = KEYMAP[e.keyCode];
-    if (b === undefined) return;
-    if (e.preventDefault) e.preventDefault();
-    press(b, false);
-  };
-  // 切走就把所有键松开，免得焦点丢了还在游戏里按住 A
-  window.onblur = releaseAll;
 
   // ---------- 顶栏 / 菜单 ----------
   var LAYOUT_TXT = { both: '并排', top: '只看上屏', bottom: '只看下屏' };
@@ -760,14 +551,7 @@
       nodes[i].className = 'm' + (String(v) === String(val) ? ' on' : '');
     }
   }
-  function markTool() {
-    var p = document.getElementById('mPad');
-    p.className = 'm' + (showPad ? ' on' : '');
-    p.innerHTML = showPad ? '按键开' : '按键关';
-    // 「留边」只在按键开着时有意义：on = 老做法（给按键留一条底边），不亮 = 叠加
-    var ins = document.getElementById('mInset');
-    ins.className = 'm' + (padMode === 'inset' ? ' on' : '');
-    ins.style.display = showPad ? '' : 'none';
+  function markSlow() {
     document.getElementById('mSlow').className = 'm' + (slow ? ' on' : '');
   }
   bLayout.onclick = function () {
@@ -816,16 +600,6 @@
     }
   })();
 
-  document.getElementById('mPad').onclick = function () {
-    showPad = !showPad;
-    markTool(); layoutNow(); savePref();
-  };
-  // 【0.1.309】留边 / 叠加 切换：叠加（默认）画面吃满整屏，留边回到 0.1.308 的给按键让一条底边
-  document.getElementById('mInset').onclick = function () {
-    padMode = (padMode === 'inset') ? 'over' : 'inset';
-    markTool(); layoutNow(); savePref();
-    menu.className = '';
-  };
   document.getElementById('mPage').onclick = function () { location.href = '/pick?menu=1'; };
   document.getElementById('mSlow').onclick = function () {
     if (slow) {
@@ -833,7 +607,7 @@
       slow = false;
       slowManual = false;
       wireMjpeg();
-      savePref(); markTool(); openStreams();
+      savePref(); markSlow(); openStreams();
     } else {
       goSlow('手动切换', true);
     }
@@ -903,13 +677,12 @@
   }
 
   // ---------- 启动 ----------
-  // 先定方向再建按键：layoutNow() 依赖 stage 的 clientWidth/Height，转完才是横屏尺寸
+  // 先定方向再排版：layoutNow() 依赖 stage 的 clientWidth/Height，转完才是横屏尺寸
   applyRot();
-  buildPad();
   syncLayoutUI();
-  markTool();
   syncQuality();
   layoutNow();
+  markSlow();
   window.onresize = function () { applyRot(); };
   // 老 iOS / 部分老 Android 转屏只发 orientationchange 不发 resize；进全屏改了视口也不一定发 resize
   window.onorientationchange = function () { setTimeout(applyRot, 260); };
