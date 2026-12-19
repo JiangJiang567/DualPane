@@ -107,9 +107,9 @@
   #padlayer .pb { position: absolute; border: 1px solid #3B4654; border-radius: 14px; background: #161B21;
     color: #E8F0F8; font: 700 20px/1 sans-serif; text-align: center; z-index: 3; }
   #padlayer .pb.on { background: #1C3A28; border-color: #7CFF9B; color: #CFFFE0; }
-  #padlayer .dp, #padlayer .ab { position: absolute; bottom: 7%; width: 38%; height: 42%; }
-  #padlayer .dp { left: 6%; }
-  #padlayer .ab { right: 6%; }
+  #padlayer .dp, #padlayer .ab { position: absolute; bottom: 15%; width: 36%; height: 42%; }
+  #padlayer .dp { left: 4%; }
+  #padlayer .ab { right: 4%; }
   #padlayer .dp .pb, #padlayer .ab .pb { width: 31%; height: 31%; }
   #padlayer .dp .u { left: 34.5%; top: 0; }
   #padlayer .dp .l { left: 0; top: 34.5%; }
@@ -126,6 +126,18 @@
   #padlayer .mid { position: absolute; bottom: 2%; width: 17%; height: 8%; font-size: 12px; }
   #padlayer .mid.sel { left: 31%; }
   #padlayer .mid.sta { right: 31%; }
+  #padlayer .sh2 { position: absolute; top: 16%; width: 24%; height: 8%; font-size: 12px; }
+  #padlayer .sh2.l { left: 4%; }
+  #padlayer .sh2.r { right: 4%; }
+  #padlayer .snap { position: absolute; bottom: 2%; width: 20%; height: 8%; font-size: 12px; }
+  #padlayer .snap.l { left: 4%; }
+  #padlayer .snap.r { right: 4%; }
+  /* 顶部状态条：手柄档时把「席位 / 档位」这两件最常改的事放到手边，不用去开菜单球 */
+  #padlayer #phud { position: absolute; left: 0; top: 30%; width: 100%; height: 9%; text-align: center; z-index: 5; }
+  #padlayer #phud .chip { display: inline-block; height: 100%; padding: 0 16px; margin: 0 5px;
+    border: 1px solid #3B4654; border-radius: 12px; background: rgba(22,27,33,.9); color: #C9D4E2; font-size: 15px; }
+  #padlayer #phud .chip.on { border-color: #FFC46B; color: #FFE7BF; }
+  body.pad.tall #padlayer #phud { top: 26%; height: 7%; }
   /* 竖屏（手机竖着当手柄）：上下空间多，把两个方向区拉宽、往上提，肩键收窄一点 */
   body.pad.tall #padlayer .dp, body.pad.tall #padlayer .ab { width: 44%; height: 30%; bottom: 15%; }
   body.pad.tall #padlayer .dp { left: 3%; }
@@ -134,6 +146,16 @@
   body.pad.tall #padlayer .mid { width: 19%; height: 6%; bottom: 4%; }
   body.pad.tall #padlayer .mid.sel { left: 29%; }
   body.pad.tall #padlayer .mid.sta { right: 29%; }
+  body.pad.tall #padlayer .sh2 { top: 13%; height: 6%; width: 22%; }
+  body.pad.tall #padlayer .snap { bottom: 4%; height: 6%; width: 18%; }
+  /* 摇杆（0.1.311）：PS1 这类要吃模拟量的内核，纯手柄模式里给一块滑动区。
+     定位在正下方中间，避开十字键与 ABXY；松手自动回中并补发 0,0。 */
+  #padlayer #pstick { position: absolute; left: 50%; margin-left: -7%; bottom: 17%; width: 14%;
+    height: 0; padding-bottom: 14%; border-radius: 50%; border: 1px solid #2E3742; background: rgba(20,24,30,.55); z-index: 4; }
+  #padlayer #pk { position: absolute; left: 50%; top: 50%; width: 44%; height: 44%; margin: -22% 0 0 -22%;
+    border-radius: 50%; border: 1px solid #7CFF9B; background: rgba(124,255,155,.22); }
+  body.pad.tall #padlayer #pstick { bottom: 47%; width: 24%; margin-left: -12%; padding-bottom: 24%; }
+  body.padnav #padlayer #pstick { border-color: #6B552E; }
   /* 菜单档：dpad / A / B 推的是界面焦点，不是内核按键 —— 描边转琥珀色，一眼分得清 */
   body.padnav #padlayer .dp .pb, body.padnav #padlayer .a, body.padnav #padlayer .b { border-color: #FFC46B; color: #FFE7BF; }
 
@@ -184,8 +206,11 @@
 </div>
 
 <div id="padlayer">
+  <div id="phud"><div class="chip" id="hSeat">P1</div><div class="chip" id="hMode">手柄</div></div>
   <div class="pb sh l" data-bit="512">L</div>
   <div class="pb sh r" data-bit="256">R</div>
+  <div class="pb sh2 l" data-bit="4096">L2</div>
+  <div class="pb sh2 r" data-bit="8192">R2</div>
   <div class="dp">
     <div class="pb u" data-bit="64">▲</div>
     <div class="pb l" data-bit="32">◀</div>
@@ -198,8 +223,10 @@
     <div class="pb a" data-bit="1">A</div>
     <div class="pb b" data-bit="2">B</div>
   </div>
-  <div class="pb mid sel" data-bit="4">SELECT</div>
+  <div id="pstick"><div id="pk"></div></div>  <div class="pb mid sel" data-bit="4">SELECT</div>
   <div class="pb mid sta" data-bit="8">START</div>
+  <div class="pb snap l" data-bit="16384">L3</div>
+  <div class="pb snap r" data-bit="32768">R3</div>
 </div>
 
 </div><!-- /#rot -->
@@ -608,6 +635,89 @@
   }
   for (var pi = 0; pi < padNodes.length; pi++) bindPad(padNodes[pi]);
 
+  // 顶部状态条：席位 / 档位两个快捷键（老设备触摸时 touch 与 mouse 会各来一发，用时间戳去重）
+  function hudSync() {
+    var s = document.getElementById('hSeat'), m = document.getElementById('hMode');
+    if (!s || !m) return;
+    if (!padOn) return;              // 手柄层没显示时量不到高度，等 applyPad 后再刷
+    s.innerHTML = 'P' + player;
+    m.innerHTML = padNav ? '菜单' : '手柄';
+    m.className = padNav ? 'chip on' : 'chip';
+    s.style.lineHeight = s.offsetHeight + 'px';
+    m.style.lineHeight = m.offsetHeight + 'px';
+  }
+  (function () {
+    var s = document.getElementById('hSeat'), m = document.getElementById('hMode');
+    if (!s || !m) return;
+    function tap(el, fn) {
+      var at = 0;
+      function go(ev) {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        var now = new Date().getTime();
+        if (now - at < 400) return;
+        at = now;
+        fn();
+      }
+      el.addEventListener('touchstart', go, false);
+      el.addEventListener('mousedown', go, false);
+    }
+    tap(s, function () {
+      padReleaseAll();
+      player = (player % 4) + 1;
+      markSeat(); helloPad(); hudSync();
+    });
+    tap(m, function () {
+      padNav = !padNav;
+      padReleaseAll();
+      syncBody();
+    });
+  })();
+
+  // ---------- 摇杆（0.1.311）----------
+  // 手柄档：POST /api/stick 归一化坐标（PS1 这类内核才吃，别的内核忽略）。
+  // 菜单档：当四向步进键用，死区 0.55，顶住方向每 220ms 走一格。
+  var pst = document.getElementById('pstick'), pk = document.getElementById('pk');
+  var stId = null, stAt = 0, stDir = '';
+  function stPoint(ev) {
+    var tp = (ev.touches && ev.touches[0]) || ev;
+    return { x: tp.clientX, y: tp.clientY };
+  }
+  function stNav(x, y) {
+    if (Math.sqrt(x * x + y * y) < 0.55) { stDir = ''; return; }
+    var d = Math.abs(x) > Math.abs(y) ? (x > 0 ? 'right' : 'left') : (y > 0 ? 'up' : 'down');
+    var now = new Date().getTime();
+    if (d !== stDir) { stDir = d; stAt = now; navSend(d); }
+    else if (now - stAt > 220) { stAt = now; navSend(d); }
+  }
+  function stMove(ev) {
+    if (ev && ev.preventDefault) ev.preventDefault();
+    var p = stPoint(ev), r = pst.getBoundingClientRect();
+    var x = (p.x - r.left - r.width / 2) / Math.max(r.width / 2, 1);
+    var y = -(p.y - r.top - r.height / 2) / Math.max(r.height / 2, 1);
+    var len = Math.sqrt(x * x + y * y);
+    if (len > 1) { x /= len; y /= len; }
+    pk.style.left = (50 + x * 28) + '%';
+    pk.style.top = (50 - y * 28) + '%';
+    if (padNav) { stNav(x, y); return; }
+    var now = new Date().getTime();
+    if (now - stAt < 55) return;      // 老设备别把请求打爆
+    stAt = now;
+    post('/api/stick', 'x=' + Math.round(x * 1000) / 1000 + '&y=' + Math.round(y * 1000) / 1000);
+  }
+  function stEnd(ev) {
+    if (ev && ev.preventDefault) ev.preventDefault();
+    stId = null; stDir = '';
+    pk.style.left = '50%'; pk.style.top = '50%';
+    if (!padNav) post('/api/stick', 'x=0&y=0');
+  }
+  pst.addEventListener('touchstart', function (ev) { stId = 't'; stMove(ev); }, false);
+  pst.addEventListener('touchmove', stMove, false);
+  pst.addEventListener('touchend', stEnd, false);
+  pst.addEventListener('touchcancel', stEnd, false);
+  pst.addEventListener('mousedown', function (ev) { stId = 'm'; stMove(ev); }, false);
+  pst.addEventListener('mousemove', function (ev) { if (stId) stMove(ev); }, false);
+  pst.addEventListener('mouseup', stEnd, false);
+
   function syncBody() {
     var v = vp();
     var tall = (v.h > v.w * 1.05) ? ' tall' : '';
@@ -616,6 +726,7 @@
     if (mp) mp.innerHTML = padOn ? '关手柄' : '开手柄';
     var mn = document.getElementById('mNav');
     if (mn) mn.innerHTML = padNav ? '菜单档 ✓' : '菜单档';
+    hudSync();
   }
   function sizePad() {
     if (!padOn) return;
@@ -631,10 +742,11 @@
       // 字号按各自尺寸算，并且同时受宽度约束：肩键 / SELECT 这种长字最容易被撑爆
       var size;
       if (c.indexOf(' mid ') >= 0) size = Math.min(el.offsetHeight * 0.34, el.offsetWidth / 5.4);
-      else if (c.indexOf(' sh ') >= 0) size = Math.min(el.offsetHeight * 0.46, el.offsetWidth / 3.6);
+      else if (c.indexOf(' sh ') >= 0 || c.indexOf(' sh2 ') >= 0 || c.indexOf(' snap ') >= 0) size = Math.min(el.offsetHeight * 0.46, el.offsetWidth / 3.6);
       else size = Math.min(el.offsetWidth * 0.42, el.offsetHeight * 0.42);
       el.style.fontSize = Math.max(10, size) + 'px';
     }
+    hudSync();
   }
   function applyPad(on) {
     padOn = on;

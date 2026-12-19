@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DualPane · 手柄按键探针</title>
+<!--
+  0.1.311：给 Wii U / PS Vita 这类「浏览器里到底能不能拿到实体手柄按键」做实测用。
+  纯 ES5、零依赖：不引用任何脚本和样式文件，老内核打开就能看。
+  用法：副屏浏览器打开 http://主机IP:8080/gamepad-probe ，按几个实体键，
+        屏幕上会出现每一种通道的命中记录；把这一屏拍照发回来就能定性。
+-->
+<style>
+  body { margin: 0; padding: 10px; background: #0D1014; color: #E6EDF3;
+    font: 13px/1.5 monospace, "Consolas", monospace; }
+  h1 { font-size: 15px; margin: 0 0 8px; color: #9BE8B4; font-family: sans-serif; }
+  .k { color: #8FA6B8; }
+  #ua { color: #8FB3C8; word-break: break-all; margin-bottom: 8px; }
+  .caps { margin-bottom: 8px; }
+  .caps b { color: #FFD24C; }
+  #log { background: #08090B; border: 1px solid #26313A; border-radius: 6px; padding: 8px;
+    height: 46vh; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+  .hit { color: #7CFF9B; }
+  .no { color: #FF8A73; }
+  .foot { margin-top: 8px; color: #6F8797; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>手柄按键探针 · 按几下实体手柄的键</h1>
+<div id="ua">UA: </div>
+<div class="caps">
+  <span class="k">Gamepad API：</span><b id="gp">检测中</b> ·
+  <span class="k">GamepadEvent：</span><b id="gpe">检测中</b> ·
+  <span class="k">按键事件：</span><b id="kd">0 个</b> ·
+  <span class="k">触摸事件：</span><b id="tc">0 个</b>
+</div>
+<div id="log">等待事件…（按手柄的方向键 / A / B，或敲键盘）</div>
+<div class="foot">
+  这一页只做检测，不发任何请求。看完把这一屏拍照就行。<br>
+  判定：出现 <span class="hit">[KEY]</span> 说明这台机器的浏览器会把实体键当键盘事件抛给页面；
+  出现 <span class="hit">[PAD]</span> 说明有 Gamepad API；<span class="hit">[TOUCH]</span> 说明触摸可用。
+</div>
+
+<script>window.__dpBoot=1;
+(function () {
+  'use strict';
+  var log = document.getElementById('log');
+  var lines = 0;
+  function put(s, cls) {
+    if (lines === 0) log.innerHTML = '';
+    var d = document.createElement('div');
+    if (cls) d.className = cls;
+    var t = new Date();
+    d.innerHTML = '[' + ('0' + t.getMinutes()).slice(-2) + ':' + ('0' + t.getSeconds()).slice(-2)
+      + '] ' + s;
+    log.appendChild(d);
+    log.scrollTop = log.scrollHeight;
+    lines++;
+    while (lines > 200 && log.firstChild) { log.removeChild(log.firstChild); lines--; }
+  }
+
+  document.getElementById('ua').innerHTML = 'UA: ' + (navigator.userAgent || '?');
+
+  // 1) Gamepad API
+  var hasGP = !!(navigator.getGamepads || navigator.webkitGetGamepads);
+  document.getElementById('gp').innerHTML = hasGP ? '<span class="hit">有</span>' : '<span class="no">没有</span>';
+  document.getElementById('gpe').innerHTML = ('ongamepadconnected' in window)
+    ? '<span class="hit">支持</span>' : '<span class="no">不支持</span>';
+
+  window.addEventListener('gamepadconnected', function (e) {
+    put('[PAD] 手柄接入：' + (e.gamepad && e.gamepad.id) + ' buttons=' + (e.gamepad ? e.gamepad.buttons.length : '?'), 'hit');
+  }, false);
+
+  if (hasGP) {
+    var lastSig = '';
+    setInterval(function () {
+      var gps = (navigator.getGamepads && navigator.getGamepads())
+        || (navigator.webkitGetGamepads && navigator.webkitGetGamepads()) || [];
+      for (var i = 0; i < gps.length; i++) {
+        var g = gps[i];
+        if (!g) continue;
+        var bt = [];
+        for (var b = 0; b < g.buttons.length; b++) {
+          if (g.buttons[b] && (g.buttons[b].pressed || g.buttons[b] === 1)) bt.push(b);
+        }
+        var ax = g.axes ? g.axes.join(',') : '';
+        var sig = g.id + '|' + bt.join(',') + '|' + ax;
+        if (sig !== lastSig) {
+          lastSig = sig;
+          put('[PAD] ' + g.id + ' 按下=' + (bt.length ? bt.join(',') : '无') + ' 轴=' + ax, 'hit');
+        }
+      }
+    }, 120);
+  }
+
+  // 2) 键盘 / 实体键（有些浏览器把手柄键硬映射成 keyCode）
+  var kd = 0;
+  document.addEventListener('keydown', function (e) {
+    kd++;
+    document.getElementById('kd').innerHTML = kd + ' 个';
+    put('[KEY] down key=' + (e.key || '?') + ' code=' + (e.keyCode || 0) + ' which=' + (e.which || 0), 'hit');
+    if (e.preventDefault) e.preventDefault();
+  }, false);
+  document.addEventListener('keyup', function (e) {
+    put('[KEY] up   key=' + (e.key || '?') + ' code=' + (e.keyCode || 0));
+  }, false);
+
+  // 3) 触摸 / 鼠标（确认这一台到底有没有指针输入）
+  var tc = 0;
+  function tally() { tc++; document.getElementById('tc').innerHTML = tc + ' 个'; }
+  document.addEventListener('touchstart', function (e) {
+    tally();
+    put('[TOUCH] start points=' + (e.touches ? e.touches.length : '?'), 'hit');
+  }, false);
+  document.addEventListener('mousedown', function (e) {
+    tally();
+    put('[MOUSE] down x=' + e.clientX + ' y=' + e.clientY, 'hit');
+  }, false);
+
+  // 4) 尺寸与能力（判断这台机器能不能跑 rtc.html 那套）
+  put('屏幕 ' + (window.innerWidth || 0) + '×' + (window.innerHeight || 0)
+    + ' · DPR ' + (window.devicePixelRatio || 1)
+    + ' · WebSocket ' + (window.WebSocket ? '有' : '无')
+    + ' · WebRTC ' + (window.RTCPeerConnection ? '有' : '无')
+    + ' · 前缀 transform ' + (('WebkitTransform' in document.documentElement.style) ? 'webkit' : '无'));
+})();
+</script>
+</body>
+</html>

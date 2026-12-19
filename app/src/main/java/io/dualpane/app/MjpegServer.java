@@ -1351,6 +1351,10 @@ public final class MjpegServer {
             } else if (path.startsWith("/keypad")) {
                 // 【0.1.290 / P0-7】零 JS 按键页：S60 按键手机 / 电视遥控器 / 只有方向键的浏览器
                 serveHtml(out, "web/keypad.html");
+            } else if (path.startsWith("/gamepad-probe")) {
+                // 【0.1.311】手柄按键探针：Wii U / PSV 这类浏览器到底能不能拿到实体手柄，
+                // 页面只做检测、不发请求，把屏幕拍照回来就能定性（Gamepad API / 键盘事件 / 触摸）。
+                serveHtml(out, "web/padprobe.html");
             } else if (path.startsWith("/api/tap")) {
                 // 【0.1.290 / P0-7】单发脉冲：GET 直链就能按一下（<a href> 可用），约 90ms 后自动抬起
                 handleTap(out, path);
