@@ -94,7 +94,7 @@
   #msg { position: absolute; left: 10px; right: 10px; top: 44%; text-align: center;
     color: #7e94a6; font-size: 13px; line-height: 1.6; display: none; }
   #hint { position: absolute; left: 0; right: 0; bottom: 2px; text-align: center;
-    color: #3f4d5a; font-size: 10px; }
+    color: #3f4d5a; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* ---------- 按键 ---------- */
   #pad { position: absolute; pointer-events: none; }
@@ -110,6 +110,14 @@
     -webkit-transform: scale(.94); transform: scale(.94);
     -webkit-box-shadow: 0 0 12px rgba(90,169,230,.75), inset 0 0 8px rgba(255,255,255,.25);
     box-shadow: 0 0 12px rgba(90,169,230,.75), inset 0 0 8px rgba(255,255,255,.25); }
+  /* 【0.1.309】叠加模式（默认）：按键半透明压在画面上，画面吃满整屏；「留边」模式沿用上面的实心键 */
+  #pad.over .k { background: rgba(10,16,22,.55);
+    background: -webkit-linear-gradient(top, rgba(40,54,68,.62) 0, rgba(10,16,22,.55) 100%); }
+  #pad.over .k.on { background: rgba(63,127,176,.9); border-color: #9ad6ff; }
+  #pad.over .k.g-ab.on { background: rgba(201,146,24,.92); }
+  #pad.over .k.g-lr.on { background: rgba(29,125,132,.92); }
+  #pad.over .k.g-lr2.on { background: rgba(29,125,132,.92); }
+  #pad.over .k.g-sys.on { background: rgba(87,104,122,.92); }
   /* 分区配色：十字蓝灰 / ABXY 琥珀 / L R 青 / Sel Sta 灰 */
   #pad .k.g-ab { border-color: #8a6a24; color: #ffd98a; }
   #pad .k.g-ab.on { background: #c99218; border-color: #ffd98a; color: #241a04; }
@@ -148,11 +156,13 @@
   </div>
   <div class="row"><span class="lb">工具</span>
     <button class="m" id="mPad">按键</button>
+    <button class="m" id="mInset">留边</button>
     <button class="m" id="mSlow">慢速</button>
     <button class="m" id="mFull">全屏</button>
     <button class="m" id="mRe">重连</button>
+    <button class="m" id="mPage">换页面</button>
   </div>
-  <div class="row" style="color:#6f8496;font-size:11px;border-bottom:0">快捷键：1 并排 · 2 上屏 · 3 下屏 · 0 按键（默认单屏、按键关）</div>
+  <div class="row" style="color:#6f8496;font-size:11px;border-bottom:0">快捷键：1 并排 · 2 上屏 · 3 下屏 · 0 按键（默认单屏、按键关；按键默认叠加在画面上）</div>
 </div>
 
 <div id="stage">
@@ -162,7 +172,7 @@
   <div id="rip"></div>
   <div id="spin"></div>
   <div id="msg"></div>
-  <div id="hint">兼容版 · 老浏览器专用：MJPEG / 单帧慢速 + 触摸 + 按键 · 不支持 WebRTC<br><a href="/pick?menu=1" style="color:#8FD3FF">这页不对？换别的页面</a></div>
+  <div id="hint">兼容版 · MJPEG / 慢速 + 触摸 + 按键 · <a href="/pick?menu=1" style="color:#8FD3FF">换页面</a></div>
 </div>
 
 </div><!-- /#rot -->
@@ -193,7 +203,7 @@
   function savePref() {
     try {
       window.localStorage.setItem('dp.lg', JSON.stringify({
-        layout: layout, pad: showPad ? 1 : 0, qg: qg, slow: slowManual ? 1 : 0, rot: rotPref
+        layout: layout, pad: showPad ? 1 : 0, qg: qg, slow: slowManual ? 1 : 0, rot: rotPref, padmode: padMode
       }));
     } catch (e) {}
   }
@@ -204,6 +214,8 @@
   // 想看双屏或要按键点一下菜单（或按 1/0）就行，之后按记忆走。
   var layout = Q.layout || PREF.layout || 'top';        // both | top | bottom
   var showPad = Q.pad !== undefined ? Q.pad !== '0' : PREF.pad === 1;
+  // 【0.1.309】按键摆放：over = 半透明叠加在画面上（默认，画面吃满整屏）；inset = 老做法，给按键留一条底边
+  var padMode = (Q.padmode === 'inset' || PREF.padmode === 'inset') ? 'inset' : 'over';
   var maxFps = parseInt(Q.fps, 10) || 0;
   var qg = (PREF.qg === 0 || PREF.qg === 1 || PREF.qg === 2) ? PREF.qg : -1;
   // 【0.1.308】横竖屏：auto = 竖屏窗口自动侧转成横屏（老设备默认走这条），
@@ -466,7 +478,9 @@
     var frac = landscape ? 0.34 : 0.42;
     var lo = landscape ? 96 : 110, hi = landscape ? 140 : 150;
     padH = showPad ? Math.min(hi, Math.max(lo, Math.round(H * frac))) : 0;
-    var top = 0, areaH = H - padH - 14;
+    // 【0.1.309】叠加模式下画面不再给按键让位：constraint 只剩底部那条提示
+    var inset = (padMode === 'inset');
+    var top = 0, areaH = (showPad && inset) ? (H - padH - 14) : H;
     if (layout === 'top') {
       paneBot.style.display = 'none';
       paneTop.style.display = 'block';
@@ -485,6 +499,8 @@
     tagTop.innerHTML = (layout === 'top') ? '上屏（点这里触控下屏）' : '上屏';
     tagTop.className = (layout === 'top') ? 'tag pad' : 'tag';
     tagBot.innerHTML = (layout === 'bottom') ? '下屏（点这里触控）' : '下屏';
+    // 叠加模式下按键压在画面最后一截，底部提示会整条被盖住，直接收起来省地方（按键关着或留边时照常显示）
+    document.getElementById('hint').style.display = (!showPad || inset) ? 'block' : 'none';
     layoutPad(W, H);
   }
 
@@ -531,7 +547,9 @@
   function layoutPad(W, H) {
     if (!showPad) { pad.style.display = 'none'; return; }
     pad.style.display = 'block';
-    var top = H - padH - 10;
+    var inset = (padMode === 'inset');
+    pad.className = inset ? '' : 'over';           // over → 半透明叠加键（见 CSS #pad.over .k）
+    var top = inset ? (H - padH - 10) : (H - padH);
     pad.style.left = '0px'; pad.style.top = top + 'px';
     pad.style.width = W + 'px'; pad.style.height = padH + 'px';
 
@@ -746,6 +764,10 @@
     var p = document.getElementById('mPad');
     p.className = 'm' + (showPad ? ' on' : '');
     p.innerHTML = showPad ? '按键开' : '按键关';
+    // 「留边」只在按键开着时有意义：on = 老做法（给按键留一条底边），不亮 = 叠加
+    var ins = document.getElementById('mInset');
+    ins.className = 'm' + (padMode === 'inset' ? ' on' : '');
+    ins.style.display = showPad ? '' : 'none';
     document.getElementById('mSlow').className = 'm' + (slow ? ' on' : '');
   }
   bLayout.onclick = function () {
@@ -798,6 +820,13 @@
     showPad = !showPad;
     markTool(); layoutNow(); savePref();
   };
+  // 【0.1.309】留边 / 叠加 切换：叠加（默认）画面吃满整屏，留边回到 0.1.308 的给按键让一条底边
+  document.getElementById('mInset').onclick = function () {
+    padMode = (padMode === 'inset') ? 'over' : 'inset';
+    markTool(); layoutNow(); savePref();
+    menu.className = '';
+  };
+  document.getElementById('mPage').onclick = function () { location.href = '/pick?menu=1'; };
   document.getElementById('mSlow').onclick = function () {
     if (slow) {
       // 关慢速 = 回到 MJPEG：重新开流
