@@ -2202,7 +2202,9 @@ public final class MjpegServer {
         String to = queryParam(path, "to");
         if (to == null || to.isEmpty() || to.charAt(0) != '/') to = "/keypad";
 
-        final boolean ok = mask > 0 && mask <= 0xFFF;
+        // 【0.1.308】上限从 0xFFF 放到 0xFFFF：PS1 的 L2/R2/L3/R3 是 bit12–15（4096…32768），
+        // 3DS 的 ZL/ZR 也在 14/15，掩码本来就是 int，放开不会影响原有位。
+        final boolean ok = mask > 0 && mask <= 0xFFFF;
         if (ok) {
             final int fm = mask, fms = ms;
             keyMasks.put(TAP_CID, fm);
