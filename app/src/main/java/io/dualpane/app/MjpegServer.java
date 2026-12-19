@@ -1798,10 +1798,14 @@ public final class MjpegServer {
         }
     }
 
-    /** 摇杆：cx / cy 取 -1..1，主机直接透给内核（NDS 无摇杆，内核自己忽略）。 */
+    /**
+     * 摇杆：cx / cy 取 -1..1，主机直接透给内核（NDS 无摇杆，内核自己忽略）。
+     * 【0.1.307】which=l / r 选左右杆：PS1 走 DualShock 两根轴，3DS 只有一根（右杆送下去被默认实现丢掉）。
+     */
     private void handleStick(OutputStream out, byte[] body) throws IOException {
         String text = new String(body, StandardCharsets.UTF_8);
         float cx = 0f, cy = 0f;
+        int which = 0;
         for (String pair : text.split("&")) {
             int eq = pair.indexOf('=');
             if (eq <= 0) continue;
@@ -1810,13 +1814,14 @@ public final class MjpegServer {
             try {
                 if (k.equals("cx")) cx = Float.parseFloat(v);
                 else if (k.equals("cy")) cy = Float.parseFloat(v);
+                else if (k.equals("which")) which = ("r".equals(v) || "1".equals(v)) ? 1 : 0;
             } catch (NumberFormatException ignored) {
             }
         }
         cx = cx < -1f ? -1f : (cx > 1f ? 1f : cx);
         cy = cy < -1f ? -1f : (cy > 1f ? 1f : cy);
         float[] tuned = StickTuning.apply(cx, cy);
-        if (core != null && core.isReady()) core.setCirclePad(tuned[0], tuned[1]);
+        if (core != null && core.isReady()) core.setStick(which, tuned[0], tuned[1]);
         respond(out, "application/json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
     }
 

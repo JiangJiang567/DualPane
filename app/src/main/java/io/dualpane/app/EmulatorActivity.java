@@ -158,6 +158,9 @@ public class EmulatorActivity extends Activity {
     private static final int L = 1 << 9;
     private static final int X = 1 << 10;
     private static final int Y = 1 << 11;
+    /** 【0.1.307】PS1 多出来的两颗肩键：主机侧给 L2/R2，L3/R3（摇杆按下）只在副屏那套上给 */
+    private static final int L2 = 1 << 12;
+    private static final int R2 = 1 << 13;
 
     private String hintBase = "";
     private String baseHint = "";
@@ -705,6 +708,8 @@ public class EmulatorActivity extends Activity {
     private FrameLayout buildLandscapeKeys() {
         FrameLayout layer = new FrameLayout(this);
         boolean simple = padSimple;
+        // 【0.1.307】PS1：多一层肩键 + 左摇杆（DualShock）。单屏机种，纵向上有富余
+        boolean isPs1 = core instanceof Ps1Core;
 
         LinearLayout leftCol = new LinearLayout(this);
         leftCol.setOrientation(LinearLayout.VERTICAL);
@@ -718,6 +723,12 @@ public class EmulatorActivity extends Activity {
         if (!simple) {
             headRow.addView(reg("LP", makeKey("L", L, 40, 38, true), 0f),
                     colLp(dp(40), dp(38)));
+            if (isPs1) {
+                // PS1 的 L2：赛车刹车、格斗重拳都靠它，缺了等于少半个手柄
+                LinearLayout.LayoutParams l2Lp = new LinearLayout.LayoutParams(dp(40), dp(38));
+                l2Lp.leftMargin = dp(6);
+                headRow.addView(reg("L2P", makeKey("L2", L2, 40, 38, true), 0f), l2Lp);
+            }
         }
         // 掌机模式：切换上/下屏（两档都留，这是主机侧唯一的切屏入口）
         android.widget.Button swap = new android.widget.Button(this);
@@ -730,7 +741,8 @@ public class EmulatorActivity extends Activity {
         swapLp.leftMargin = dp(simple ? 0 : 8);
         headRow.addView(reg("swapP", swap, 0f), swapLp);
         leftCol.addView(headRow, colLp(0, dp(38)));
-        if (core instanceof Emulator3DS && !simple) {
+        // 【0.1.307】PS1 也有左摇杆：Ape Escape 这类只认 DualShock 的游戏，没有杆根本走不动
+        if ((core instanceof Emulator3DS || isPs1) && !simple) {
             StickView s = new StickView(this);
             sticks.add(s);
             reg("stickP", s, 0f);
@@ -767,6 +779,11 @@ public class EmulatorActivity extends Activity {
             sysS.addView(reg("mp.start", makeKey("Start", START, 56, 46, true), 0f), stLp);
             rightCol.addView(sysS, colLp(0, dp(46)));
         } else {
+            if (isPs1) {
+                // R2 单独一行压在 R 上面：右列已有 R / Select+Start / ABXY，横着塞会挤掉 ABXY
+                rightCol.addView(reg("R2P", makeKey("R2", R2, 40, 38, true), 0f),
+                        colLp(dp(40), dp(38)));
+            }
             rightCol.addView(reg("RP", makeKey("R", R, 40, 38, true), 0f), colLp(dp(40), dp(38)));
             LinearLayout sys = new LinearLayout(this);
             sys.setOrientation(LinearLayout.HORIZONTAL);

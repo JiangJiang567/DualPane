@@ -402,7 +402,9 @@ final class WebRtcBridge {
                 if (stickCore != null && stickCore.isReady()) {
                     float[] tuned = StickTuning.apply((float) obj.optDouble("x", 0),
                             (float) obj.optDouble("y", 0));
-                    stickCore.setCirclePad(tuned[0], tuned[1]);
+                    // 【0.1.307】PS1 两根杆：which=r 走右杆，其余按左杆（3DS 只有左杆）
+                    String which = obj.optString("which", "l");
+                    stickCore.setStick("r".equals(which) ? 1 : 0, tuned[0], tuned[1]);
                 }
                 return;
             }

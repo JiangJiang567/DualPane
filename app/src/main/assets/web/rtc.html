@@ -116,15 +116,20 @@
     bottom: calc(2vmin + var(--safeB)); display: flex; gap: 2.6vmin; pointer-events: auto; }
   /* 竖屏（3DS 那种上下屏）可用宽度只有 100vmin，三块并排会撞，按键收一档 */
   body.vert #pad { --k: clamp(42px, 7.8vmin, 84px); }
-  /* 摇杆：3DS 专属，压在十字上方（与主机端左列 [L]→摇杆→十字 同序）
+  /* 摇杆：3DS 一根、PS1 两根。左杆压在十字上方（与主机端左列 [L]→摇杆→十字 同序），
+     右杆压在 ABXY 上方对称位置。
      【0.1.252】原来写死 bottom:34vmin，横屏时 --k 变大、十字块长到 37vmin 高，
      摇杆就跟十字的「↑」压在一起（截图里 ↑ 有一半被深色圆盖住）。改成跟着 --k 算。 */
-  #stick { position: absolute; left: 3.4vmin; bottom: calc(2.4vmin + var(--safeB) + 3 * var(--k) + 6.6vmin);
+  #pad .stickwrap { position: absolute; bottom: calc(2.4vmin + var(--safeB) + 3 * var(--k) + 6.6vmin);
     width: 18vmin; height: 18vmin; border-radius: 50%; border: 1px solid #8FA6B8;
     background: rgba(27,33,41,.70); pointer-events: auto; touch-action: none; }
-  #knob { position: absolute; left: 50%; top: 50%; width: 8vmin; height: 8vmin;
+  #pad #stickL { left: 3.4vmin; }
+  #pad #stickR { right: 3.4vmin; }
+  #pad .knob { position: absolute; left: 50%; top: 50%; width: 8vmin; height: 8vmin;
     margin: -4vmin 0 0 -4vmin; border-radius: 50%; border: 1px solid #7CFF9B;
     background: rgba(124,255,155,.28); }
+  /* 【0.1.307】PS1 的 L2/R2/L3/R3：肩键区一排三颗，窄屏也放得下 */
+  #pad .pill.sm { width: calc(var(--k) * 1.12); font-size: calc(var(--k) * 0.18); }
   /* 【0.1.253】键盘/手柄遥控的焦点框：不用触屏也能看出选中了哪颗按钮 */
   .kbf { outline: 3px solid #F0C060; outline-offset: 2px; border-radius: 10px; }
 
@@ -309,14 +314,19 @@
   <div id="shoulders">
     <div>
       <button class="pill" data-bit="9">L</button>
+      <button class="pill sm" data-bit="12" data-only="ps1">L2</button>
+      <button class="pill sm" data-bit="14" data-only="ps1">L3</button>
       <button class="pill" data-bit="14" data-only="3ds">ZL</button>
     </div>
     <div>
       <button class="pill" data-bit="15" data-only="3ds">ZR</button>
+      <button class="pill sm" data-bit="15" data-only="ps1">R3</button>
+      <button class="pill sm" data-bit="13" data-only="ps1">R2</button>
       <button class="pill" data-bit="8">R</button>
     </div>
   </div>
-  <div id="stick" data-only="3ds"><div id="knob"></div></div>
+  <div id="stickL" class="stickwrap" data-only="analog"><div class="knob"></div></div>
+  <div id="stickR" class="stickwrap" data-only="ps1"><div class="knob"></div></div>
   <div class="col" id="dpad">
     <button data-bit="6" style="grid-area:1/2">▲</button>
     <button data-bit="5" style="grid-area:2/1">◀</button>
@@ -370,7 +380,7 @@
 
   // ---------- 屏幕源 ----------
   let TOP_SID = 'nds.top', BOT_SID = 'nds.bottom', TOUCH_SID = 'nds.bottom';
-  let is3ds = false, SCREEN_COUNT = 0;
+  let is3ds = false, isPs1 = false, SCREEN_COUNT = 0;
   // 【0.1.214】两块屏的真实像素尺寸，用于双屏时按同一倍率摆放
   let TOP_DIM = { w: 400, h: 240 }, BOT_DIM = { w: 320, h: 240 };
 
@@ -395,8 +405,16 @@
       const touch = list.find(function (s) { return s.touch; });
       TOUCH_SID = touch ? touch.sid : '';
       is3ds = /^3ds\./.test(TOP_SID);
-      document.querySelectorAll('[data-only="3ds"]').forEach(function (el) {
-        el.style.display = is3ds ? '' : 'none';
+      // 【0.1.307】PS1 单屏：sid 形如 ps1.screen。下屏那套按键按「双摇杆 + L2/R2/L3/R3」给，
+      // 和 3DS 的 ZL/ZR 用同一片掩码位号（14/15），但只有当前机种那几颗会显示出来。
+      isPs1 = /^ps1\./.test(TOP_SID);
+      document.querySelectorAll('[data-only]').forEach(function (el) {
+        const tok = el.getAttribute('data-only');
+        const on = tok === '3ds' ? is3ds
+          : tok === 'ps1' ? isPs1
+          : tok === 'analog' ? (is3ds || isPs1)   // 左摇杆：两家都用
+          : true;
+        el.style.display = on ? '' : 'none';
       });
       paintQuick();
     } catch (_) {}
@@ -627,7 +645,8 @@
       try { dc.send(JSON.stringify(o)); return; } catch (_) {}
     }
     if (o.t === 'key') post('/api/key', 'mask=' + o.m + '&cid=' + CID);
-    else if (o.t === 'stick') post('/api/stick', 'cx=' + o.x + '&cy=' + o.y + '&cid=' + CID);
+    else if (o.t === 'stick') post('/api/stick', 'cx=' + o.x + '&cy=' + o.y
+      + '&which=' + (o.which || 'l') + '&cid=' + CID);
     else if (o.t === 'touch' && TOUCH_SID) postTouch(o);
   }
 
@@ -1640,43 +1659,56 @@
     btn.addEventListener('pointerleave', up);
   });
 
-  const stick = document.getElementById('stick');
-  const knob = document.getElementById('knob');
-  let stickX = 0, stickY = 0, stickTimer = 0;
-
-  function stickMove(ev) {
-    // 手动旋转过之后坐标要反算，否则推的方向会偏 90°
-    const p = toLocal(ev.clientX, ev.clientY);
-    const r = Math.max(1, stick.clientWidth) / 2;
-    const cx = stick.offsetLeft + r, cy = stick.offsetTop + r;
-    let dx = (p.x - cx) / r;
-    let dy = (p.y - cy) / r;
-    const len = Math.hypot(dx, dy);
-    if (len > 1) { dx /= len; dy /= len; }
-    knob.style.transform = 'translate(' + (dx * r * 0.55) + 'px, ' + (dy * r * 0.55) + 'px)';
-    stickX = dx;
-    stickY = -dy;
-    sendInput({ t: 'stick', x: +stickX.toFixed(3), y: +stickY.toFixed(3) });
-  }
-  function stickEnd() {
-    stickX = 0; stickY = 0;
-    knob.style.transform = 'translate(0,0)';
-    sendInput({ t: 'stick', x: 0, y: 0 });
-    if (stickTimer) { clearInterval(stickTimer); stickTimer = 0; }
-  }
-  stick.addEventListener('pointerdown', function (ev) {
-    ev.preventDefault(); ev.stopPropagation();
-    try { stick.setPointerCapture(ev.pointerId); } catch (_) {}
-    stickMove(ev);
-    if (!stickTimer) {
-      stickTimer = setInterval(function () {
-        sendInput({ t: 'stick', x: +stickX.toFixed(3), y: +stickY.toFixed(3) });
-      }, 40);
+  /**
+   * 【0.1.307】摇杆做成两个：左杆（3DS / PS1 都用）+ 右杆（只有 PS1 的 DualShock 有）。
+   * which='l'|'r' 一起送到 /api/stick，主机按 which 决定喂内核哪根轴。
+   * 半径/圆心都用 getBoundingClientRect + toLocal 现算：手动转 90° 后 rect 跟着转，
+   * 只对两个点做同一套反算，圆心就不会偏掉。
+   */
+  function makeStick(el, which) {
+    if (!el) return;
+    const knob = el.querySelector('.knob');
+    let sx = 0, sy = 0, timer = 0;
+    function push() {
+      sendInput({ t: 'stick', x: +sx.toFixed(3), y: +sy.toFixed(3), which: which });
     }
-  });
-  stick.addEventListener('pointermove', function (ev) { if (ev.buttons) stickMove(ev); });
-  stick.addEventListener('pointerup', function (ev) { ev.stopPropagation(); stickEnd(); });
-  stick.addEventListener('pointercancel', stickEnd);
+    function move(ev) {
+      const rr = el.getBoundingClientRect();
+      if (!rr.width) return;
+      const c = toLocal(rr.left + rr.width / 2, rr.top + rr.height / 2);
+      const p = toLocal(ev.clientX, ev.clientY);
+      const r = Math.max(1, el.clientWidth) / 2;
+      let dx = (p.x - c.x) / r;
+      let dy = (p.y - c.y) / r;
+      const len = Math.hypot(dx, dy);
+      if (len > 1) { dx /= len; dy /= len; }
+      if (knob) knob.style.transform = 'translate(' + (dx * r * 0.55) + 'px, ' + (dy * r * 0.55) + 'px)';
+      sx = dx;
+      sy = -dy;              // 屏幕 y 向下，内核要「上为正」
+      push();
+    }
+    function end() {
+      sx = 0; sy = 0;
+      if (knob) knob.style.transform = 'translate(0,0)';
+      push();
+      if (timer) { clearInterval(timer); timer = 0; }
+    }
+    el.addEventListener('pointerdown', function (ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      try { el.setPointerCapture(ev.pointerId); } catch (_) {}
+      move(ev);
+      if (!timer) {
+        timer = setInterval(function () {
+          sendInput({ t: 'stick', x: +sx.toFixed(3), y: +sy.toFixed(3), which: which });
+        }, 40);
+      }
+    });
+    el.addEventListener('pointermove', function (ev) { if (ev.buttons) move(ev); });
+    el.addEventListener('pointerup', function (ev) { ev.stopPropagation(); end(); });
+    el.addEventListener('pointercancel', end);
+  }
+  makeStick(document.getElementById('stickL'), 'l');
+  makeStick(document.getElementById('stickR'), 'r');
 
   // ---------- 报到 ----------
   function hello() {

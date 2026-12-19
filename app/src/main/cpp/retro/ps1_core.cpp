@@ -165,10 +165,28 @@ static size_t audio_batch_cb_(const int16_t* data, size_t frames) {
 
 static void input_poll_cb_() {}
 
+// 【0.1.307】PS1 下屏虚拟摇杆：左右各一根轴，存 libretro 约定值（X 右为正、Y 下为正，-32768..32767）。
+// 网页/Android 侧送的是 -1..1（右/上为正），nativeSetStick 里换算，这里只管发。
+static std::atomic<int> g_stick_x[2] = {{0}, {0}};
+static std::atomic<int> g_stick_y[2] = {{0}, {0}};
+
 // 位序与 Java InputMapping 完全一致：A=1 B=2 SELECT=4 START=8 RIGHT=16 LEFT=32 UP=64 DOWN=128
-// R=256 L=512 X=1024 Y=2048
+// R=256 L=512 X=1024 Y=2048 L2=4096 R2=8192 L3=16384 R3=32768
 static int16_t input_state_cb_(unsigned port, unsigned device, unsigned index, unsigned id) {
-    if (port > 1 || device != RETRO_DEVICE_JOYPAD) return 0;
+    if (port > 1) return 0;
+
+    // 摇杆走单独的 device 类型（PCSX 只在 ANALOGJOY/ANALOGPAD 下才读这两根轴）
+    if (device == RETRO_DEVICE_ANALOG) {
+        int idx;
+        if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) idx = 0;
+        else if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) idx = 1;
+        else return 0;
+        if (id == RETRO_DEVICE_ID_ANALOG_X) return (int16_t) g_stick_x[idx].load(std::memory_order_relaxed);
+        if (id == RETRO_DEVICE_ID_ANALOG_Y) return (int16_t) g_stick_y[idx].load(std::memory_order_relaxed);
+        return 0;
+    }
+
+    if (device != RETRO_DEVICE_JOYPAD) return 0;
     int mask = g_keys[port].load(std::memory_order_relaxed);
     bool pressed = false;
     switch (id) {
@@ -184,6 +202,10 @@ static int16_t input_state_cb_(unsigned port, unsigned device, unsigned index, u
         case RETRO_DEVICE_ID_JOYPAD_L:      pressed = (mask & 512) != 0; break;
         case RETRO_DEVICE_ID_JOYPAD_X:      pressed = (mask & 1024) != 0; break;
         case RETRO_DEVICE_ID_JOYPAD_Y:      pressed = (mask & 2048) != 0; break;
+        case RETRO_DEVICE_ID_JOYPAD_L2:     pressed = (mask & (1 << 12)) != 0; break;
+        case RETRO_DEVICE_ID_JOYPAD_R2:     pressed = (mask & (1 << 13)) != 0; break;
+        case RETRO_DEVICE_ID_JOYPAD_L3:     pressed = (mask & (1 << 14)) != 0; break;
+        case RETRO_DEVICE_ID_JOYPAD_R3:     pressed = (mask & (1 << 15)) != 0; break;
         default: return 0;
     }
     return pressed ? 1 : 0;
@@ -219,14 +241,21 @@ Java_io_dualpane_app_Ps1Core_nativeLoad(JNIEnv* env, jclass, jstring path, jstri
         retro_init();
         g_inited = true;
     }
-    // 每个端口都挂标准手柄：FCEUmm 支持 P1/P2，插 4 人分插时还能再挂 P3/P4
-    retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+    // 【0.1.307】P1 挂 DualShock（= PSE_ANALOG 的 dualshock 子类，编码与 pcsx 的
+    // RETRO_DEVICE_PSE_DUALSHOCK 完全一致：((2+1)<<8)|RETRO_DEVICE_ANALOG）。
+    // 为什么必须挂它：PCSX 只在 ANALOGJOY/ANALOGPAD 两种 pad 类型下才读左右摇杆，
+    // 且 set_controller_port_device 的 switch 里没有裸 RETRO_DEVICE_ANALOG —— 传错等于直接
+    // 把 P1 设成 NONE（手柄全哑）。P2~P4 保持普通手柄。
+    retro_set_controller_port_device(0, (unsigned) (((2 + 1) << RETRO_DEVICE_TYPE_SHIFT)
+                                                    | RETRO_DEVICE_ANALOG));
     retro_set_controller_port_device(1, RETRO_DEVICE_JOYPAD);
     retro_set_controller_port_device(2, RETRO_DEVICE_JOYPAD);
     retro_set_controller_port_device(3, RETRO_DEVICE_JOYPAD);
 
     g_keys[0] = 0;
     g_keys[1] = 0;
+    g_stick_x[0] = 0; g_stick_y[0] = 0;
+    g_stick_x[1] = 0; g_stick_y[1] = 0;
     g_frames = 0;
     {
         std::lock_guard<std::mutex> lk(g_audio_mu);
@@ -305,6 +334,19 @@ JNIEXPORT void JNICALL
 Java_io_dualpane_app_Ps1Core_nativeSetKeys(JNIEnv*, jclass, jint port, jint mask) {
     if (port < 0 || port > 1) return;
     g_keys[port] = mask;
+}
+
+/**
+ * 【0.1.307】摇杆：x/y 取 -1..1（右/上为正，和网页、主机 StickView 同一套语义）。
+ * libretro 那边是 int16 全域 + 「Y 下为正」，所以 Y 要取反；超出 1 的输入直接夹住。
+ */
+JNIEXPORT void JNICALL
+Java_io_dualpane_app_Ps1Core_nativeSetStick(JNIEnv*, jclass, jint idx, jfloat x, jfloat y) {
+    if (idx < 0 || idx > 1) return;
+    if (x < -1.f) x = -1.f; else if (x > 1.f) x = 1.f;
+    if (y < -1.f) y = -1.f; else if (y > 1.f) y = 1.f;
+    g_stick_x[idx] = (int) (x * 32767.f);
+    g_stick_y[idx] = (int) (-y * 32767.f);
 }
 
 JNIEXPORT jint JNICALL

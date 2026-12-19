@@ -230,6 +230,14 @@ public interface CoreSource {
     /** 摇杆：x/y 归一化到 -1..1（右/上为正）。NDS 没有摇杆，默认忽略。 */
     default void setCirclePad(float x, float y) {}
 
+    /**
+     * 【0.1.307】双摇杆内核的第二根轴：index 0 = 左（等同 setCirclePad），1 = 右。
+     * 只有 PS1 这种真有两根模拟杆的内核会用到；其余内核默认把 1 当噪声忽略。
+     */
+    default void setStick(int index, float x, float y) {
+        if (index == 0) setCirclePad(x, y);
+    }
+
     /** 读音频（交错立体声），返回帧数；没有音频的内核返回 0。 */
     int readAudio(short[] out, int maxFrames);
 

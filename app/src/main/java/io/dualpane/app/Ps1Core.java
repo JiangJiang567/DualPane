@@ -88,6 +88,14 @@ final class Ps1Core implements CoreSource {
 
     @Override public void setKeyMask(int mask) { nativeSetKeys(0, mask); }
 
+    /**
+     * 【0.1.307】PS1 有真·双模拟杆（DualShock）：0 = 左杆，1 = 右杆。
+     * 副屏 /api/stick?which=r、主机右杆都走这里；值域 -1..1，右/上为正（native 里换成 libretro 的 int16）。
+     */
+    @Override public void setStick(int index, float x, float y) { nativeSetStick(index, x, y); }
+
+    @Override public void setCirclePad(float x, float y) { nativeSetStick(0, x, y); }
+
     /** 0.1.138：P2 端口。NES 双打靠这个，P3/P4 留给以后接四分插。 */
     @Override public void setKeyMaskFor(int port, int mask) { nativeSetKeys(port, mask); }
 
@@ -141,6 +149,7 @@ final class Ps1Core implements CoreSource {
     private static native boolean nativeCopyFrame(short[] dst);
     private static native int nativeReadAudio(short[] out, int maxFrames);
     private static native void nativeSetKeys(int port, int mask);
+    private static native void nativeSetStick(int index, float x, float y);
     private static native int nativeFrameIndex();
     private static native int nativeSampleRate();
     private static native void nativeReset();
