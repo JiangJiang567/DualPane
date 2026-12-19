@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="format-detection" content="telephone=no">
 <title>DualPane 副屏 · 兼容版</title>
+<link rel="stylesheet" href="/asset/theme.css">
 <style>
   /* 【#174】纯 ES5 + 老 WebKit 能吃的最小 CSS：不用 flex、不用 grid、不用 vmin、不用 gap、
      不用 aspect-ratio。坐标全靠 JS 绝对定位算，Safari 5.1 那一代也不会错位。
@@ -104,13 +105,13 @@
   #padlayer { display: none; position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: #08090B; }
   body.pad #padlayer { display: block; }
   body.pad #stage { display: none; }
-  #padlayer .pb { position: absolute; border: 1px solid #3B4654; border-radius: 14px; background: #161B21;
-    color: #E8F0F8; font: 700 20px/1 sans-serif; text-align: center; z-index: 3; }
-  #padlayer .pb.on { background: #1C3A28; border-color: #7CFF9B; color: #CFFFE0; }
+  #padlayer .pb { position: absolute; border-radius: 14px;
+    font: 700 20px/1 sans-serif; text-align: center; z-index: 3; }
   #padlayer .dp, #padlayer .ab { position: absolute; bottom: 15%; width: 36%; height: 42%; }
   #padlayer .dp { left: 4%; }
   #padlayer .ab { right: 4%; }
   #padlayer .dp .pb, #padlayer .ab .pb { width: 31%; height: 31%; }
+  #padlayer .hub { position: absolute; left: 34.5%; top: 34.5%; width: 31%; height: 31%; z-index: 2; }
   #padlayer .dp .u { left: 34.5%; top: 0; }
   #padlayer .dp .l { left: 0; top: 34.5%; }
   #padlayer .dp .r { left: 69%; top: 34.5%; }
@@ -135,8 +136,7 @@
   /* 顶部状态条：手柄档时把「席位 / 档位」这两件最常改的事放到手边，不用去开菜单球 */
   #padlayer #phud { position: absolute; left: 0; top: 30%; width: 100%; height: 9%; text-align: center; z-index: 5; }
   #padlayer #phud .chip { display: inline-block; height: 100%; padding: 0 16px; margin: 0 5px;
-    border: 1px solid #3B4654; border-radius: 12px; background: rgba(22,27,33,.9); color: #C9D4E2; font-size: 15px; }
-  #padlayer #phud .chip.on { border-color: #FFC46B; color: #FFE7BF; }
+    border-radius: 12px; font-size: 15px; }
   body.pad.tall #padlayer #phud { top: 26%; height: 7%; }
   /* 竖屏（手机竖着当手柄）：上下空间多，把两个方向区拉宽、往上提，肩键收窄一点 */
   body.pad.tall #padlayer .dp, body.pad.tall #padlayer .ab { width: 44%; height: 30%; bottom: 15%; }
@@ -153,11 +153,9 @@
   #padlayer #pstick { position: absolute; left: 50%; margin-left: -7%; bottom: 17%; width: 14%;
     height: 0; padding-bottom: 14%; border-radius: 50%; border: 1px solid #2E3742; background: rgba(20,24,30,.55); z-index: 4; }
   #padlayer #pk { position: absolute; left: 50%; top: 50%; width: 44%; height: 44%; margin: -22% 0 0 -22%;
-    border-radius: 50%; border: 1px solid #7CFF9B; background: rgba(124,255,155,.22); }
+    border-radius: 50%; }
   body.pad.tall #padlayer #pstick { bottom: 47%; width: 24%; margin-left: -12%; padding-bottom: 24%; }
-  body.padnav #padlayer #pstick { border-color: #6B552E; }
   /* 菜单档：dpad / A / B 推的是界面焦点，不是内核按键 —— 描边转琥珀色，一眼分得清 */
-  body.padnav #padlayer .dp .pb, body.padnav #padlayer .a, body.padnav #padlayer .b { border-color: #FFC46B; color: #FFE7BF; }
 
 </style>
 </head>
@@ -212,6 +210,7 @@
   <div class="pb sh2 l" data-bit="4096">L2</div>
   <div class="pb sh2 r" data-bit="8192">R2</div>
   <div class="dp">
+    <div class="hub"></div>
     <div class="pb u" data-bit="64">▲</div>
     <div class="pb l" data-bit="32">◀</div>
     <div class="pb r" data-bit="16">▶</div>
@@ -731,6 +730,36 @@
   function sizePad() {
     if (!padOn) return;
     var layer = document.getElementById('padlayer');
+    // 0.1.312：老内核按百分比排版，宽高比一变按键就成扁长方形（568×320 上实测 63×41）。
+    // 这里改成按短边算正方形：dp/ad 容器定成 side×side，里面的键 31% 就必然是方的。
+    var v = vp();
+    var tall = (v.h > v.w * 1.05);
+    // 肩键 / 系统键：百分比高度在矮屏上只有 26px，给个下限，免得点不中
+    var baseH = Math.round(tall ? Math.max(40, v.h * 0.085) : Math.max(34, v.h * 0.12));
+    var side = Math.round(tall ? Math.min(v.w * 0.46, v.h * 0.28)
+                              : Math.min(v.w * 0.32, v.h * 0.56));
+    var dpEl = document.querySelector('#padlayer .dp');
+    var abEl = document.querySelector('#padlayer .ab');
+    if (dpEl && abEl) {
+      dpEl.style.width = side + 'px'; dpEl.style.height = side + 'px';
+      abEl.style.width = side + 'px'; abEl.style.height = side + 'px';
+      dpEl.style.left = Math.round(v.w * (tall ? 0.03 : 0.045)) + 'px';
+      abEl.style.right = Math.round(v.w * (tall ? 0.03 : 0.045)) + 'px';
+      // 横屏底部要给 L3/R3 留位置：底边 = 边距 + 系统键高 + 缝，否则小屏上会和 ▼ / B 咬住
+      var bottom = tall
+        ? Math.round(v.h * 0.15)
+        : Math.round(v.h * 0.05) + Math.round(baseH * 0.86) + 8;
+      dpEl.style.bottom = bottom + 'px';
+      abEl.style.bottom = bottom + 'px';
+    }
+    (function () {
+      var groups = [['.sh', 1], ['.sh2', 0.86], ['.mid', 0.86], ['.snap', 0.86]];
+      for (var g = 0; g < groups.length; g++) {
+        var a = document.querySelectorAll('#padlayer ' + groups[g][0]);
+        var hh = Math.round(baseH * groups[g][1]);
+        for (var i = 0; i < a.length; i++) a[i].style.height = hh + 'px';
+      }
+    })();
     var bs = layer.getElementsByTagName('div');
     for (var i = 0; i < bs.length; i++) {
       var el = bs[i];

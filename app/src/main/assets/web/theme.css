@@ -1,0 +1,111 @@
+/* DualPane 副屏按键主题（0.1.312）
+   三处按键共用一份配色与按下反馈：
+     · pad.html        现代虚拟手柄（叠在画面上）
+     · pad-legacy      老设备手柄层（WebKit 534 / Presto）
+     · keypad.html     零 JS 的主机菜单遥控清单
+   老内核没有 CSS 变量，这里全部写死纯色；层次只靠 1px 内高光 + 2px 底影，
+   不用渐变、不用模糊、不用滤镜，避免老设备每次按下都整块重绘。 */
+
+/* ---------- 常态：面 / 边 / 字 ---------- */
+.btn,
+.kbtn,
+#padlayer .pb,
+.b {
+  border: 1px solid #3B4654;
+  background: #161B21;
+  color: #E8F0F8;
+  -webkit-box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 2px 0 #0B0E12;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 2px 0 #0B0E12;
+  -webkit-tap-highlight-color: rgba(0,0,0,0);
+}
+
+/* ---------- 按下：手柄档、清单页点按、页内 .on 全部同一套绿 ---------- */
+.btn.pressed,
+.btn:active,
+.kbtn.pressed,
+.kbtn:active,
+#padlayer .pb.on,
+#padlayer .pb:active,
+.b:active,
+.b.on {
+  background: #1C3A28;
+  border-color: #7CFF9B;
+  color: #CFFFE0;
+  -webkit-box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 1px 0 #0B0E12;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 1px 0 #0B0E12;
+}
+
+/* ---------- 菜单档：只推主机界面焦点、不进内核，用琥珀色和「真按键」区分 ---------- */
+body.menu #dpad .btn,
+body.menu #abxy .a,
+body.menu #abxy .b,
+body.padnav #padlayer .dp .pb,
+body.padnav #padlayer .ab .a,
+body.padnav #padlayer .ab .b,
+body.padnav #padlayer .hchip {
+  border-color: #FFC46B;
+  color: #FFE7BF;
+}
+
+body.menu #stick,
+body.padnav #padlayer #pstick {
+  border-color: #6B552E;
+}
+
+/* ---------- 摇杆内点：现代页和兼容页同一个绿 ---------- */
+#knob,
+#padlayer #pk {
+  border: 1px solid #7CFF9B;
+  background: rgba(124,255,155,.22);
+}
+
+/* ---------- 十字底盘：填掉 3×3 里的空格，让方向键看起来是一块十字而不是四块散砖 ---------- */
+.hub {
+  border: 1px solid #262F3A;
+  background: #101519;
+  border-radius: 10px;
+  -webkit-box-shadow: inset 0 1px 2px rgba(0,0,0,.5);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,.5);
+}
+
+/* ---------- 顶部小胶囊（席位 / 档位 / 菜单钮）：同一套面和边，不做底影 ---------- */
+.hchip,
+#slot button,
+#menuBtn {
+  border: 1px solid #3B4654;
+  background: #14181E;
+  color: #C9D4E2;
+  -webkit-box-shadow: none;
+  box-shadow: none;
+  -webkit-tap-highlight-color: rgba(0,0,0,0);
+}
+
+.hchip.on,
+#slot button.on {
+  border-color: #7CFF9B;
+  color: #7CFF9B;
+}
+
+/* pad-legacy 顶部状态条的胶囊（class 名沿用 chip） */
+#padlayer #phud .chip {
+  border: 1px solid #3B4654;
+  background: #14181E;
+  color: #C9D4E2;
+  -webkit-box-shadow: none;
+  box-shadow: none;
+}
+
+#padlayer #phud .chip.on {
+  border-color: #FFC46B;
+  color: #FFE7BF;
+}
+
+#slot button#menuBtn.on {
+  border-color: #FFC46B;
+  color: #FFC46B;
+}
+
+/* ---------- 清单页的掩码小字：只做信息，不抢主标签 ---------- */
+.b small {
+  color: #8B98A5;
+}

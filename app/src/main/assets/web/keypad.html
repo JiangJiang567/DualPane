@@ -16,6 +16,7 @@
   一样回 meta refresh 0 的空页，于是主机菜单遥控也变成一串 <a href="/api/nav?k=...">，
   整页仍然零 JS，老内核一样能操作主机菜单。
 -->
+<link rel="stylesheet" href="/asset/theme.css">
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -25,18 +26,22 @@
   }
   h1 { font-size: 16px; margin: 0 0 10px; color: #8B98A5; font-weight: 600; }
   a { text-decoration: none; }
-  .grid { display: flex; flex-wrap: wrap; gap: 10px; }
-  .col { flex: 1 1 220px; min-width: 200px; }
+  /* 0.1.312：原来靠 flex 分栏，WebKit 534 / Presto 上不退化成并排而是各占一行。
+     改成 inline-block + 百分比宽，老内核也是规整的两栏 / 三列。 */
+  .grid { font-size: 0; }
+  .col { display: inline-block; vertical-align: top; width: 49%; margin: 0 1% 12px 0; font-size: 17px; }
   .dpad { width: 100%; max-width: 300px; margin: 0 auto; }
   .dpad table { width: 100%; border-collapse: separate; border-spacing: 8px; }
   .dpad td { width: 33.3%; }
   .b {
-    display: block; padding: 16px 8px; text-align: center; border-radius: 12px;
-    background: #171C23; border: 1px solid #2A3340; color: #E6EDF3; font-size: 18px;
+    display: block; padding: 16px 8px; text-align: center; border-radius: 12px; font-size: 18px;
   }
-  .b.act { background: #1B2430; }
-  .b.on { background: #23303F; border-color: #3C7FD6; }
-  .b small { display: block; font-size: 11px; color: #8B98A5; font-weight: 500; margin-top: 2px; }
+  /* 动作键：一行三颗，等宽 */
+  .grid .b { display: inline-block; width: 31.5%; margin: 0 1.5% 10px 0; vertical-align: top; font-size: 17px; }
+  .dpad .b { width: 100%; margin: 0; font-size: 17px; }
+  .b small { display: block; font-size: 11px; font-weight: 500; margin-top: 2px; }
+  @media (max-width: 560px) { .col { width: 100%; margin-right: 0; } }
+  @media (max-width: 380px) { .grid .b { width: 48%; } }
   .gap { visibility: hidden; }
   .foot { margin-top: 16px; font-size: 12px; font-weight: 500; color: #8B98A5; line-height: 1.7; }
   .foot a { color: #7CB7F5; }
@@ -51,7 +56,7 @@
       <tr><td></td><td><a class="b" href="/api/tap?m=64">▲<small>上</small></a></td><td></td></tr>
       <tr>
         <td><a class="b" href="/api/tap?m=32">◀<small>左</small></a></td>
-        <td><a class="b on" href="/api/tap?m=1">OK<small>A</small></a></td>
+        <td><a class="b" href="/api/tap?m=1">OK<small>A</small></a></td>
         <td><a class="b" href="/api/tap?m=16">▶<small>右</small></a></td>
       </tr>
       <tr><td></td><td><a class="b" href="/api/tap?m=128">▼<small>下</small></a></td><td></td></tr>
@@ -84,7 +89,7 @@
       <tr><td></td><td><a class="b" href="/api/nav?k=up">▲<small>焦点上移</small></a></td><td></td></tr>
       <tr>
         <td><a class="b" href="/api/nav?k=left">◀<small>左</small></a></td>
-        <td><a class="b on" href="/api/nav?k=ok">OK<small>确认</small></a></td>
+        <td><a class="b" href="/api/nav?k=ok">OK<small>确认</small></a></td>
         <td><a class="b" href="/api/nav?k=right">▶<small>右</small></a></td>
       </tr>
       <tr><td></td><td><a class="b" href="/api/nav?k=down">▼<small>焦点下移</small></a></td><td></td></tr>

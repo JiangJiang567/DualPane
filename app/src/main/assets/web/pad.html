@@ -4,29 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
 <title>DualPane 虚拟手柄</title>
+<link rel="stylesheet" href="/asset/theme.css">
 <style>
   html, body { margin: 0; height: 100%; background: #08090B; overflow: hidden;
     -webkit-user-select: none; user-select: none; touch-action: none;
     font: 14px/1.4 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
   #hud { position: fixed; left: 10px; top: 8px; color: #7CFF9B; font: 12px monospace; opacity: .8; }
   #slot { position: fixed; right: 10px; top: 8px; display: flex; gap: 6px; z-index: 5; }
-  #slot button { padding: 6px 10px; border-radius: 8px; border: 1px solid #3a4450;
-    background: rgba(20,24,28,.9); color: #CFE; font: 12px monospace; }
-  #slot button.on { border-color: #7CFF9B; color: #7CFF9B; }
+  #slot button { padding: 6px 10px; border-radius: 8px; font: 12px monospace; }
   /* 【0.1.309】菜单模式：dpad / AB 改成推主机界面焦点，配色换成琥珀色，一眼能看出没在发内核键 */
-  #slot button#menuBtn.on { border-color: #FFC46B; color: #FFC46B; }
-  body.menu #dpad .btn, body.menu #abxy .a, body.menu #abxy .b { border-color: #FFC46B; color: #FFE7BF; }
-  body.menu #stick { border-color: #6B552E; }
   .pad { position: fixed; display: grid; gap: 10px; }
-  .btn { display: flex; align-items: center; justify-content: center;
-    border-radius: 16px; border: 1px solid #3B4654; color: #E8F0F8;
-    background: radial-gradient(circle at 30% 25%, #2A333D, #161B21);
-    box-shadow: 0 2px 0 #0B0E12; touch-action: none; }
-  .btn.pressed { background: radial-gradient(circle at 30% 25%, #3A6E4F, #1C3A28);
-    border-color: #7CFF9B; color: #CFFFE0; transform: translateY(1px); }
-  /* 十字键 */
+  .btn { display: flex; align-items: center; justify-content: center; touch-action: none; }
+  .btn.pressed { transform: translateY(1px); }
+  /* 十字键 / ABXY：按短边自适应，小屏不挤成一坨、平板不过分大 */
   #dpad { left: 18px; bottom: 42px; grid-template-columns: repeat(3, 76px); grid-template-rows: repeat(3, 76px); }
   #dpad .btn { border-radius: 14px; font-size: 22px; }
+  #dpad .hub { grid-area: 2 / 2; }
   #dpad .up { grid-area: 1 / 2; }
   #dpad .left { grid-area: 2 / 1; }
   #dpad .right { grid-area: 2 / 3; }
@@ -38,13 +31,22 @@
   #abxy .y { grid-area: 2 / 1; }
   #abxy .a { grid-area: 2 / 3; }
   #abxy .b { grid-area: 3 / 2; }
-  /* 肩键 */
-  #shoulders { position: fixed; left: 0; right: 0; top: 52px; display: flex;
+  /* 十字键 / ABXY：按短边自适应，小屏不挤成一坨、平板不过分大 */
+  @supports (width: min(1px, 2px)) {
+    #dpad, #abxy {
+      grid-template-columns: repeat(3, min(17vmin, 84px));
+      grid-template-rows: repeat(3, min(17vmin, 84px));
+    }
+  }
+  /* 肩键：L/R 一行、L2/R2 紧跟其下，拇指上探两格都够得着（0.1.312 补 L2/R2） */
+  #shoulders { position: fixed; left: 0; right: 0; top: 50px; display: flex;
     justify-content: space-between; padding: 0 18px; }
-  #shoulders .btn { width: 110px; height: 46px; border-radius: 12px; font-size: 15px; }
-  /* 中键 */
-  #mid { position: fixed; left: 50%; transform: translateX(-50%); bottom: 34px; display: flex; gap: 14px; }
-  #mid .btn { width: 96px; height: 40px; border-radius: 20px; font-size: 12px; letter-spacing: 1px; }
+  #shoulders .side { display: flex; flex-direction: column; gap: 8px; }
+  #shoulders .btn { width: 110px; height: 40px; border-radius: 12px; font-size: 14px; }
+  /* 中键：SELECT/START 居中，L3/R3 贴在最外两侧当摇杆按压 */
+  #mid { position: fixed; left: 50%; transform: translateX(-50%); bottom: 34px; display: flex; gap: 12px; }
+  #mid .btn { width: 92px; height: 40px; border-radius: 20px; font-size: 12px; letter-spacing: 1px; }
+  #mid .btn.aux { width: 68px; font-size: 11px; letter-spacing: 0; }
   /* 摇杆：滑动区 */
   #stick { position: fixed; left: 50%; transform: translateX(-50%); bottom: 96px;
     width: 150px; height: 150px; border-radius: 50%; border: 1px solid #2E3742;
@@ -67,13 +69,20 @@
 </div>
 
 <div id="shoulders">
-  <div class="btn" data-bit="512">L</div>
-  <div class="btn" data-bit="256">R</div>
+  <div class="side">
+    <div class="btn" data-bit="512">L</div>
+    <div class="btn" data-bit="4096">L2</div>
+  </div>
+  <div class="side">
+    <div class="btn" data-bit="256">R</div>
+    <div class="btn" data-bit="8192">R2</div>
+  </div>
 </div>
 
 <div class="pad" id="dpad">
   <div class="btn up" data-bit="64">▲</div>
   <div class="btn left" data-bit="32">◀</div>
+  <div class="hub"></div>
   <div class="btn right" data-bit="16">▶</div>
   <div class="btn down" data-bit="128">▼</div>
 </div>
@@ -88,8 +97,10 @@
 </div>
 
 <div id="mid">
+  <div class="btn aux" data-bit="16384">L3</div>
   <div class="btn" data-bit="4">SELECT</div>
   <div class="btn" data-bit="8">START</div>
+  <div class="btn aux" data-bit="32768">R3</div>
 </div>
 
 <div id="toast"></div>
