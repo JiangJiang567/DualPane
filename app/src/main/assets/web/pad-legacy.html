@@ -149,6 +149,7 @@
     <button class="m" id="mFull">全屏</button>
     <button class="m" id="mRe">重连</button>
   </div>
+  <div class="row" style="color:#6f8496;font-size:11px;border-bottom:0">快捷键：1 并排 · 2 上屏 · 3 下屏 · 0 按键（默认单屏、按键关）</div>
 </div>
 
 <div id="stage">
@@ -196,8 +197,10 @@
 
   var CID = 'lg' + Math.floor(Math.random() * 1e9).toString(36);
   // 显式 query 优先，其次记忆，最后默认
-  var layout = Q.layout || PREF.layout || 'both';       // both | top | bottom
-  var showPad = Q.pad !== undefined ? Q.pad !== '0' : PREF.pad !== 0;
+  // 【0.1.308】老设备默认「单屏 + 不开按键」：屏幕小、按键一铺画面就只剩一条，
+  // 想看双屏或要按键点一下菜单（或按 1/0）就行，之后按记忆走。
+  var layout = Q.layout || PREF.layout || 'top';        // both | top | bottom
+  var showPad = Q.pad !== undefined ? Q.pad !== '0' : PREF.pad === 1;
   var maxFps = parseInt(Q.fps, 10) || 0;
   var qg = (PREF.qg === 0 || PREF.qg === 1 || PREF.qg === 2) ? PREF.qg : -1;
   // 【0.1.308】横竖屏：auto = 竖屏窗口自动侧转成横屏（老设备默认走这条），
@@ -413,11 +416,13 @@
 
   // ---------- 布局 ----------
   // 【0.1.291】单屏机种（GBA/FC 之类）默认只显示上屏，双屏默认并排。
+  // 【0.1.308】默认改成「只看上屏」：老设备屏小，双屏并排两边都糊；要看双屏按 1 或点菜单。
   // 显式给了 ?layout= 或记忆里有偏好就不猜；主机 stub（还没载 ROM）也不猜，等它载入。
   function autoLayout() {
     if (Q.layout || PREF.layout) return;
     getJson('/api/screens', function (s) {
       if (!s || s.stub || !s.screens) return;
+      // 单屏机种仍然钉在「只看上屏」；双屏机种保持默认（现在是 top），不再自动改回并排
       if (s.screens.length <= 1 && layout !== 'top') {
         layout = 'top';
         syncLayoutUI();
@@ -645,7 +650,21 @@
 
   // ---------- 键盘（桌面浏览器 / 带键盘的老设备也能玩，方便在 PC 上先验这条链路） ----------
   var KEYMAP = { 65: 0, 66: 1, 88: 10, 89: 11, 38: 6, 40: 7, 37: 5, 39: 4, 81: 9, 87: 8, 13: 3, 16: 2 };
+  // 【0.1.308】快捷键（数字键在 KEYMAP 里没被占用）：1 并排 / 2 只看上屏 / 3 只看下屏 / 0 按键开·关
+  // 不用 Tab 循环：老浏览器里 Tab 是焦点跳转，抢不过浏览器自己。
+  var HOTKEY = { 49: 'both', 50: 'top', 51: 'bottom' };
   document.onkeydown = function (e) {
+    if (HOTKEY[e.keyCode] || e.keyCode === 48) {
+      if (e.preventDefault) e.preventDefault();
+      if (e.keyCode === 48) {
+        showPad = !showPad;
+        markTool(); layoutNow(); savePref();
+      } else {
+        layout = HOTKEY[e.keyCode];
+        syncLayoutUI(); layoutNow(); savePref();
+      }
+      return;
+    }
     var b = KEYMAP[e.keyCode];
     if (b === undefined) return;
     if (e.preventDefault) e.preventDefault();
