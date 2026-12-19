@@ -4498,12 +4498,14 @@ public class MainActivity extends Activity {
                 "完整页 · WebRTC / MJPEG",
                 "兼容版 · 双屏 MJPEG",
                 "兼容版 · 慢速单帧",
+                "兼容版 · 纯手柄（老设备）",
                 "虚拟手柄（无画面）",
                 "按键遥控（无触屏机）",
                 "看一眼（低帧镜像）"
         };
         final String[] paths = {
-                "/pick", "/", "/rtc-page", "/pad-legacy", "/pad-legacy?slow=1", "/pad-page", "/keypad", "/peek"
+                "/pick", "/", "/rtc-page", "/pad-legacy", "/pad-legacy?slow=1", "/pad-legacy?pad=1",
+                "/pad-page", "/keypad", "/peek"
         };
         final String[] notes = {
                 "纯 HTML 菜单页（零 JS）：副屏在自己那端点一下选页，选过会记住；主机认不出的设备会自动落这页",
@@ -4511,6 +4513,7 @@ public class MainActivity extends Activity {
                 "rtc.html 一套页面，☰ 里切 WebRTC / MJPEG，新设备首选，60fps 低延迟",
                 "老浏览器专用（IE / 旧 Edge / WP / 老安卓 / 老 Safari / Wii U）",
                 "一帧一帧拉、最省流量：卡顿、花屏、被当成掉线时走这条",
+                "老浏览器整屏当手柄（不拉流、不占带宽）：D-Pad / ABXY / L R / SELECT START，菜单里可切 P1–P4 与菜单档",
                 "只有画面开关和手柄，副屏自己当手柄用",
                 "零 JS 的按键页，S60 按键机 / 电视遥控器也点得动",
                 "低帧镜像，手机上只想瞄一眼时用，省电"

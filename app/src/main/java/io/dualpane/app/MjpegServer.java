@@ -2575,7 +2575,7 @@ public final class MjpegServer {
      * 只认这张表，别的一律按 0 处理——既省得解析 URL 编码，也顺手堵掉开放重定向。
      */
     private static final String[] PICK_PATHS = {
-            "/", "/rtc-page", "/pad-legacy", "/pad-legacy?slow=1", "/pad-page", "/keypad", "/peek"
+            "/", "/rtc-page", "/pad-legacy", "/pad-legacy?slow=1", "/pad-legacy?pad=1", "/pad-page", "/keypad", "/peek"
     };
 
     /** cookie 里取一个键；没有返回 null */

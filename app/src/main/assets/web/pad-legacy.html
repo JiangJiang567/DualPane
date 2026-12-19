@@ -97,9 +97,45 @@
 
   #msg { position: absolute; left: 10px; right: 10px; top: 44%; text-align: center;
     color: #7e94a6; font-size: 13px; line-height: 1.6; display: none; }
-  /* ---------- 按键层已移除（0.1.309）----------
-     老设备只做「画面 + 触摸」这一件事：兼容版不再画虚拟按键，画面上一个键都没有，
-     画面吃满整屏。按键需求交给 app 副屏模式（keypad.html）或实体手柄。 */
+  /* ---------- 按键层（0.1.309 移除，0.1.310 以「纯手柄模式」回归）----------
+     兼容版默认仍然只有「画面 + 触摸」，画面上不叠任何键，画面吃满整屏。
+     ?pad=1 或者菜单里点「手柄」，整屏换成虚拟手柄（没有画面）：dpad / ABXY / L R / SELECT START。
+     这样一台老设备可以二选一：要么看画面（触摸），要么纯当手柄——同一页，不新增页面。 */
+  #padlayer { display: none; position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: #08090B; }
+  body.pad #padlayer { display: block; }
+  body.pad #stage { display: none; }
+  #padlayer .pb { position: absolute; border: 1px solid #3B4654; border-radius: 14px; background: #161B21;
+    color: #E8F0F8; font: 700 20px/1 sans-serif; text-align: center; z-index: 3; }
+  #padlayer .pb.on { background: #1C3A28; border-color: #7CFF9B; color: #CFFFE0; }
+  #padlayer .dp, #padlayer .ab { position: absolute; bottom: 7%; width: 38%; height: 42%; }
+  #padlayer .dp { left: 6%; }
+  #padlayer .ab { right: 6%; }
+  #padlayer .dp .pb, #padlayer .ab .pb { width: 31%; height: 31%; }
+  #padlayer .dp .u { left: 34.5%; top: 0; }
+  #padlayer .dp .l { left: 0; top: 34.5%; }
+  #padlayer .dp .r { left: 69%; top: 34.5%; }
+  #padlayer .dp .d { left: 34.5%; top: 69%; }
+  #padlayer .ab .x { left: 34.5%; top: 0; }
+  #padlayer .ab .y { left: 0; top: 34.5%; }
+  #padlayer .ab .a { left: 69%; top: 34.5%; }
+  #padlayer .ab .b { left: 34.5%; top: 69%; }
+  #padlayer .ab .pb { border-radius: 50%; }
+  #padlayer .sh { position: absolute; top: 3%; width: 24%; height: 12%; border-radius: 12px; }
+  #padlayer .sh.l { left: 4%; }
+  #padlayer .sh.r { right: 4%; }
+  #padlayer .mid { position: absolute; bottom: 2%; width: 17%; height: 8%; font-size: 12px; }
+  #padlayer .mid.sel { left: 31%; }
+  #padlayer .mid.sta { right: 31%; }
+  /* 竖屏（手机竖着当手柄）：上下空间多，把两个方向区拉宽、往上提，肩键收窄一点 */
+  body.pad.tall #padlayer .dp, body.pad.tall #padlayer .ab { width: 44%; height: 30%; bottom: 15%; }
+  body.pad.tall #padlayer .dp { left: 3%; }
+  body.pad.tall #padlayer .ab { right: 3%; }
+  body.pad.tall #padlayer .sh { height: 8%; }
+  body.pad.tall #padlayer .mid { width: 19%; height: 6%; bottom: 4%; }
+  body.pad.tall #padlayer .mid.sel { left: 29%; }
+  body.pad.tall #padlayer .mid.sta { right: 29%; }
+  /* 菜单档：dpad / A / B 推的是界面焦点，不是内核按键 —— 描边转琥珀色，一眼分得清 */
+  body.padnav #padlayer .dp .pb, body.padnav #padlayer .a, body.padnav #padlayer .b { border-color: #FFC46B; color: #FFE7BF; }
 
 </style>
 </head>
@@ -121,6 +157,14 @@
     <button class="m" data-q="1">清晰</button>
     <button class="m" data-q="2">无损</button>
   </div>
+  <div class="row"><span class="lb">手柄</span>
+    <button class="m" data-p="1">P1</button>
+    <button class="m" data-p="2">P2</button>
+    <button class="m" data-p="3">P3</button>
+    <button class="m" data-p="4">P4</button>
+    <button class="m" id="mPad">开手柄</button>
+    <button class="m" id="mNav">菜单档</button>
+  </div>
   <div class="row"><span class="lb">工具</span>
     <button class="m" id="mRot">横</button>
     <button class="m" id="mSlow">慢速</button>
@@ -137,6 +181,25 @@
   <div id="rip"></div>
   <div id="spin"></div>
   <div id="msg"></div>
+</div>
+
+<div id="padlayer">
+  <div class="pb sh l" data-bit="512">L</div>
+  <div class="pb sh r" data-bit="256">R</div>
+  <div class="dp">
+    <div class="pb u" data-bit="64">▲</div>
+    <div class="pb l" data-bit="32">◀</div>
+    <div class="pb r" data-bit="16">▶</div>
+    <div class="pb d" data-bit="128">▼</div>
+  </div>
+  <div class="ab">
+    <div class="pb x" data-bit="1024">X</div>
+    <div class="pb y" data-bit="2048">Y</div>
+    <div class="pb a" data-bit="1">A</div>
+    <div class="pb b" data-bit="2">B</div>
+  </div>
+  <div class="pb mid sel" data-bit="4">SELECT</div>
+  <div class="pb mid sta" data-bit="8">START</div>
 </div>
 
 </div><!-- /#rot -->
@@ -220,6 +283,7 @@
   }
   function applyRot() {
     var v = vp(), deg = rotDeg(), s = rotWrap.style;
+    if (padOn) deg = 0;   // 纯手柄模式不侧转：整页转 90° 会把按钮也转倒，手指没法定
     rot = deg;
     if (deg === 90) {
       s.width = v.h + 'px'; s.height = v.w + 'px';
@@ -426,6 +490,7 @@
     return fallback;
   }
   function layoutNow() {
+    if (padOn) return;   // 纯手柄模式下 #stage 是 display:none，量出来是 0，排了也没意义
     var W = stage.clientWidth, H = stage.clientHeight;
     // 【0.1.309】按键层整个拿掉了：画面直接用满整屏（顶栏是浮层，不参与计算）
     var top = 0, areaH = H;
@@ -449,9 +514,179 @@
     tagBot.innerHTML = (layout === 'bottom') ? '下屏（点这里触控）' : '下屏';
   }
 
-  // ---------- 按键：已移除（0.1.309）----------
-  // 兼容版不再画虚拟按键、也不再发 /api/key：老设备只做「画面 + 触摸」，画面因此吃满整屏。
-  // 需要按键就用 app 副屏模式（keypad.html）或实体手柄；旧实现看 git 提交 bee04cb。
+  // ---------- 纯手柄模式（0.1.310）----------
+  // 老设备两件事二选一：看画面（MJPEG + 触摸），或者纯当手柄（不拉流，只发按键）。
+  // 用的是和 pad.html 同一套协议：POST /api/key 带 cid=padN & mask=位掩码。
+  // 老内核只有 XMLHttpRequest，所以全部 XHR，不用 fetch；没有 pointer 事件，用 touch + mouse 两套。
+  var padOn = (Q.pad === '1');
+  var padNav = (Q.nav === '1');
+  var player = parseInt(Q.player, 10);
+  if (!(player >= 1 && player <= 4)) player = 1;
+  var padMask = 0, padSending = false, padWant = -1;
+  var padDevId = 'lgp' + Math.floor(Math.random() * 1e9).toString(36);
+
+  function padCid() { return 'pad' + player; }
+  function padFlush() {
+    var m = padWant; padWant = -1; padSending = true;
+    try {
+      var x = new XMLHttpRequest();
+      x.open('POST', '/api/key', true);
+      x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+      x.onreadystatechange = function () {
+        if (x.readyState !== 4) return;
+        padSending = false;
+        if (padWant >= 0) padFlush();
+      };
+      x.send('cid=' + padCid() + '&mask=' + m);
+    } catch (e) { padSending = false; }
+  }
+  function padPush() {
+    padWant = padMask;
+    if (!padSending) padFlush();
+  }
+  function padReleaseAll() { padMask = 0; padPush(); }
+  function helloPad() {
+    post('/api/device/hello', 'id=' + padDevId + '&kind=pad&name='
+      + encodeURIComponent('兼容版手柄 P' + player) + '&player=' + player);
+  }
+  function navSend(k) {
+    try {
+      var x = new XMLHttpRequest();
+      x.open('POST', '/api/nav?k=' + encodeURIComponent(k), true);
+      x.send(null);
+    } catch (e) {}
+  }
+
+  // 菜单档：dpad / A / B 推界面焦点（进内核的是 /api/key，动菜单的是 /api/nav，两条通道）
+  var NAV_BY_BIT = { 64: 'up', 32: 'left', 16: 'right', 128: 'down', 1: 'ok', 2: 'back' };
+  var padNodes = [];
+  (function () {
+    var all = document.getElementById('padlayer').getElementsByTagName('div');
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].getAttribute('data-bit')) padNodes.push(all[i]);
+    }
+  })();
+  function bindPad(el) {
+    var bit = parseInt(el.getAttribute('data-bit'), 10);
+    var nav = NAV_BY_BIT[bit];
+    var holdT = 0, holdI = 0, pressing = false;
+    function cls(on) {
+      var c = el.className.replace(/(^|\s)on(\s|$)/g, ' ');
+      el.className = on ? (c + ' on') : c;
+    }
+    function down(ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      if (pressing) return;              // 老设备 touchstart/mousedown 可能都来一发
+      pressing = true;
+      cls(true);
+      if (padNav && nav) {
+        navSend(nav);
+        if (nav !== 'ok' && nav !== 'back') {   // 方向按住连发，长列表不用一格格点
+          holdT = setTimeout(function () {
+            holdI = setInterval(function () { if (pressing) navSend(nav); }, 160);
+          }, 380);
+        }
+        return;
+      }
+      padMask |= bit; padPush();
+    }
+    function up(ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      if (!pressing) return;
+      pressing = false;
+      cls(false);
+      if (holdT) { clearTimeout(holdT); holdT = 0; }
+      if (holdI) { clearInterval(holdI); holdI = 0; }
+      if (padNav && nav) return;
+      padMask &= ~bit; padPush();
+    }
+    el.addEventListener('touchstart', down, false);
+    el.addEventListener('touchend', up, false);
+    el.addEventListener('touchcancel', up, false);
+    el.addEventListener('mousedown', down, false);
+    el.addEventListener('mouseup', up, false);
+  }
+  for (var pi = 0; pi < padNodes.length; pi++) bindPad(padNodes[pi]);
+
+  function syncBody() {
+    var v = vp();
+    var tall = (v.h > v.w * 1.05) ? ' tall' : '';
+    document.body.className = (padOn ? 'pad' : '') + (padNav ? ' padnav' : '') + (padOn ? tall : '');
+    var mp = document.getElementById('mPad');
+    if (mp) mp.innerHTML = padOn ? '关手柄' : '开手柄';
+    var mn = document.getElementById('mNav');
+    if (mn) mn.innerHTML = padNav ? '菜单档 ✓' : '菜单档';
+  }
+  function sizePad() {
+    if (!padOn) return;
+    var layer = document.getElementById('padlayer');
+    var bs = layer.getElementsByTagName('div');
+    for (var i = 0; i < bs.length; i++) {
+      var el = bs[i];
+      var bit = el.getAttribute('data-bit');
+      if (!bit) continue;
+      var c = ' ' + el.className + ' ';
+      // 老内核没有 flex 居中，只能把行高设成按钮实际高度来垂直居中
+      el.style.lineHeight = el.offsetHeight + 'px';
+      // 字号按各自尺寸算，并且同时受宽度约束：肩键 / SELECT 这种长字最容易被撑爆
+      var size;
+      if (c.indexOf(' mid ') >= 0) size = Math.min(el.offsetHeight * 0.34, el.offsetWidth / 5.4);
+      else if (c.indexOf(' sh ') >= 0) size = Math.min(el.offsetHeight * 0.46, el.offsetWidth / 3.6);
+      else size = Math.min(el.offsetWidth * 0.42, el.offsetHeight * 0.42);
+      el.style.fontSize = Math.max(10, size) + 'px';
+    }
+  }
+  function applyPad(on) {
+    padOn = on;
+    if (on) {
+      // 纯手柄不拉流：把两条 MJPEG 关掉，带宽全省
+      try { imgTop.src = ''; imgBot.src = ''; } catch (e) {}
+      setMsg('');
+    } else {
+      retry = 0;
+      openStreams();
+    }
+    syncBody();
+    sizePad();
+    helloPad();
+  }
+  document.getElementById('mPad').onclick = function () {
+    applyPad(!padOn);
+    menu.className = '';
+  };
+  document.getElementById('mNav').onclick = function () {
+    padNav = !padNav;
+    padReleaseAll();
+    syncBody();
+    menu.className = '';
+  };
+  (function () {
+    var bs = menu.getElementsByTagName('button');
+    for (var i = 0; i < bs.length; i++) {
+      (function (btn) {
+        var p = btn.getAttribute('data-p');
+        if (!p) return;
+        btn.onclick = function () {
+          padReleaseAll();
+          player = parseInt(p, 10);
+          markSeat();
+          helloPad();
+          menu.className = '';
+        };
+      })(bs[i]);
+    }
+  })();
+  function markSeat() {
+    var bs = menu.getElementsByTagName('button');
+    for (var i = 0; i < bs.length; i++) {
+      var p = bs[i].getAttribute('data-p');
+      if (!p) continue;
+      bs[i].className = (parseInt(p, 10) === player) ? 'm on' : 'm';
+    }
+  }
+  try {
+    window.onpagehide = function () { padMask = 0; padPush(); };
+  } catch (e) {}
 
   // ---------- 触摸 ----------
   // 服务端约定：x / y 是 0~1 归一化坐标；不带 sid 时主机用当前内核的 touchSid，
@@ -701,18 +936,24 @@
   layoutNow();
   markSlow();
   ballShow();
-  window.onresize = function () { applyRot(); };
+  window.onresize = function () { applyRot(); sizePad(); };
   // 老 iOS / 部分老 Android 转屏只发 orientationchange 不发 resize；进全屏改了视口也不一定发 resize
-  window.onorientationchange = function () { setTimeout(applyRot, 260); };
+  window.onorientationchange = function () { setTimeout(function () { applyRot(); sizePad(); }, 260); };
   document.onfullscreenchange = applyRot;
   document.onwebkitfullscreenchange = applyRot;
-  if (slow) {
+  if (slow && !padOn) {
     setMsg('慢速模式（约 1.5 帧/秒）');
     slowLoop(imgTop, 'top');
     slowLoop(imgBot, 'bottom');
   }
   autoLayout();
-  openStreams();
+  markSeat();
+  syncBody();
+  if (padOn) {
+    applyPad(true);          // ?pad=1：纯手柄，不拉流
+  } else {
+    openStreams();
+  }
   pollState();
   setInterval(pollState, 5000);
 })();
