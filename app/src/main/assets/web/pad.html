@@ -13,6 +13,10 @@
   #slot button { padding: 6px 10px; border-radius: 8px; border: 1px solid #3a4450;
     background: rgba(20,24,28,.9); color: #CFE; font: 12px monospace; }
   #slot button.on { border-color: #7CFF9B; color: #7CFF9B; }
+  /* 【0.1.309】菜单模式：dpad / AB 改成推主机界面焦点，配色换成琥珀色，一眼能看出没在发内核键 */
+  #slot button#menuBtn.on { border-color: #FFC46B; color: #FFC46B; }
+  body.menu #dpad .btn, body.menu #abxy .a, body.menu #abxy .b { border-color: #FFC46B; color: #FFE7BF; }
+  body.menu #stick { border-color: #6B552E; }
   .pad { position: fixed; display: grid; gap: 10px; }
   .btn { display: flex; align-items: center; justify-content: center;
     border-radius: 16px; border: 1px solid #3B4654; color: #E8F0F8;
@@ -55,6 +59,7 @@
 <body>
 <div id="hud">虚拟手柄 · 连接中…</div>
 <div id="slot">
+  <button id="menuBtn" title="菜单模式：方向键/摇杆移焦点，A=确认，B=返回">菜单</button>
   <button data-p="1">P1</button>
   <button data-p="2">P2</button>
   <button data-p="3">P3</button>
@@ -142,15 +147,43 @@
     });
   }
 
+  // ---- 菜单模式（0.1.309）----
+  // 虚拟手柄默认只发内核掩码（/api/key），按 dpad 是让游戏里的角色动；主机菜单光标不动。
+  // 打开「菜单」后，dpad / A / B 改发 /api/nav（只动界面焦点），并且按住会连发——
+  // 这一点比零 JS 的 keypad.html 强：那边一条 <a> 只能按一下，长列表得连点。
+  // 其余键（X/Y/L/R/START/SELECT）照旧走内核，不拦。
+  const NAV_BIT = { 64: 'up', 32: 'left', 16: 'right', 128: 'down', 1: 'ok', 2: 'back' };
+  const menuBtn = document.getElementById('menuBtn');
+  let menuMode = localStorage.getItem('dp_pad_menu') === '1';
+
+  function navSend(k) {
+    fetch('/api/nav?k=' + encodeURIComponent(k), { cache: 'no-store' }).catch(() => {});
+  }
+  function applyMenuMode() {
+    document.body.classList.toggle('menu', menuMode);
+    menuBtn.classList.toggle('on', menuMode);
+    menuBtn.textContent = menuMode ? '菜单 ✓' : '菜单';
+    hud.textContent = '虚拟手柄 · P' + slot + (menuMode ? ' · 菜单模式' : '');
+    // 菜单模式把摇杆露出来（部分内核平时不显示它），退出时按原参数收回去
+    document.getElementById('stick').style.display = (menuMode || wantStick) ? '' : 'none';
+    localStorage.setItem('dp_pad_menu', menuMode ? '1' : '0');
+  }
+  menuBtn.addEventListener('click', () => {
+    menuMode = !menuMode;
+    if (menuMode) { keyMask = 0; clientMask(0); }   // 切过去先松键，别把游戏里的键卡住
+    applyMenuMode();
+    toast(menuMode ? '菜单模式：A 确认 / B 返回' : '手柄模式：按键进游戏');
+  });
+
   function refreshSlotUI() {
-    document.querySelectorAll('#slot button').forEach(b => {
+    document.querySelectorAll('#slot button[data-p]').forEach(b => {
       b.classList.toggle('on', parseInt(b.dataset.p, 10) === slot);
     });
     localStorage.setItem('dp_slot', String(slot));
-    hud.textContent = '虚拟手柄 · P' + slot;
+    hud.textContent = '虚拟手柄 · P' + slot + (menuMode ? ' · 菜单模式' : '');
   }
 
-  document.querySelectorAll('#slot button').forEach(b => {
+  document.querySelectorAll('#slot button[data-p]').forEach(b => {
     b.addEventListener('click', () => {
       // 换席位前把旧席位的按键全部松开，别留在那儿卡键
       clientMask(0);
@@ -172,14 +205,32 @@
 
   document.querySelectorAll('[data-bit]').forEach(el => {
     const bit = parseInt(el.dataset.bit, 10);
+    const navKey = NAV_BIT[bit];
+    let holdTimer = 0, holdRepeat = 0, holding = false;
+
     const down = ev => {
       ev.preventDefault(); ev.stopPropagation();
       el.classList.add('pressed');
+      if (menuMode && navKey) {
+        // 菜单模式：只推界面焦点，不进内核；方向按住连发，OK/返回只发一次
+        holding = true;
+        navSend(navKey);
+        if (navKey !== 'ok' && navKey !== 'back') {
+          holdTimer = setTimeout(() => {
+            holdRepeat = setInterval(() => { if (holding) navSend(navKey); }, 160);
+          }, 380);
+        }
+        return;
+      }
       keyMask |= bit; push();
     };
     const up = ev => {
       ev.preventDefault(); ev.stopPropagation();
       el.classList.remove('pressed');
+      holding = false;
+      clearTimeout(holdTimer); clearInterval(holdRepeat);
+      holdTimer = 0; holdRepeat = 0;
+      if (menuMode && navKey) return;   // 菜单模式下这一发根本没进内核，不要多发一次松开
       keyMask &= ~bit; push();
     };
     el.addEventListener('pointerdown', down);
@@ -188,10 +239,18 @@
     el.addEventListener('pointerleave', up);
   });
 
-  // ---- 摇杆：直接把归一化坐标发给内核 ----
+  // ---- 摇杆：手柄模式直接发归一化坐标给内核；菜单模式当「四向步进键」用 ----
   const stick = document.getElementById('stick');
   const knob = document.getElementById('knob');
-  let stickId = null;
+  let stickId = null, navDir = '', navDirAt = 0;
+  function navFromStick(x, y) {
+    // 死区 0.55：手指停在中间不算方向，避免菜单光标自己乱跑
+    if (Math.hypot(x, y) < 0.55) { navDir = ''; return; }
+    const d = Math.abs(x) > Math.abs(y) ? (x > 0 ? 'right' : 'left') : (y > 0 ? 'up' : 'down');
+    const now = Date.now();
+    if (d !== navDir) { navDir = d; navDirAt = now; navSend(d); }
+    else if (now - navDirAt > 220) { navDirAt = now; navSend(d); }   // 一直顶着方向 = 一直走
+  }
   function stickMove(ev) {
     const r = stick.getBoundingClientRect();
     let x = (ev.clientX - r.left - r.width / 2) / (r.width / 2);
@@ -199,6 +258,7 @@
     const len = Math.hypot(x, y);
     if (len > 1) { x /= len; y /= len; }
     knob.style.transform = `translate(${x * 44}px, ${-y * 44}px)`;
+    if (menuMode) { navFromStick(x, y); return; }
     fetch('/api/stick', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -214,7 +274,9 @@
   const stickEnd = ev => {
     if (ev.pointerId !== stickId) return;
     stickId = null;
+    navDir = '';
     knob.style.transform = '';
+    if (menuMode) return;   // 菜单模式没往内核发过坐标，就不用回中
     fetch('/api/stick', { method: 'POST', body: 'x=0&y=0' }).catch(() => {});
   };
   stick.addEventListener('pointerup', stickEnd);
@@ -232,6 +294,7 @@
   }
 
   refreshSlotUI();
+  applyMenuMode();     // 恢复上次的菜单/手柄档位，同时把摇杆该露就露出来
   hello();
   setInterval(hello, 5000);
 
