@@ -69,6 +69,7 @@
             android:name=".ClientActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:taskAffinity=""
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">

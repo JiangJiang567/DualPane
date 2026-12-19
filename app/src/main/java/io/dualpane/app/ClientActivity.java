@@ -1,14 +1,47 @@
 package io.dualpane.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
 import android.view.View;
 import android.view.WindowManager;
+import android.webkit.ConsoleMessage;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 副机模式：本质就是一台「全屏浏览器」，直接打开主机的网页。
@@ -16,6 +49,11 @@ import android.webkit.WebViewClient;
  * 这样同一份 APK 既能当主机（跑内核 + 分发），也能当副屏（显示 + 回传输入），
  * 不用为副机单独维护一套渲染/输入代码——网页那套触摸、按键、摇杆、WebRTC 降级全都现成。
  * 传进来的是完整 URL，主机地址由主界面弹窗填（会记住上次的）。
+ *
+ * 【0.1.305】以前这里连不上就只剩一块白屏：没有提示、没有重试、没有改地址的入口，
+ * 用户只能退出去猜。现在加了兜底层：连接超时 / 网络错误 / HTTP 错误 / 渲染进程崩溃
+ * 都会落到同一张卡片上，给出原因 + 地址 + 四个出口（重试、改地址、扫描、用浏览器打开）。
+ * 顺带补了 WebChromeClient：没有它 WebView 既进不了 <video> 全屏，也吐不出 console。
  */
 public class ClientActivity extends Activity {
 
@@ -25,13 +63,36 @@ public class ClientActivity extends Activity {
     /** 0.1.193：副屏方向三档 —— land（默认，车机横屏才铺满）/ port / auto */
     public static final String KEY_ORIENT = "orient";
 
+    private static final String TAG = "DpClient";
+    private static final int LOAD_TIMEOUT_MS = 12000;
+    /** 【0.1.305】页面里 <input type=file> 的文件选择回调（/emu 本机 ROM 导入用） */
+    private ValueCallback<Uri[]> fileCb;
+    private static final int REQ_PICK_FILE = 1401;
+
     private WebView web;
+    private FrameLayout root;
+    private LinearLayout cover;
+    private TextView coverTitle;
+    private TextView coverMsg;
+    private LinearLayout coverBtns;
+
+    private String curUrl = "";
+    /** 页面已经渲染成功（用来区分「慢」和「连不上」） */
+    private boolean pageShown;
+    /** 已经报错过，等用户动作；此时 onPageFinished 不许把兜底层收掉 */
+    private boolean errored;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private Runnable watch;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyOrientation();
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -42,8 +103,14 @@ public class ClientActivity extends Activity {
         s.setUseWideViewPort(true);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         web.setBackgroundColor(0xFF000000);
-        web.setWebViewClient(new WebViewClient());
-        setContentView(web);
+        web.setWebViewClient(new Client());
+        web.setWebChromeClient(new Chrome());
+        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
+
+        buildCover();
+        root.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
+        immerse();
 
         String url = getIntent().getStringExtra(EXTRA_URL);
         android.net.Uri data = getIntent().getData();
@@ -55,16 +122,362 @@ public class ClientActivity extends Activity {
                 url = buildUrl(h);
             }
         }
+        String h0 = host();
+        if ((url == null || url.isEmpty()) && !h0.isEmpty()) url = buildUrl(h0);
         if (url == null || url.isEmpty()) {
-            url = buildUrl(host());
+            // 0.1.305：没有记住过主机、也不是 deep link 进来 —— 别再赌一个写死的地址
+            showCover("还没连过主机", "先点「扫描」找同一网络里的主机，或者手动填地址。", true);
+            web.loadUrl("about:blank");
+            return;
         }
+        load(url);
+    }
+
+    // ------------------------------------------------------------------ 兜底层
+
+    private void buildCover() {
+        cover = new LinearLayout(this);
+        cover.setOrientation(LinearLayout.VERTICAL);
+        cover.setGravity(android.view.Gravity.CENTER);
+        cover.setBackgroundColor(0xF2000000);
+        int pad = (int) (28 * getResources().getDisplayMetrics().density);
+        cover.setPadding(pad, pad, pad, pad);
+        cover.setVisibility(View.GONE);
+
+        coverTitle = new TextView(this);
+        coverTitle.setTextColor(0xFFFFFFFF);
+        coverTitle.setTextSize(24f);
+        coverTitle.setGravity(android.view.Gravity.CENTER);
+        cover.addView(coverTitle);
+
+        coverMsg = new TextView(this);
+        coverMsg.setTextColor(0xFFB8C4CE);
+        coverMsg.setTextSize(14f);
+        coverMsg.setGravity(android.view.Gravity.CENTER);
+        coverMsg.setPadding(0, pad / 2, 0, pad / 2);
+        cover.addView(coverMsg);
+
+        coverBtns = new LinearLayout(this);
+        coverBtns.setOrientation(LinearLayout.HORIZONTAL);
+        coverBtns.setGravity(android.view.Gravity.CENTER);
+        cover.addView(coverBtns);
+
+        coverBtns.addView(mkBtn("重试", v -> {
+            errored = false;
+            if (curUrl.isEmpty()) {
+                scanAndPick();
+            } else {
+                load(curUrl);
+            }
+        }));
+        coverBtns.addView(mkBtn("改地址", v -> askHost()));
+        coverBtns.addView(mkBtn("扫描", v -> scanAndPick()));
+        coverBtns.addView(mkBtn("用浏览器打开", v -> openInBrowser()));
+    }
+
+    private Button mkBtn(String text, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(15f);
+        b.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMargins(6, 0, 6, 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void showCover(String title, String msg, boolean isError) {
+        if (cover == null) return;
+        coverTitle.setText(title);
+        coverMsg.setText(msg);
+        coverBtns.setVisibility(isError ? View.VISIBLE : View.GONE);
+        cover.setVisibility(View.VISIBLE);
+        cover.bringToFront();
+    }
+
+    private void hideCover() {
+        if (cover != null) cover.setVisibility(View.GONE);
+    }
+
+    /** 统一的失败入口：只保留最后一次原因，避免 WebView 连发几条把提示刷花 */
+    private void fail(String title, String reason) {
+        errored = true;
+        pageShown = false;
+        cancelWatch();
+        String addr = curUrl.isEmpty() ? "（还没填地址）" : curUrl;
+        showCover(title, reason + "\n\n地址：" + addr, true);
+        Log.i(TAG, "fail: " + title + " / " + reason + " / " + addr);
+    }
+
+    private void cancelWatch() {
+        if (watch != null) {
+            ui.removeCallbacks(watch);
+            watch = null;
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        // 兜底层开着的时候，返回键先退回主机列表，而不是直接把整页关掉
+        if (cover != null && cover.getVisibility() == View.VISIBLE && errored) {
+            finish();
+            return;
+        }
+        if (web != null && web.canGoBack()) {
+            web.goBack();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    // ------------------------------------------------------------------ 加载
+
+    private void load(String url) {
+        curUrl = url;
+        pageShown = false;
+        errored = false;
+        showCover("正在连接…", url, false);
+        cancelWatch();
+        watch = () -> {
+            if (!pageShown) {
+                fail("连不上主机", "12 秒内没有收到页面。常见原因：主机没开这个服务、IP 填错、两台设备不在同一个 Wi-Fi。");
+            }
+        };
+        ui.postDelayed(watch, LOAD_TIMEOUT_MS);
         web.loadUrl(url);
-        immerse();
+    }
+
+    private void askHost() {
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setText(host());
+        input.setHint("主机地址，如 192.168.3.106 或 192.168.3.106:8080");
+        new AlertDialog.Builder(this)
+                .setTitle("改主机地址")
+                .setView(input)
+                .setPositiveButton("连接", (d, w) -> {
+                    String h = input.getText().toString().trim();
+                    if (h.isEmpty()) {
+                        Toast.makeText(this, "地址不能为空", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    setHost(this, h);
+                    load(buildUrl(h));
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void openInBrowser() {
+        String u = curUrl.isEmpty() ? (host().isEmpty() ? null : buildUrl(host())) : curUrl;
+        if (u == null) {
+            Toast.makeText(this, "先填一个主机地址", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u)));
+        } catch (Exception e) {
+            Toast.makeText(this, "没有可用的浏览器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void scanAndPick() {
+        showCover("正在扫描局域网…", "同一网络里开着副屏服务的主机会被找出来，几秒就好。", false);
+        new Thread(() -> {
+            final List<String> hits = scanHosts();
+            ui.post(() -> {
+                if (hits.isEmpty()) {
+                    fail("没扫到主机", "确认主机上「串流副屏」已经打开、两台设备连的是同一个 Wi-Fi。也可以手动填地址。");
+                    return;
+                }
+                hideCover();
+                new AlertDialog.Builder(this)
+                        .setTitle("找到 " + hits.size() + " 台主机")
+                        .setItems(hits.toArray(new String[0]), (d, i) -> {
+                            setHost(this, hits.get(i));
+                            load(buildUrl(hits.get(i)));
+                        })
+                        .setNegativeButton("取消", (d, w) -> hideCover())
+                        .show();
+            });
+        }, "dp-scan").start();
+    }
+
+    /**
+     * 旁路判定：/api/time 从 0.1.138 起就有，返回一串纯数字，
+     * 拿它当握手标记，老版本主机也能被认出来（新加接口的话旧机器就扫不到了）。
+     */
+    private static boolean probe(String ip) {
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(ip, MjpegServer.PORT), 320);
+            s.setSoTimeout(500);
+            String req = "GET /api/time HTTP/1.0\r\nHost: " + ip + "\r\nConnection: close\r\n\r\n";
+            s.getOutputStream().write(req.getBytes("UTF-8"));
+            s.getOutputStream().flush();
+            byte[] buf = new byte[512];
+            int n = s.getInputStream().read(buf);
+            if (n <= 0) return false;
+            String r = new String(buf, 0, n, "UTF-8");
+            return r.startsWith("HTTP/1.") && r.contains(" 200");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 扫本机所在的所有 /24 网段（手机常见是 192.168.3.x 这类） */
+    static List<String> scanHosts() {
+        final List<String> hits = Collections.synchronizedList(new ArrayList<String>());
+        LinkedHashSet<String> bases = new LinkedHashSet<>();
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    InetAddress a = ia.getAddress();
+                    if (a == null || !(a instanceof Inet4Address) || a.isLoopbackAddress()) continue;
+                    byte[] b = a.getAddress();
+                    bases.add((b[0] & 0xFF) + "." + (b[1] & 0xFF) + "." + (b[2] & 0xFF) + ".");
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        if (bases.isEmpty()) return hits;
+
+        ExecutorService pool = Executors.newFixedThreadPool(24);
+        for (final String base : bases) {
+            for (int i = 1; i <= 254; i++) {
+                final String ip = base + i;
+                pool.submit(() -> {
+                    if (probe(ip)) hits.add(ip + ":" + MjpegServer.PORT);
+                });
+            }
+        }
+        pool.shutdown();
+        try {
+            pool.awaitTermination(7, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        Collections.sort(hits);
+        return hits;
+    }
+
+    // ------------------------------------------------------------------ WebView 回调
+
+    private final class Client extends WebViewClient {
+
+        @Override
+        public void onPageFinished(WebView v, String url) {
+            pageShown = true;
+            cancelWatch();
+            if (!errored) hideCover();
+        }
+
+        @Override
+        public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
+            if (req != null && !req.isForMainFrame()) return;   // 废弃子资源不影响出画
+            String desc = err == null ? "" : (err.getDescription() + " (" + err.getErrorCode() + ")");
+            fail("连不上主机", desc.isEmpty() ? "网络请求失败。" : desc);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
+            // API 23 以下走这条；本项目 minSdk 24，留着兜旧机型
+            if (Build.VERSION.SDK_INT < 23) fail("连不上主机", desc + " (" + code + ")");
+        }
+
+        @Override
+        public void onReceivedHttpError(WebView v, WebResourceRequest req, WebResourceResponse res) {
+            if (req != null && !req.isForMainFrame()) return;
+            if (res != null && res.getStatusCode() >= 400) {
+                fail("主机返回错误", "HTTP " + res.getStatusCode());
+            }
+        }
+
+        @Override
+        public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {
+            // 渲染进程被系统杀掉（内存紧张时常见）：把这个 WebView 从布局里摘掉，给兜底层
+            try {
+                root.removeView(v);
+                v.destroy();
+            } catch (Throwable ignored) {
+            }
+            web = null;
+            fail("页面渲染进程崩了", "多半是内存紧张。点「重试」会重新建一个页面。");
+            return true;
+        }
+    }
+
+    private final class Chrome extends WebChromeClient {
+        @Override
+        public boolean onConsoleMessage(ConsoleMessage m) {
+            if (m != null) {
+                Log.i(TAG, "console " + m.messageLevel() + " @" + m.lineNumber() + ": " + m.message());
+            }
+            return true;   // 吃掉，别让 WebView 再打一遍
+        }
+
+        /**
+         * 【0.1.305】<input type=file> 支持：/emu 页「从本机选 ROM」就是在页面里点选择文件。
+         * WebView 默认不接管文件选择，点了没反应——副屏上等于按钮是死的。
+         */
+        @Override
+        public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams params) {
+            if (fileCb != null) {
+                try { fileCb.onReceiveValue(null); } catch (Throwable ignored) {}
+                fileCb = null;
+            }
+            fileCb = cb;
+            try {
+                Intent i = params != null ? params.createIntent() : null;
+                if (i == null) throw new IllegalStateException("no intent");
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                startActivityForResult(i, REQ_PICK_FILE);
+                return true;
+            } catch (Throwable e) {
+                // 个别机型 createIntent 给的多选参数不被系统选择器认，退一手手写 ACTION_GET_CONTENT
+                try {
+                    Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    startActivityForResult(Intent.createChooser(i, "选择 ROM 文件"), REQ_PICK_FILE);
+                    return true;
+                } catch (Throwable e2) {
+                    fileCb = null;
+                    Toast.makeText(ClientActivity.this, "这台设备没有可用的文件选择器", Toast.LENGTH_LONG).show();
+                    return false;
+                }
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        if (req == REQ_PICK_FILE) {
+            Uri[] out = null;
+            if (res == RESULT_OK && data != null) {
+                android.content.ClipData cd = data.getClipData();
+                if (cd != null && cd.getItemCount() > 0) {
+                    out = new Uri[cd.getItemCount()];
+                    for (int i = 0; i < cd.getItemCount(); i++) out[i] = cd.getItemAt(i).getUri();
+                } else if (data.getData() != null) {
+                    out = new Uri[]{data.getData()};
+                }
+            }
+            ValueCallback<Uri[]> cb = fileCb;
+            fileCb = null;
+            if (cb != null) {
+                try { cb.onReceiveValue(out); } catch (Throwable ignored) {}
+            }
+            return;
+        }
+        super.onActivityResult(req, res, data);
     }
 
     /** 副屏方向：默认横屏。车机横屏才可能铺满，竖屏留给手机端着看。 */
     private void applyOrientation() {
-        android.content.SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
         String o = sp.getString(KEY_ORIENT, "land");
         int sc;
         if ("port".equals(o)) {
@@ -94,14 +507,15 @@ public class ClientActivity extends Activity {
             }
         }
         if (web != null && url != null && !url.isEmpty()) {
-            web.loadUrl(url);
+            load(url);
         }
     }
 
-    /** 记住的主机地址（可以是 192.168.1.8，也可以带 :端口） */
+    /** 记住的主机地址（可以是 192.168.1.8，也可以带 :端口）。
+     *  0.1.305 起默认空着：以前写死 192.168.1.8，用户不填就必然连不上还查不出原因。 */
     static String host(Activity act) {
         SharedPreferences sp = act.getSharedPreferences(PREF, MODE_PRIVATE);
-        return sp.getString(KEY_HOST, "192.168.1.8");
+        return sp.getString(KEY_HOST, "");
     }
 
     private String host() {
@@ -113,7 +527,8 @@ public class ClientActivity extends Activity {
     }
 
     static String buildUrl(String host) {
-        String h = host.trim();
+        String h = host == null ? "" : host.trim();
+        if (h.isEmpty()) return "";
         if (!h.startsWith("http://") && !h.startsWith("https://")) h = "http://" + h;
         if (!h.contains(":8080") && !h.matches(".*:\\d+.*")) h = h + ":8080";
         // 副机默认落在可触摸的下屏，双屏/上屏由页面上的按钮自己切
@@ -146,6 +561,7 @@ public class ClientActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cancelWatch();
         if (web != null) {
             web.loadUrl("about:blank");
             web.destroy();

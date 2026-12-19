@@ -54,11 +54,15 @@ public class MainActivity extends Activity {
     private static final int REQ_SEED_FILE = 1004;
     private static final int REQ_CRASH_EXPORT = 1005;
     private static final int REQ_CIA_INSTALL = 1006;
+    /** 【0.1.305】PS1 BIOS 导入：拷进 files/ps1，内核按内容识别，不用改名 */
+    private static final int REQ_PS1_BIOS = 1007;
     private String pendingExportText;
 
     private MjpegServer server;
     private Throwable bootError;
     private Button autoLoadBtn;
+    /** 【0.1.305】设置页「PS1 BIOS：xxx / 未检测到」状态行 */
+    private TextView ps1BiosText;
     private Button qualityBtn;
     private Button aaBtn;
     private Button texBtn;
@@ -311,7 +315,17 @@ public class MainActivity extends Activity {
         rowStore.setPadding(0, 10, 0, 0);
         rowStore.addView(button("存储管理", v -> showStorageManager()));
         rowStore.addView(button("金手指目录", v -> showCheatDirs()));
+        rowStore.addView(button("PS1 BIOS", v -> pickPs1Bios()));
         sec_game.addView(rowStore);
+
+        // 【0.1.305】PS1 BIOS 状态：没 BIOS 也照样能跑（HLE 兜底），但要让人知道现在走的是哪条
+        ps1BiosText = new TextView(this);
+        ps1BiosText.setTextColor(Color.parseColor("#8FA3B0"));
+        ps1BiosText.setTextSize(12f);
+        ps1BiosText.setGravity(Gravity.CENTER);
+        ps1BiosText.setPadding(0, dp(4), 0, 0);
+        ps1BiosText.setText("PS1 BIOS：" + Ps1Bios.status());
+        sec_game.addView(ps1BiosText);
 
         LinearLayout sec_key = beginSection(left, "高级：密钥与种子库", "key");
 
@@ -939,28 +953,60 @@ public class MainActivity extends Activity {
         final android.widget.EditText input = new android.widget.EditText(this);
         input.setSingleLine(true);
         input.setText(ClientActivity.host(this));
-        input.setHint("主机地址，如 192.168.1.8 或 192.168.1.8:8080");
+        input.setHint("主机地址，不填就扫描局域网");
 
         new AlertDialog.Builder(this)
                 .setTitle("副机模式：连接哪台主机")
                 .setView(input)
                 .setPositiveButton("连接", (d, w) -> {
                     String host = input.getText().toString().trim();
-                    if (host.isEmpty()) {
-                        Toast.makeText(this, "地址不能为空", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    ClientActivity.setHost(this, host);
+                    ClientActivity.setHost(this, host);   // 空着也记下来，进去还能扫
                     Intent it = new Intent(this, ClientActivity.class);
-                    it.putExtra(ClientActivity.EXTRA_URL, ClientActivity.buildUrl(host));
+                    if (!host.isEmpty()) {
+                        it.putExtra(ClientActivity.EXTRA_URL, ClientActivity.buildUrl(host));
+                    }
                     // 进副机模式后本机就当显示器用，先松掉音频与内核占的内存
                     audio.stop();
                     releaseEmulator();
                     refreshRomText();
                     startActivity(it);
                 })
+                .setNeutralButton("扫描局域网", (d, w) -> scanClients())
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /**
+     * 【0.1.305】副机模式不再要求手输 IP：扫本机所在 /24 网段的 8080，
+     * 拿 /api/time 握手（0.1.138 起就有，老主机也认得出来），列出真的活着的主机。
+     */
+    private void scanClients() {
+        Toast.makeText(this, "正在扫描局域网…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            final java.util.List<String> hits = ClientActivity.scanHosts();
+            runOnUiThread(() -> {
+                if (hits.isEmpty()) {
+                    Toast.makeText(this,
+                            "没扫到主机：确认主机开着「串流副屏」、两台设备连同一个 Wi-Fi",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("找到 " + hits.size() + " 台主机")
+                        .setItems(hits.toArray(new String[0]), (d, i) -> {
+                            String host = hits.get(i);
+                            ClientActivity.setHost(this, host);
+                            Intent it = new Intent(this, ClientActivity.class);
+                            it.putExtra(ClientActivity.EXTRA_URL, ClientActivity.buildUrl(host));
+                            audio.stop();
+                            releaseEmulator();
+                            refreshRomText();
+                            startActivity(it);
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+            });
+        }, "dp-scan").start();
     }
 
     /**
@@ -4269,6 +4315,8 @@ public class MainActivity extends Activity {
         }
         // 0.1.239：设置页每次打开都重算渲染后端文案（偏好 / 本进程实装库）
         updateVkBtn();
+        // 0.1.305：PS1 BIOS 状态也每次重算（用户可能在别处放进了新 BIOS）
+        if (ps1BiosText != null) ps1BiosText.setText("PS1 BIOS：" + Ps1Bios.status());
         updateNav(2);
     }
 
@@ -5250,6 +5298,28 @@ public class MainActivity extends Activity {
             importKeyFile(uri, false);
         } else if (requestCode == REQ_CIA_INSTALL) {
             installCiaFromUri(uri);
+        } else if (requestCode == REQ_PS1_BIOS) {
+            final String err = Ps1Bios.importFrom(getContentResolver(), uri);
+            if (ps1BiosText != null) ps1BiosText.setText("PS1 BIOS：" + Ps1Bios.status());
+            Toast.makeText(this, err == null
+                            ? "BIOS 已放入 files/ps1，重进 PS1 游戏生效"
+                            : "没导入成功：" + err,
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * 【0.1.305】导入 PS1 BIOS：随便从哪选一个 scph*.bin，拷进 files/ps1 就生效。
+     * 不限制 MIME —— 网盘/文件管理器给 .bin 报的类型五花八门，真伪交给内核按内容判定。
+     */
+    private void pickPs1Bios() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQ_PS1_BIOS);
+        } catch (Exception e) {
+            Toast.makeText(this, "打不开文件选择器：" + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -5972,6 +6042,8 @@ public class MainActivity extends Activity {
                     dpTag = "Md";
                 } else if ("ps1".equals(sd.id)) {
                     // 【0.1.303】PS1：saveDir 就是 files/ps1，内核在其中直接找 scph*.bin 与记忆卡
+                    // 【0.1.305】没有 BIOS 时先提示一次：HLE 能进游戏，但部分盘会黑屏/卡开头
+                    Ps1Bios.hintOnce(this);
                     rc = new Ps1Core(file.getAbsolutePath(), saveDir.getAbsolutePath());
                     dpTag = "Ps1";
                 } else {

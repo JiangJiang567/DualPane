@@ -103,6 +103,25 @@
     <div id="local" class="muted">本机还没有缓存的 ROM</div>
   </div>
 
+  <!-- 【0.1.305】从这台设备自己的存储里选 ROM：主机不在、ROM 没进共享目录也能玩 -->
+  <div class="card">
+    <div class="head">
+      <b>从本机选 ROM</b>
+      <span class="muted" style="font-size:11px">只存在这台设备，不上传主机</span>
+    </div>
+    <div class="row">
+      <label class="ghost" style="display:inline-block;background:#222a34;color:#cfdcec;border-radius:7px;padding:7px 12px;font-size:13px;font-weight:600;cursor:pointer">
+        选择文件
+        <input type="file" id="fileIn" multiple style="display:none">
+      </label>
+      <span class="muted" id="pickMeta" style="font-size:11px">选完自动存进上面的本机库，下次直接点运行</span>
+    </div>
+    <div class="muted" id="pickLog" style="margin-top:6px;font-size:11px">
+      支持 .nes .gba .gb .gbc .sfc .smc .md .gen .sms .gg .pce，也支持 .zip（内核自己解压）。
+      选择器不按类型过滤，别的文件选了会跳过。
+    </div>
+  </div>
+
   <div class="card">
     <b>自检输出</b>
     <pre id="log">—</pre>
@@ -186,7 +205,12 @@ function tx(mode, fn) {
   });
 }
 
-function cacheKey(r) { return r.id + ':' + (r.size || 0); }
+// 【0.1.306】本机导入的条目 id 是空的，key 里带文件名（local:名:大小），不能再按 id:size 拼，
+// 否则 jsnes 拒 mapper 换 FCEUmm 时会去库里找 ":786448" 这种永远不存在的键（真机踩过）。
+function cacheKey(r) {
+  if (r && r.key) return r.key;
+  return ((r && r.id !== undefined && r.id !== null) ? r.id : '') + ':' + ((r && r.size) || 0);
+}
 
 function cachePut(key, blob, r) {
   return tx('readwrite', function (s) {
@@ -353,7 +377,7 @@ function renderLocal() {
       '<div class="top">' +
         '<div class="name">' + it.name + '</div>' +
         '<div class="meta">' + fmt(it.size) + '</div>' +
-        '<span class="tag local">本地</span>' +
+        '<span class="tag local">' + (k.indexOf('local:') === 0 ? '本机文件' : '本地') + '</span>' +
         '<button data-play="' + k + '">运行</button>' +
         '<button class="ghost small" data-del="' + k + '">删</button>' +
       '</div>' +
@@ -367,8 +391,9 @@ function renderLocal() {
       var k = b.getAttribute('data-play');
       var it = CACHE[k];
       if (it) {
-        if (isGba({ name: it.name, sys: it.sys })) openEjs(k, it);
-        else openFromBlob(it.blob, { name: it.name, size: it.size, id: it.id, sys: it.sys }, b.closest('.item'));
+        if (isZip(it)) openEjs(k, it, ejsCoreForZip(it));
+        else if (isGba({ name: it.name, sys: it.sys })) openEjs(k, it);
+        else openFromBlob(it.blob, { key: k, name: it.name, size: it.size, id: it.id || '', sys: it.sys }, b.closest('.item'));
       }
     });
   });
@@ -381,6 +406,16 @@ function renderLocal() {
 }
 
 // GBA/SFC 走 iframe：EmulatorJS + mGBA / Snes9x 内核，ROM 从本机库按 key 直供（同源的子页自己读 IDB）
+// 【0.1.306】本机选进来的 .zip 只能整包喂 EmulatorJS（它自带解压），jsnes 那条路解不了；
+// 所以按导入时认出的机种直接选核心，FC 的 zip 走 FCEUmm。
+function isZip(r) { return /\.zip$/i.test((r && r.name) || ''); }
+
+function ejsCoreForZip(r) {
+  var s = ((r && r.sys) || '').toLowerCase();
+  if (s === 'nes') return 'fceumm';
+  return ejsCoreOf(r) || 'mgba';
+}
+
 function openEjs(key, r, coreOverride) {
   var core = coreOverride || ejsCoreOf(r);
   document.body.classList.add('gba');
@@ -399,6 +434,7 @@ function openEjs(key, r, coreOverride) {
 function closeEjs() {
   document.body.classList.remove('gba');
   $('ejsFrame').src = 'about:blank';
+  if (RUN.fallbackEjs) { RUN.fallbackEjs = false; back(); }   // 被 jsnes 兜底带进来的，顺手清掉底下那层死壳
 }
 
 // 【0.1.252】副屏虚拟键接管：外层（rtc.html）把按键位发进来，转给 EJS 子页。
@@ -499,7 +535,11 @@ var RUN = {
   nes: null, raf: 0, stop: true, paused: false,
   frames: 0, fb: null, dirty: false,
   acc: 0, last: 0, rom: null,
-  ctx: null, img: null, u32: null
+  ctx: null, img: null, u32: null,
+  // 【0.1.306】jsnes 认不了 mapper 时是被迫换到 FCEUmm iframe 的：
+  // 子页点「回清单」除了关 iframe，还得把这层 jsnes 的黑色运行壳一起收掉，
+  // 否则露出「解包…」的旧画面，看着像卡死（真机踩过）。
+  fallbackEjs: false
 };
 
 function initCanvas() {
@@ -618,6 +658,7 @@ function fail(e) {
     // 头里没解析出来（比如 UNIF）但 jsnes 自己拒了 —— 同样自动换 FCEUmm，别让人对着黑屏猜
     if (RUN.cur) {
       log('jsnes 拒了这个 mapper（' + mp[1] + '），自动改用 FCEUmm 内核…');
+      RUN.fallbackEjs = true;
       openEjs(cacheKey(RUN.cur), RUN.cur, 'fceumm');
       return;
     }
@@ -659,6 +700,7 @@ function start(ab, r) {
     var m = nesMapperOf(ab);
     if (m > 0 && !jsnesMapperOk(m)) {
       log('这款卡带是 mapper ' + m + '，jsnes 不支持，自动改用 FCEUmm 内核…');
+      RUN.fallbackEjs = true;
       openEjs(cacheKey(r), r, 'fceumm');
       return;
     }
@@ -823,6 +865,7 @@ function back() {
   RUN.stop = true;
   if (RUN.raf) { cancelAnimationFrame(RUN.raf); RUN.raf = 0; }
   RUN.nes = null; RUN.paused = false; RUN.last = 0; RUN.acc = 0;
+  RUN.fallbackEjs = false;
   KBD = {};
   audioStop();
   document.body.classList.remove('running');
@@ -868,6 +911,86 @@ $('btnClear').addEventListener('click', function () {
   if (!Object.keys(CACHE).length) return;
   cacheClear().then(function () { log('本机缓存已清空'); load(); });
 });
+// ─────────────────────────────────────────────────────────────
+// 【0.1.305】从本机存储选 ROM：系统文件选择器给的 Blob 直接落进同一个本机库
+// （和「从主机下载后缓存」共一张表、同一条播放路径，不额外开第二套入口）
+// ─────────────────────────────────────────────────────────────
+var EXT_SYS = {
+  nes: 'nes', unf: 'nes', fds: 'nes',
+  gba: 'gba', gbc: 'gbc', gb: 'gb', sgb: 'gb',
+  smc: 'snes', sfc: 'snes', fig: 'snes', swc: 'snes',
+  md: 'md', gen: 'md', smd: 'md', '32x': 'md',
+  sms: 'sms', gg: 'gg', pce: 'pce', sgx: 'pce'
+};
+
+function extOf(n) {
+  var m = /\.([a-z0-9]+)$/i.exec(n || '');
+  return m ? m[1].toLowerCase() : '';
+}
+
+function sysOfName(n) { return EXT_SYS[extOf(n)] || ''; }
+
+// zip 里挑机种：条目文件名在压缩包 header 里是明文，扫前 128 KB 足够认出第一个 ROM
+function guessSysFromZip(blob) {
+  try {
+    if (!blob.slice || !blob.text) return Promise.resolve('');
+    return blob.slice(0, 131072).text().then(function (txt) {
+      var m = /\.(nes|unf|fds|gba|gbc|gb|sgb|smc|sfc|fig|swc|md|gen|smd|sms|gg|pce|sgx)\b/i.exec(txt);
+      return m ? (EXT_SYS[m[1].toLowerCase()] || '') : '';
+    }).catch(function () { return ''; });
+  } catch (e) { return Promise.resolve(''); }
+}
+
+// 注意 id 特意留空：子页看到 id 会去主机 /rom/<id> 拉，本机文件只能走本机库那条路
+function importOne(f) {
+  return new Promise(function (res) {
+    var name = f.name || 'rom';
+    var key = 'local:' + name + ':' + f.size;
+    var save = function (sys) {
+      cachePut(key, f, { id: '', name: name, sys: sys, size: f.size }).then(function () {
+        CACHE[key] = { key: key, id: '', name: name, sys: sys, size: f.size, at: Date.now(), blob: f };
+        res(sys ? null : ('认不出机种，先存着：' + name));
+      }).catch(function (e) { res('写入本机库失败：' + (e && e.message ? e.message : e)); });
+    };
+    var sys = sysOfName(name);
+    if (sys) return save(sys);
+    if (extOf(name) === 'zip') return guessSysFromZip(f).then(save);
+    res('不支持的类型，跳过：' + name);        // 认不出的别往库里塞，免得本机库全是垃圾
+  });
+}
+
+function importFiles(list) {
+  var arr = Array.prototype.slice.call(list || []);
+  if (!arr.length) return;
+  var bad = [], i = 0;
+  $('pickMeta').textContent = '导入 0 / ' + arr.length;
+  (function next() {
+    if (i >= arr.length) {
+      $('pickMeta').textContent = '本批 ' + arr.length + ' 个已存进本机库';
+      $('pickLog').innerHTML = bad.length
+        ? '<span class="bad">' + bad.join('<br>') + '</span>'
+        : '存好了：在上面「本机库」点『运行』就能开。';
+      load();                                    // 重新读库，顺带刷新容量
+      return;
+    }
+    var f = arr[i++];
+    importOne(f).then(function (err) {
+      if (err) bad.push(err);
+      $('pickMeta').textContent = '导入 ' + i + ' / ' + arr.length;
+      next();
+    });
+  })();
+}
+
+(function () {
+  var el = $('fileIn');
+  if (!el) return;
+  el.addEventListener('change', function () {
+    importFiles(el.files);
+    el.value = '';        // 清空才能重复选同一个文件（覆盖旧条目）
+  });
+})();
+
 load();
 </script>
 </body>
