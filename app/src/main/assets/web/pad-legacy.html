@@ -22,46 +22,46 @@
   #rot { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
     -webkit-transform-origin: 0 0; transform-origin: 0 0; }
 
-  /* ---------- 顶栏（0.1.309：改成半透明浮层，不再占画面高度） ----------
-     3 秒没操作自动淡到 30%，画面上永远是画面；点顶栏任意位置只负责「叫醒」，不会误触按钮。 */
-  #bar { position: absolute; left: 0; top: 0; width: 100%; height: 40px; z-index: 20;
-    background: rgba(9,13,18,.72);
-    background: -webkit-linear-gradient(top, rgba(26,34,43,.82) 0, rgba(8,12,16,.68) 100%);
-    border-bottom: 1px solid rgba(34,48,64,.55);
-    -webkit-transition: opacity .5s; transition: opacity .5s; }
-  #bar.dim { opacity: .3; }
-  #dot { position: absolute; left: 10px; top: 16px; width: 8px; height: 8px; border-radius: 50%;
-    background: #6b7f90; -webkit-transition: background .3s; transition: background .3s; }
+  /* ---------- 菜单球（0.1.309：跟主机画面里那颗 ⚙ 一个路子） ----------
+     平时画面上一颗 36px 半透明圆钮贴在正中上方，不占布局、不挡内容；
+     点一下展开菜单面板，再点一下（或点画面）收起。3 秒不动自动淡到更浅。 */
+  #ball { position: absolute; left: 50%; margin-left: -18px; top: 6px; width: 36px; height: 36px;
+    z-index: 25; padding: 0; text-align: center;
+    color: #eef3f8; font-family: inherit; border-radius: 50%;
+    border: 1px solid rgba(255,255,255,.33); background: rgba(16,19,24,.25);
+    -webkit-appearance: none; appearance: none; opacity: .35;
+    -webkit-transition: opacity .35s, background .2s; transition: opacity .35s, background .2s; }
+  /* 图标用三根 CSS 小横条画，不依赖字体里有没有 ⚙（老设备上那个字符经常缺字变豆腐块） */
+  #ball i { position: absolute; left: 50%; margin-left: -7px; width: 14px; height: 2px;
+    border-radius: 1px; background: #e6eef6; display: block; }
+  #ball .b1 { top: 12px; }
+  #ball .b2 { top: 17px; }
+  #ball .b3 { top: 22px; }
+  #ball.on { opacity: 1; background: rgba(16,19,24,.62); }
+  #ball.faint { opacity: .18; }
+  /* 状态只活菜单里：点开才显示，收起时画面上一个字都不占 */
+  #dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px;
+    vertical-align: middle; background: #6b7f90; -webkit-transition: background .3s; transition: background .3s; }
   #dot.ok { background: #43d17a; -webkit-box-shadow: 0 0 6px #43d17a; box-shadow: 0 0 6px #43d17a; }
   #dot.bad { background: #e5544b; -webkit-box-shadow: 0 0 6px #e5544b; box-shadow: 0 0 6px #e5544b; }
   #dot.wait { background: #e0a33a; }
-  #st { position: absolute; left: 26px; top: 0; height: 40px; line-height: 40px;
-    right: 172px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    color: #93a9bb; font-size: 12px; }
-  .b { position: absolute; top: 6px; height: 28px; padding: 0 12px; line-height: 26px;
-    border-radius: 14px; border: 1px solid #3b4d60;
-    background: #1b232c; background: -webkit-linear-gradient(top, #26313d 0, #18202a 100%);
-    color: #dfe7ee; font-size: 12px; font-family: inherit;
-    -webkit-appearance: none; appearance: none; }
-  .b:active { background: #2f4152; border-color: #56718a; }
-  .b.on { border-color: #4f9ad6; color: #cfe6ff; }
-  #bLayout { right: 106px; }
-  /* 旋转钮：横 / 竖 / 反 三态，字少才不会在 320 宽的老屏上挤爆顶栏 */
-  #bRot { right: 62px; width: 40px; padding: 0; text-align: center; }
-  #bMenu { right: 8px; width: 34px; padding: 0; text-align: center; font-size: 15px; }
+  #st { display: inline; color: #93a9bb; font-size: 12px; }
 
-  /* ---------- 弹出菜单 ---------- */
-  #menu { position: absolute; left: 8px; right: 8px; top: 46px; z-index: 30;
+  /* ---------- 弹出菜单（点球才出来，收起时完全消失） ---------- */
+  /* max-height 用百分比（相对 #rot），320×240 那种小屏面板自己出滚动条，按钮不会跑出屏外 */
+  #menu { position: absolute; left: 8px; right: 8px; top: 48px; z-index: 30;
+    max-height: 88%; overflow-y: auto; -webkit-overflow-scrolling: touch;
     background: #131a22; background: -webkit-linear-gradient(top, #18212b 0, #10161d 100%);
     border: 1px solid #2b3a4a; border-radius: 10px;
     -webkit-box-shadow: 0 8px 22px rgba(0,0,0,.65); box-shadow: 0 8px 22px rgba(0,0,0,.65);
     padding: 6px 0; display: none; }
   #menu.show { display: block; }
-  #menu .row { padding: 7px 10px; white-space: nowrap; overflow: hidden;
+  /* 行内允许换行：窄屏（320）上「工具」那五颗按钮会折成两行，不许被 overflow 切掉 */
+  #menu .row { padding: 7px 10px; white-space: normal; overflow: hidden;
     border-bottom: 1px solid #1e2833; }
   #menu .row:last-child { border-bottom: 0; }
   #menu .lb { display: inline-block; width: 46px; color: #6f8496; font-size: 12px; }
-  .m { display: inline-block; height: 30px; padding: 0 11px; margin: 0 6px 0 0;
+  .m { display: inline-block; height: 30px; padding: 0 11px; margin: 0 6px 4px 0;
     line-height: 28px; border-radius: 8px; border: 1px solid #33424f;
     background: #1a222b; color: #c3d2df; font-size: 12px; font-family: inherit;
     -webkit-appearance: none; appearance: none; }
@@ -107,15 +107,10 @@
 
 <div id="rot">
 
-<div id="bar">
-  <span id="dot" class="wait"></span>
-  <div id="st">连接中…</div>
-  <button class="b" id="bLayout">并排</button>
-  <button class="b" id="bRot">横</button>
-  <button class="b" id="bMenu">☰</button>
-</div>
+<button id="ball"><i class="b1"></i><i class="b2"></i><i class="b3"></i></button>
 
 <div id="menu">
+  <div class="row"><span id="dot" class="wait"></span><span id="st">连接中…</span></div>
   <div class="row"><span class="lb">布局</span>
     <button class="m" data-l="both">并排</button>
     <button class="m" data-l="top">只看上屏</button>
@@ -127,6 +122,7 @@
     <button class="m" data-q="2">无损</button>
   </div>
   <div class="row"><span class="lb">工具</span>
+    <button class="m" id="mRot">横</button>
     <button class="m" id="mSlow">慢速</button>
     <button class="m" id="mFull">全屏</button>
     <button class="m" id="mRe">重连</button>
@@ -246,10 +242,11 @@
     layoutNow();
   }
   function syncRotBtn() {
-    var b = document.getElementById('bRot');
+    var b = document.getElementById('mRot');
     // 横=侧转成横屏 / 正=不转（跟随窗口）/ 反=反方向横屏 / 倒=倒装（车机）
+    if (!b) return;
     b.innerHTML = (rot === 90) ? '横' : (rot === 270) ? '反' : (rot === 180) ? '倒' : '正';
-    b.className = 'b' + (rot ? ' on' : '');
+    b.className = 'm' + (rot ? ' on' : '');
   }
   // 屏幕坐标 → #rot 内部（未旋转）坐标。整页转过之后，触点、涟漪、触摸板归一化都要先过这里。
   function localPt(ev) {
@@ -529,20 +526,18 @@
   // 1 并排 / 2 只看上屏 / 3 只看下屏。不用 Tab 循环：老浏览器里 Tab 是焦点跳转，抢不过浏览器自己。
   var HOTKEY = { 49: 'both', 50: 'top', 51: 'bottom' };
   document.onkeydown = function (e) {
-    barShow();
+    ballShow();
     if (!HOTKEY[e.keyCode]) return;
     if (e.preventDefault) e.preventDefault();
     layout = HOTKEY[e.keyCode];
     syncLayoutUI(); layoutNow(); savePref();
   };
 
-  // ---------- 顶栏 / 菜单 ----------
+  // ---------- 菜单球 / 菜单面板 ----------
   var LAYOUT_TXT = { both: '并排', top: '只看上屏', bottom: '只看下屏' };
-  var LAYOUTS = ['both', 'top', 'bottom'];
-  var bLayout = document.getElementById('bLayout');
+  var ball = document.getElementById('ball');
 
   function syncLayoutUI() {
-    bLayout.innerHTML = LAYOUT_TXT[layout] || '并排';
     markRow('l', layout);
   }
   function markRow(attr, val) {
@@ -558,17 +553,9 @@
   function markSlow() {
     document.getElementById('mSlow').className = 'm' + (slow ? ' on' : '');
   }
-  bLayout.onclick = function () {
-    var i = 0;
-    for (var k = 0; k < LAYOUTS.length; k++) if (LAYOUTS[k] === layout) i = k;
-    layout = LAYOUTS[(i + 1) % LAYOUTS.length];
-    syncLayoutUI();
-    layoutNow();
-    savePref();
-  };
   // 【0.1.308】旋转钮：横(90) → 竖(0) → 反横(270) → 倒(180) → 横(90) 循环；
   // auto 状态下按当前实际角度接着往下走，点一下就变成手动钉死（记进偏好）。
-  document.getElementById('bRot').onclick = function () {
+  document.getElementById('mRot').onclick = function () {
     var seq = [90, 0, 270, 180];
     var cur = rot, i = 0;
     for (var k = 0; k < seq.length; k++) if (seq[k] === cur) i = k;
@@ -576,39 +563,38 @@
     savePref();
     applyRot();
   };
-  document.getElementById('bMenu').onclick = function () {
-    menu.className = menu.className === 'show' ? '' : 'show';
+  // 菜单球：点一下开/关面板；面板开着时球是亮的（opacity 1）
+  function toggleMenu(open) {
+    if (open === undefined) open = (menu.className !== 'show');
+    menu.className = open ? 'show' : '';
+    ball.className = open ? 'on' : (ballFaint ? 'faint' : '');
+  }
+  ball.onclick = function (e) {
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (e && e.preventDefault) e.preventDefault();
+    toggleMenu();
+    ballShow();
   };
   stage.onclick = function () {
-    if (menu.className === 'show') menu.className = '';
-    barShow();
+    if (menu.className === 'show') toggleMenu(false);
+    ballShow();
   };
 
-  // ---------- 顶栏自动淡出（0.1.309）----------
-  // 3 秒没操作淡到 30%，把顶上那条也让给画面；摸一下画面、按任意键、点顶栏 → 立刻满不透明并重新计时。
-  // 淡化状态下点顶栏只「叫醒」，那一下不会触发按钮 —— 否则想叫醒却把菜单点开了。
-  var barEl = document.getElementById('bar');
-  var dimTimer = null, barDim = false;
-  function barShow() {
-    if (barDim) { barDim = false; barEl.className = ''; }
-    if (dimTimer) clearTimeout(dimTimer);
-    dimTimer = setTimeout(function () { barDim = true; barEl.className = 'dim'; }, 3000);
+  // ---------- 菜单球自动淡出（0.1.309）----------
+  // 3 秒没操作淡到 18%：画面上只剩一个几乎看不见的点；摸画面、按任意键、点球 → 回到 35%（展开时 100%）。
+  var ballFaint = false, faintTimer = null;
+  function ballShow() {
+    ballFaint = false;
+    if (faintTimer) clearTimeout(faintTimer);
+    ball.className = (menu.className === 'show') ? 'on' : '';
+    faintTimer = setTimeout(function () {
+      if (menu.className === 'show') return;
+      ballFaint = true;
+      ball.className = 'faint';
+    }, 3000);
   }
-  // 捕获阶段拦：先于按钮自己的 onclick，叫醒后把这一次点击吞掉
-  barEl.addEventListener('click', function (e) {
-    if (!barDim) return;
-    if (e.stopPropagation) e.stopPropagation();
-    if (e.preventDefault) e.preventDefault();
-    barShow();
-  }, true);
-  // 摸画面（点/触）也立刻叫醒；点在顶栏上的那一下交给上面的捕获拦，不算「操作」
-  function inBar(e) {
-    var t = e.target || e.srcElement;
-    while (t && t !== document.body) { if (t === barEl) return true; t = t.parentNode; }
-    return false;
-  }
-  document.ontouchstart = function (e) { if (!inBar(e)) barShow(); };
-  document.onmousedown = function (e) { if (!inBar(e)) barShow(); };
+  document.ontouchstart = function () { ballShow(); };
+  document.onmousedown = function () { ballShow(); };
 
   (function () {
     var nodes = menu.getElementsByTagName('button');
@@ -714,7 +700,7 @@
   syncQuality();
   layoutNow();
   markSlow();
-  barShow();
+  ballShow();
   window.onresize = function () { applyRot(); };
   // 老 iOS / 部分老 Android 转屏只发 orientationchange 不发 resize；进全屏改了视口也不一定发 resize
   window.onorientationchange = function () { setTimeout(applyRot, 260); };
