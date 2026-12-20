@@ -1273,7 +1273,17 @@ public final class MjpegServer {
                 respond(out, "application/json; charset=utf-8",
                         Devices.listJson().getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/pad-page")) {
-                serveHtml(out, "web/pad.html");
+                // 【0.1.315】纯手柄入口按内核分流。pad.html 是 ES6（pointer/fetch），Wii U / PSV /
+                // IE 时代的内核进去就是白屏；这类 UA（含认不出的）一律给兼容版的纯手柄档。
+                // 最坏情况只是少几项新特性，但一定能用——这正是老设备兜底的原则。
+                // ?player= 两边同名，原样带过去。
+                if (isModernBrowser(uaHdr)) {
+                    serveHtml(out, "web/pad.html");
+                } else {
+                    String pl = queryParam(path, "player");
+                    respondRedirect(out, "/pad-legacy?pad=1"
+                            + (pl == null || pl.isEmpty() ? "" : "&player=" + pl), null);
+                }
             } else if (path.startsWith("/help")) {
                 // 【0.1.210】内置说明书：与 App 内 HelpActivity 读的同一份文件，只此一份
                 serveHtml(out, "web/help.html");
@@ -2577,12 +2587,14 @@ public final class MjpegServer {
      * 【0.1.296】`/pick` 导航页的固定选项：序号即链接里的 `p`，也是 cookie `dp_last` 的值。
      * 只认这张表，别的一律按 0 处理——既省得解析 URL 编码，也顺手堵掉开放重定向。
      *
-     * 【0.1.314】收到 5 条：三个玩法页各一条（完整 / 兼容 / 纯手柄）+ 虚拟手柄（无画面）+ 传文件。
+     * 【0.1.315】收到 4 条：完整 / 兼容 / 纯手柄 / 传文件。
      * 下标 0 空着是给「回到自动判断」留位（pickTarget 只认 i > 0）。
-     * pad-legacy 的慢速档不再单列一行：页内顶部那颗「慢速」胶囊一键切。
+     * 「纯手柄」只留一条 /pad-page：服务端按 UA 分给 pad.html 或 pad-legacy?pad=1，
+     * 用户不用知道自己那台算新的还是老的（0.1.314 曾并列两条，功能完全重复）。
+     * pad-legacy 的慢速档不单列：菜单球里一键切，另有 3 秒没出图的自动降级。
      */
     private static final String[] PICK_PATHS = {
-            "/", "/rtc-page", "/pad-legacy", "/pad-legacy?pad=1", "/pad-page", "/rom-send"
+            "/", "/rtc-page", "/pad-legacy", "/pad-page", "/rom-send"
     };
 
     /** cookie 里取一个键；没有返回 null */

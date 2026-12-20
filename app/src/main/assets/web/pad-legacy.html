@@ -204,7 +204,7 @@
 </div>
 
 <div id="padlayer">
-  <div id="phud"><div class="chip" id="hSeat">P1</div><div class="chip" id="hMode">手柄</div><div class="chip" id="hSlow">慢速</div></div>
+  <div id="phud"><div class="chip" id="hSeat">P1</div><div class="chip" id="hMode">手柄</div></div>
   <div class="pb sh l" data-bit="512">L</div>
   <div class="pb sh r" data-bit="256">R</div>
   <div class="pb sh2 l" data-bit="4096">L2</div>
@@ -634,9 +634,12 @@
   }
   for (var pi = 0; pi < padNodes.length; pi++) bindPad(padNodes[pi]);
 
-  // 顶部状态条：席位 / 档位 / 慢速三个快捷键（老设备触摸时 touch 与 mouse 会各来一发，用时间戳去重）
+  // 顶部状态条：席位 / 档位两个快捷键（老设备触摸时 touch 与 mouse 会各来一发，用时间戳去重）
+  // 【0.1.315】0.1.314 在这里加过第三颗「慢速」胶囊，属于设计错误：HUD 只在手柄层显示，
+  // 而手柄层不拉流（padOn 时 openStreams 不开），慢速在那儿切了也没效果。已撤掉，
+  // 慢速仍走菜单球里的 mSlow，加上 3 秒没出图的自动降级。
   function hudSync() {
-    var s = document.getElementById('hSeat'), m = document.getElementById('hMode'), w = document.getElementById('hSlow');
+    var s = document.getElementById('hSeat'), m = document.getElementById('hMode');
     if (!s || !m) return;
     if (!padOn) return;              // 手柄层没显示时量不到高度，等 applyPad 后再刷
     s.innerHTML = 'P' + player;
@@ -644,15 +647,9 @@
     m.className = padNav ? 'chip on' : 'chip';
     s.style.lineHeight = s.offsetHeight + 'px';
     m.style.lineHeight = m.offsetHeight + 'px';
-    // 【0.1.314】慢速从菜单球里提出一颗常驻胶囊：卡顿/花屏时不用先开菜单再找
-    if (w) {
-      w.innerHTML = slow ? '慢速✓' : '慢速';
-      w.className = slow ? 'chip on' : 'chip';
-      w.style.lineHeight = w.offsetHeight + 'px';
-    }
   }
   (function () {
-    var s = document.getElementById('hSeat'), m = document.getElementById('hMode'), w = document.getElementById('hSlow');
+    var s = document.getElementById('hSeat'), m = document.getElementById('hMode');
     if (!s || !m) return;
     function tap(el, fn) {
       var at = 0;
@@ -676,7 +673,6 @@
       padReleaseAll();
       syncBody();
     });
-    if (w) tap(w, toggleSlow);
   })();
 
   // ---------- 摇杆（0.1.311）----------
@@ -936,14 +932,8 @@
   function markSlow() {
     var b = document.getElementById('mSlow');
     if (b) b.className = 'm' + (slow ? ' on' : '');
-    // 顶部胶囊跟着变：HUD 是常驻的，慢速开关状态必须一眼能看出来
-    var w = document.getElementById('hSlow');
-    if (w) {
-      w.innerHTML = slow ? '慢速✓' : '慢速';
-      w.className = slow ? 'chip on' : 'chip';
-    }
   }
-  /** 【0.1.314】慢速开关抽成函数：菜单球里的 mSlow 与顶部 hSlow 胶囊共用一套逻辑 */
+  /** 【0.1.314】慢速开关抽成函数，菜单球里的 mSlow 用它；0.1.315 撤掉重复的 HUD 胶囊后只剩这一处入口 */
   function toggleSlow() {
     if (slow) {
       // 关慢速 = 回到 MJPEG：重新开流
