@@ -97,6 +97,8 @@ public class MainActivity extends Activity {
     private Button allSecBtn;
     private Button streamDiagBtn;
     private Button devBtn;
+    /** 【1.0.1】「开发者菜单」显式开关（与设置页标题长按共用 debugItems 偏好）。 */
+    private Button devMenuBtn;
     private Button backBtn;
     private android.view.View homePage;
     private android.view.View pageSettings;
@@ -482,6 +484,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         // 【0.1.265】NDS 渲染档。NDS 侧快不快只看 GPU 填充率（2x 比 1x 多 9~16ms），
         // 旗舰机能 2x 拿 3D 细节，中低端机软 1x 才稳 60fps —— 所以默认交给自动档实测。
+        // 【1.0.1】这颗现在是「全局默认」：某款 ROM 想单独指定，去游戏库长按它 → 渲染方式。
         ndsRenderBtn = button("", v -> cycleNdsRenderMode());
         ndsRenderBtn.setOnLongClickListener(v -> {
             // 【0.1.266】长按 = 我想重新测：档位和模式一起归位（模式若被锁在画质优先，
@@ -651,6 +654,28 @@ public class MainActivity extends Activity {
         row5.addView(button("导出崩溃记录", v -> exportCrashLog()));
         row5.addView(button("设备诊断", v -> showDiag()));
         sec_adv.addView(row5);
+
+        // 【1.0.1】开发者菜单：工程向入口（ROM 体检 / 3DS 批量体检 / 单款深挖 / 画质实验室 /
+        // 渲染后端 / 采样 / 发帧方式 / 协议自测）集中到这一个显式开关下，默认关。
+        // 以前只有「长按设置页标题 2 秒」这个隐藏手势，用户找不到；现在是可点的一行。
+        // 两级门：简单模式下「高级」整块隐藏，开了高级设置才看得到这一行。
+        LinearLayout rowDev = new LinearLayout(this);
+        rowDev.setOrientation(LinearLayout.HORIZONTAL);
+        rowDev.setGravity(Gravity.CENTER);
+        rowDev.setPadding(0, 10, 0, 0);
+        devMenuBtn = button("", v -> {
+            boolean on = !debugItemsOn();
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                    .putBoolean("debugItems", on).apply();
+            applyDebugUi();
+            Toast.makeText(this, on
+                            ? "开发者菜单已开：游戏库 ⋮ 里出现体检项，设置页出现调试项"
+                            : "开发者菜单已关",
+                    Toast.LENGTH_SHORT).show();
+        });
+        devMenuBtn.setText(debugItemsOn() ? "开发者菜单：开" : "开发者菜单：关");
+        rowDev.addView(devMenuBtn);
+        sec_adv.addView(rowDev);
 
         // M1 画质实验室（实验性）：SGSR1 GPU 微基准 + LiteRT NPU 探测。
         // 只在用户明确点击时进入，不加载内核、不改主渲染路径，不影响正常使用。
@@ -1487,6 +1512,8 @@ public class MainActivity extends Activity {
     private void applyDebugUi() {
         boolean on = debugItemsOn();
         for (android.view.View v : dbgViews) v.setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);
+        // 【1.0.1】显式开关的文案跟着走（长按标题切换时也要同步，所以放这里而不是点击回调里）
+        if (devMenuBtn != null) devMenuBtn.setText(on ? "开发者菜单：开" : "开发者菜单：关");
     }
 
     private void applySimpleUi() {
@@ -1960,10 +1987,14 @@ public class MainActivity extends Activity {
         pm.getMenu().add(0, 4, 3, "归位（按机种归类）");
         pm.getMenu().add(0, 5, 4, "回收站");
         pm.getMenu().add(0, 6, 5, "库信息");
-        pm.getMenu().add(0, 7, 6, "ROM 体检（NDS）");
+        // 【1.0.1】体检三项归到「开发者菜单」下：它们是排雷工具，不是日常功能。
+        // 「库信息」「清理重复副本」保持常显 —— 用户自己查容量、清重复副本时要用。
+        if (debugItemsOn()) pm.getMenu().add(0, 7, 6, "ROM 体检（NDS）");
         pm.getMenu().add(0, 8, 7, "清理重复副本");
-        pm.getMenu().add(0, 9, 8, "3DS 批量体检");
-        pm.getMenu().add(0, 10, 9, "3DS 单款深挖");
+        if (debugItemsOn()) {
+            pm.getMenu().add(0, 9, 8, "3DS 批量体检");
+            pm.getMenu().add(0, 10, 9, "3DS 单款深挖");
+        }
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: refreshLibrary(true); return true;
@@ -2716,6 +2747,30 @@ public class MainActivity extends Activity {
         return getSharedPreferences("dualpane_nds", MODE_PRIVATE);
     }
 
+    /**
+     * 【1.0.1】这颗 ROM 的 NDS 渲染方式：auto / soft / hq。
+     *
+     * 为什么按 ROM 记：渲染器在 loadRom 时定死，而「2x 撑不撑得住」取决于这款 ROM 的
+     * 填充率负载，不是一个设备级数字能概括 —— FF3 的片头 CG 与实时 3D 场景差一个档次。
+     * 设置页那颗现在是「没单独指定的 ROM 走哪档」。
+     * 键沿用 game code（换文件名/换目录都不丢），旧版 soft_&lt;gc&gt; 布尔仍作兼容读。
+     */
+    private String renderOf(String gc) {
+        String v = ndsPrefs().getString("render_" + gc, null);
+        if (v != null) return v;
+        return ndsPrefs().getBoolean("soft_" + gc, false) ? "soft" : "auto";
+    }
+
+    private void setRenderOf(String gc, String v) {
+        ndsPrefs().edit().putString("render_" + gc, v).apply();
+    }
+
+    private static String renderLabel(String v) {
+        if ("soft".equals(v)) return "强制软 1x";
+        if ("hq".equals(v)) return "强制画质";
+        return "跟随全局";
+    }
+
     /** GameCode（4 字节，非可打印换 '?'）——prefs 的键，换文件名也不丢设置。 */
     private static String gameCodeOf(byte[] hdr) {
         if (hdr == null || hdr.length < 0x10) return "";
@@ -2776,9 +2831,8 @@ public class MainActivity extends Activity {
         // 【0.1.175】3D 兼容渲染按 ROM 记：上屏几何破碎时开它排雷。
         EmulatorCore.set3DCompat(ndsPrefs().getBoolean("compat3d_" + gc, false));
         // 【0.1.180】强制软渲染按 ROM 记：画面错误归属判定（GL 侧 vs 3D 核心侧）。
-        // 【0.1.265】不再只看这个开关：没手设的 ROM 交给「自动档 + 本机实测档位」决定，
-        // 见 applyNdsRenderChoice（渲染器在 loadRom 时定死，必须先于载入写静态字段）。
-        applyNdsRenderChoice(gc, ndsPrefs().getBoolean("soft_" + gc, false));
+        // 【1.0.1】改由 applyNdsRenderChoice 统一读 render_<gc> 三态（跟随全局 / 软 1x / 画质）。
+        applyNdsRenderChoice(gc);
         // 【0.1.181】深度相等测试按 ROM 记：塞尔达上屏色块的头号嫌疑。
         EmulatorCore.setDepthEqStrict(ndsPrefs().getBoolean("deq_" + gc, false));
         // 【0.1.182】雾效 / 边缘标记按 ROM 记：两个最后的全屏 3D 处理遍，逐个 A/B。
@@ -2795,18 +2849,24 @@ public class MainActivity extends Activity {
      * 而 2x 撑不撑得住只看 GPU 填充率（0.1.264 实测：1x 12~13ms、2x 22~29ms），
      * 所以「自动」档按本机实测档位选：旗舰机（tier=1）用 GL 2x，中低端机（tier=2）走软 1x。
      */
-    private void applyNdsRenderChoice(String gc, boolean romSoft) {
+    private void applyNdsRenderChoice(String gc) {
         int mode = NdsAutoTier.mode(this);
+        // 【1.0.1】按 ROM 的指定优先于全局档：auto 才轮到下面那套「全局档 + 本机实测」判断
+        String ro = renderOf(gc);
         // 【0.1.266】qnds 只有一处写入（cycleNdsQuality 写进 dp_pref），这里原来从
         // dualpane_nds 读，等于永远拿默认 2 —— 「画质优先」下用户选的倍率在重载后丢失。
         // 统一读 dp_pref（启动时的 restore 也是从这里读的）。
         int modeQ = getSharedPreferences("dp_pref", MODE_PRIVATE).getInt("qnds", EmulatorCore.quality());
         boolean soft;
         int quality;
-        if (romSoft) {
-            // ROM 体检页的「兼容渲染（软）」是用户显式选择，优先级最高
+        if ("soft".equals(ro)) {
+            // 这颗 ROM 显式指定软渲染（库页长按弹窗 / ROM 体检页「调整」），优先级最高
             soft = true;
             quality = 1;
+        } else if ("hq".equals(ro)) {
+            // 显式指定画质：GL + 全局倍率，不受全局「帧率优先」影响
+            soft = false;
+            quality = modeQ;
         } else if (mode == NdsAutoTier.MODE_FPS) {
             soft = true;
             quality = 1;
@@ -2828,7 +2888,7 @@ public class MainActivity extends Activity {
         EmulatorCore.setNdsSoft(soft);
         EmulatorCore.setQuality(quality);
         BootTrace.stage(this, "nds-render: " + (soft ? "软 1x" : ("GL " + quality + "x"))
-                + "（" + NdsAutoTier.modeLabel(this) + "）");
+                + "（" + ("auto".equals(ro) ? NdsAutoTier.modeLabel(this) : "本 ROM：" + renderLabel(ro)) + "）");
     }
 
     /**
@@ -2923,7 +2983,8 @@ public class MainActivity extends Activity {
         final boolean force = ndsPrefs().getBoolean("force_" + gc, false);
         final boolean jit = ndsPrefs().getBoolean("jit_" + gc, ndsPrefs().getBoolean("jit", true));
         final boolean c3d = ndsPrefs().getBoolean("compat3d_" + gc, false);
-        final boolean soft = ndsPrefs().getBoolean("soft_" + gc, false);
+        // 【1.0.1】三态：跟随全局 / 强制软 1x / 强制画质（与库页长按弹窗同一份设置）
+        final String rvDesc = renderOf(gc);
         final boolean deq = ndsPrefs().getBoolean("deq_" + gc, false);
         final boolean nofog = ndsPrefs().getBoolean("nofog_" + gc, false);
         final boolean noedge = ndsPrefs().getBoolean("noedge_" + gc, false);
@@ -2937,7 +2998,9 @@ public class MainActivity extends Activity {
                 "强制载入：" + (force ? "开" : "关"),
                 "JIT 加速：" + (jit ? "开（默认）" : "关（兼容模式 / 解释器）"),
                 "3D 兼容渲染：" + (c3d ? "开（关高分辨率坐标/改进多边形）" : "关（默认）"),
-                "兼容渲染（软）：" + (soft ? "开（CPU 软渲染 1x，判画面错误用）" : "关（默认）"),
+                "渲染方式：" + ("auto".equals(rvDesc) ? "跟随全局（默认）"
+                        : ("soft".equals(rvDesc) ? "强制软 1x（判 GL/3D 核心归属）"
+                        : "强制画质（GL + 全局倍率）")),
                 "深度相等测试：" + (deq ? "开（严格 EQUAL，实验）" : "关（上游 LEQUAL，默认）"),
                 "雾效：" + fogLabel,
                 "边缘标记：" + (noedge ? "关（实验）" : "开（默认）")
@@ -2969,11 +3032,16 @@ public class MainActivity extends Activity {
                                 Toast.LENGTH_LONG).show();
                         showRomDiag(e);
                     } else if (which == 4) {
-                        boolean next = !soft;
-                        ndsPrefs().edit().putBoolean("soft_" + gc, next).apply();
-                        Toast.makeText(this, next
-                                        ? "已开兼容渲染（软）：重载生效。会变成 1x 粗糙画面，只用来判断画面错误出在 GL 侧还是 3D 核心侧"
-                                        : "已关兼容渲染（软）：回到默认 GL 渲染",
+                        // 三态循环：跟随全局 → 强制软 1x → 强制画质 → 跟随全局
+                        String next = "auto".equals(rvDesc) ? "soft"
+                                : ("soft".equals(rvDesc) ? "hq" : "auto");
+                        setRenderOf(gc, next);
+                        String tail = "soft".equals(next)
+                                ? "重载生效。画面变 1x 粗糙，用来判定画面错误出在 GL 侧还是 3D 核心侧"
+                                : ("hq".equals(next)
+                                ? "重载生效。固定 GL 渲染 + 全局倍率，不受全局「帧率优先」影响"
+                                : "重载生效。回到「全局档 + 本机实测」的自动判断");
+                        Toast.makeText(this, "渲染方式：" + renderLabel(next) + " —— " + tail,
                                 Toast.LENGTH_LONG).show();
                         showRomDiag(e);
                     } else if (which == 5) {
@@ -3837,38 +3905,183 @@ public class MainActivity extends Activity {
     private void showRomDetail(RomEntry e) {
         SystemDef d = e.def();
         String where = e.path != null ? e.path : (e.uri != null ? e.uri : "（没有位置信息）");
-        String text = "文件：" + e.name + "\n"
-                + "机种：" + (d == null ? "未分类" : d.label) + "\n"
-                + "大小：" + formatSize(e.size) + "\n"
-                + "标识：" + e.romId + "（CRC32 或大小+名哈希，去重靠它）\n"
-                + "位置：" + where + "\n"
-                + "运行：" + (d == null ? "—" : d.modeText()
-                + (d.note == null || d.note.isEmpty() ? "" : "｜" + d.note)) + "\n"
-                + "上次游玩：" + (e.lastPlayed > 0 ? timeAgo(e.lastPlayed) : "没玩过")
-                + (d != null && SystemDef.MODE_NDS.equals(d.mode)
-                ? "\n\n直接运行：把文件里的程序分区就地映射进内存，不安装、不写 NAND，"
-                + "换文件不会破坏原来的存档目录。" : "")
-                + (d != null && SystemDef.MODE_3DS.equals(d.mode)
-                ? "\n\n更新包 / DLC：暂未接入（独立 title，需要「安装到 NAND + 分层查找」）。" : "");
-        new AlertDialog.Builder(this)
+        // 【1.0.1】详情压到 4 行：长按弹窗首要目标是「能做什么」，长路径 + 散文会把
+        // 操作项顶到屏幕外（真机实测要滚动才看到第一个操作）。完整路径去「库信息」看。
+        String text = (d == null ? "未分类" : d.label) + " · " + formatSize(e.size)
+                + " · " + tailPath(where, 2);
+
+        // 【1.0.1】从三按钮弹窗改成列表：渲染方式是「这款 ROM 自己的事」，放在这里比塞进
+        // 设置页一层层翻要直观；体检项只在开发者菜单打开时出现。
+        final boolean nds = d != null && SystemDef.MODE_NDS.equals(d.mode);
+        final String gc = nds ? gameCodeOfEntry(e) : "";
+        final java.util.List<String> items = new java.util.ArrayList<>();
+        final java.util.List<Integer> ids = new java.util.ArrayList<>();
+        items.add("立即载入"); ids.add(1);
+        if (!gc.isEmpty()) {
+            items.add("渲染方式：" + renderLabel(renderOf(gc))); ids.add(2);
+        }
+        if (!gc.isEmpty() && debugItemsOn()) {
+            items.add("ROM 体检"); ids.add(3);
+        }
+        items.add("移进回收站"); ids.add(4);
+        // 不给「关闭」项：点弹窗外或返回键都能关，省一行给操作项腾位置
+
+        // 【1.0.1】setMessage 和 setItems 同时用，深色主题下列表项会继承系统浅色底，
+        // 整块糊成白块（真机实测）。这里自己搭：详情在上、操作项在下，配色跟全局一致。
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(8), dp(22), dp(6));
+
+        TextView msg = new TextView(this);
+        msg.setText(text);
+        msg.setTextSize(12f);
+        msg.setTextColor(UI_MUTED);
+        // 单行 + 中间省略：路径太长就掐中间，保证 4 个操作项不被迫滚动
+        msg.setSingleLine(true);
+        msg.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        msg.setLineSpacing(dp(2), 1f);
+        // 详情放最后（见下面的 addView 顺序）：先给「能做什么」，往下才是参考信息
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+        for (int i = 0; i < items.size(); i++) {
+            final int id = ids.get(i);
+            TextView row = new TextView(this);
+            row.setText(items.get(i));
+            row.setTextSize(16f);
+            row.setTextColor(id == 5 ? UI_MUTED : UI_ACCENT);
+            row.setPadding(0, dp(12), 0, dp(12));
+            row.setOnClickListener(v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                if (id == 1) {
+                    openEntry(e);
+                } else if (id == 2) {
+                    showRomRenderPicker(e, gc);
+                } else if (id == 3) {
+                    RomStore.Entry se = toStoreEntry(e);
+                    if (se == null) {
+                        Toast.makeText(this, "读不到文件位置（授权失效或文件被删）",
+                                Toast.LENGTH_LONG).show();
+                    } else {
+                        showRomDiag(se);
+                    }
+                } else if (id == 4) {
+                    confirmTrash(e);
+                }
+            });
+            box.addView(row);
+        }
+        box.addView(msg);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(box);
+        dlgRef[0] = new AlertDialog.Builder(this)
                 .setTitle("ROM 详情")
-                .setMessage(text)
-                .setPositiveButton("关", null)
-                .setNeutralButton("立即载入", (dlg, w) -> openEntry(e))
-                // T6-3：删除走回收站（保留 7 天，可还原），真删由过期清理负责
-                .setNegativeButton("删除", (dlg, w) -> new AlertDialog.Builder(this)
-                        .setTitle("删除 " + e.name)
-                        .setMessage("会移进回收站（DualPane/trash/），保留 7 天，期间可还原。\n"
-                                + "不是立即永久删除。")
-                        .setPositiveButton("移进回收站", (d2, w2) -> {
-                            boolean ok = library != null && library.trash(e);
-                            Toast.makeText(this, ok ? "已移进回收站" : "移动失败（文件不在或没有权限）",
-                                    Toast.LENGTH_LONG).show();
-                            if (ok) refreshLibrary(true);
-                        })
-                        .setNegativeButton("取消", null)
-                        .show())
+                .setView(sv)
+                .create();
+        dlgRef[0].show();
+    }
+
+    /** 库条目 → RomStore.Entry（体检 / 读头那几个老方法要这个类型）。 */
+    private RomStore.Entry toStoreEntry(RomEntry e) {
+        java.io.File f = e.path == null ? null : new java.io.File(e.path);
+        Uri u = e.uri == null ? null : Uri.parse(e.uri);
+        if (f == null && u == null) return null;
+        return new RomStore.Entry(u, f, e.name, e.size);
+    }
+
+    /** 只读 0x200 头拿 game code；读不到返回空串（调用方就只给通用项）。 */
+    private String gameCodeOfEntry(RomEntry e) {
+        RomStore.Entry se = toStoreEntry(e);
+        if (se == null) return "";
+        byte[] hdr = readHeaderBytes(se);
+        return hdr == null ? "" : gameCodeOf(hdr);
+    }
+
+    /** 深色主题下的选项列表回调。 */
+    private interface OnPick {
+        void onPick(int index);
+    }
+
+    /**
+     * 【1.0.1】深色底的可点列表弹窗。
+     *
+     * 为什么不用 setItems：AlertDialog 的 list 项继承系统浅色底和深色字，深色主题下会
+     * 出现一整块白底（真机实测，`_vh.png`），跟全 app 的配色割裂。这里自己搭行，
+     * 文字用主色，当前值用正文色，风格跟主页/设置页一致。
+     */
+    private void showDarkList(String title, String[] options, int highlight, OnPick onPick) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(6), dp(22), dp(6));
+        final AlertDialog[] ref = new AlertDialog[1];
+        for (int i = 0; i < options.length; i++) {
+            final int idx = i;
+            TextView row = new TextView(this);
+            // 当前值用「●」+ 正文色，其余用等宽空格对齐，一眼看出现在生效的是哪档
+            row.setText((i == highlight ? "● " : "\u00A0\u00A0 ") + options[i]);
+            row.setTextSize(16f);
+            row.setTextColor(i == highlight ? UI_TEXT : UI_ACCENT);
+            row.setPadding(0, dp(13), 0, dp(13));
+            row.setOnClickListener(v -> {
+                if (ref[0] != null) ref[0].dismiss();
+                onPick.onPick(idx);
+            });
+            box.addView(row);
+        }
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(box);
+        ref[0] = new AlertDialog.Builder(this).setTitle(title).setView(sv).create();
+        ref[0].show();
+    }
+
+    /** 这颗 ROM 的渲染方式：跟随全局 / 强制软 1x / 强制画质。 */
+    private void showRomRenderPicker(RomEntry e, String gc) {
+        final String cur = renderOf(gc);
+        String[] opts = {
+                "跟随全局（默认） —— 全局档 + 本机实测",
+                "强制软 1x —— CPU 软渲染，最稳最糙",
+                "强制画质 —— GL + 全局倍率"
+        };
+        int hl = "soft".equals(cur) ? 1 : ("hq".equals(cur) ? 2 : 0);
+        showDarkList("渲染方式：" + e.name, opts, hl, w -> {
+            String v = w == 0 ? "auto" : (w == 1 ? "soft" : "hq");
+            setRenderOf(gc, v);
+            Toast.makeText(this, "已设为「" + renderLabel(v) + "」，重新载入这颗 ROM 生效",
+                    Toast.LENGTH_LONG).show();
+            showRomDetail(e);
+        });
+    }
+
+    /** 删除走回收站（保留 7 天，可还原），真删由过期清理负责。 */
+    private void confirmTrash(RomEntry e) {
+        new AlertDialog.Builder(this)
+                .setTitle("删除 " + e.name)
+                .setMessage("会移进回收站（DualPane/trash/），保留 7 天，期间可还原。\n"
+                        + "不是立即永久删除。")
+                .setPositiveButton("移进回收站", (d2, w2) -> {
+                    boolean ok = library != null && library.trash(e);
+                    Toast.makeText(this, ok ? "已移进回收站" : "移动失败（文件不在或没有权限）",
+                            Toast.LENGTH_LONG).show();
+                    if (ok) refreshLibrary(true);
+                })
+                .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /** 只留路径最后 keep 段，前面用「…/」代替（长按弹窗里放不下完整 SAF 路径）。 */
+    private static String tailPath(String p, int keep) {
+        if (p == null || p.isEmpty()) return "";
+        if (p.startsWith("content://")) {
+            // SAF 的 content:// 是长串 id，没有可读性，只留尾巴
+            return p.length() > 40 ? "…" + p.substring(p.length() - 40) : p;
+        }
+        String[] seg = p.split("/");
+        if (seg.length <= keep + 1) return p;
+        StringBuilder s = new StringBuilder("…");
+        for (int i = Math.max(0, seg.length - keep); i < seg.length; i++) {
+            s.append("/").append(seg[i]);
+        }
+        return s.toString();
     }
 
     private static String formatSize(long bytes) {
@@ -5787,7 +6000,7 @@ public class MainActivity extends Activity {
             ndsQBtn.setText("NDS 画质：" + qLabel);
         }
         if (ndsRenderBtn != null) {
-            ndsRenderBtn.setText("NDS 渲染：" + NdsAutoTier.modeLabel(this));
+            ndsRenderBtn.setText("NDS 渲染（全局默认）：" + NdsAutoTier.modeLabel(this));
         }
         if (aaBtn != null) {
             int a = Emulator3DS.aa();
