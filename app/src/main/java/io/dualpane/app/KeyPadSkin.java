@@ -34,8 +34,10 @@ final class KeyPadSkin {
      * 14dp 是实测出来的下限：Select/Start 行与下面的 ABXY 网格之间，
      * X 键正好在 Select/Start 正下方，间距小于 12dp 时两个圆的边缘就会碰上。 */
     static final int ROW_GAP_DP = 14;
-    /** 并排一对键之间的净间距（Select | Start） */
-    static final int PAIR_GAP_DP = 6;
+    /** 并排一对键之间的净间距（Select | Start）。
+     * 【1.0.1 复核】6dp 太窄：46dp 的键净距只有 1.5mm 左右，连按「开始/选择」时
+     * 指腹一压就是两颗同时触发。抬到 10dp（≈2.6mm），行宽只多 4dp，右列宽度由 ABXY 网格决定，不会被撑开。 */
+    static final int PAIR_GAP_DP = 10;
 
     /**
      * 3×3 网格（十字/ABXY）的总边长 = 3 个键 + 每格两侧各 CELL_MARGIN_DP。

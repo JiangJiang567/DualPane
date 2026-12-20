@@ -731,12 +731,30 @@ public class EmulatorActivity extends Activity {
             }
         }
         // 掌机模式：切换上/下屏（两档都留，这是主机侧唯一的切屏入口）
-        android.widget.Button swap = new android.widget.Button(this);
-        swap.setText("切屏");
-        swap.setTextSize(10f);
-        swap.setAllCaps(false);
-        swap.setTextColor(0xFFDCEFE2);
-        swap.setOnClickListener(v -> togglePocketScreen());
+        // 【1.0.1 复核】这里原来是裸 android.widget.Button：白灰底、系统默认圆角、10sp，
+        // 整列按键里只有它是浅色的方块，像贴上去的一块异物，和深蓝灰胶囊的其余键完全两套。
+        // 改用 KeyPadSkin 同一份皮肤（圆角 24dp 在 54×38 上就是胶囊），并补上按下变色的反馈。
+        TextView swap = KeyPadSkin.make(this, "切屏", 54, 38, true);
+        swap.setOnTouchListener((v, ev) -> {
+            if (layoutMode) {
+                Object tag0 = v.getTag();
+                if (tag0 instanceof String) return touchKeyInLayoutMode(v, (String) tag0, ev);
+                return true;
+            }
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    KeyPadSkin.press((TextView) v, true);
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    KeyPadSkin.press((TextView) v, false);
+                    break;
+                case MotionEvent.ACTION_UP:
+                    KeyPadSkin.press((TextView) v, false);
+                    togglePocketScreen();
+                    break;
+            }
+            return true;
+        });
         LinearLayout.LayoutParams swapLp = new LinearLayout.LayoutParams(dp(54), dp(38));
         swapLp.leftMargin = dp(simple ? 0 : 8);
         headRow.addView(reg("swapP", swap, 0f), swapLp);

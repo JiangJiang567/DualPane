@@ -17,7 +17,7 @@
   .btn { display: flex; align-items: center; justify-content: center; touch-action: none; }
   .btn.pressed { transform: translateY(1px); }
   /* 十字键 / ABXY：按短边自适应，小屏不挤成一坨、平板不过分大 */
-  #dpad { left: 18px; bottom: 42px; grid-template-columns: repeat(3, 76px); grid-template-rows: repeat(3, 76px); }
+  #dpad { left: 18px; bottom: 44px; grid-template-columns: repeat(3, 76px); grid-template-rows: repeat(3, 76px); }
   #dpad .btn { border-radius: 14px; font-size: 22px; }
   #dpad .hub { grid-area: 2 / 2; }
   #dpad .up { grid-area: 1 / 2; }
@@ -25,7 +25,7 @@
   #dpad .right { grid-area: 2 / 3; }
   #dpad .down { grid-area: 3 / 2; }
   /* ABXY */
-  #abxy { right: 18px; bottom: 42px; grid-template-columns: repeat(3, 76px); grid-template-rows: repeat(3, 76px); }
+  #abxy { right: 18px; bottom: 44px; grid-template-columns: repeat(3, 76px); grid-template-rows: repeat(3, 76px); }
   #abxy .btn { border-radius: 50%; font-size: 20px; font-weight: 600; }
   #abxy .x { grid-area: 1 / 2; }
   #abxy .y { grid-area: 2 / 1; }
@@ -34,19 +34,22 @@
   /* 十字键 / ABXY：按短边自适应，小屏不挤成一坨、平板不过分大 */
   @supports (width: min(1px, 2px)) {
     #dpad, #abxy {
-      grid-template-columns: repeat(3, min(17vmin, 84px));
-      grid-template-rows: repeat(3, min(17vmin, 84px));
+      grid-template-columns: repeat(3, min(15vmin, 78px));
+      grid-template-rows: repeat(3, min(15vmin, 78px));
     }
   }
   /* 肩键：L/R 一行、L2/R2 紧跟其下，拇指上探两格都够得着（0.1.312 补 L2/R2） */
-  #shoulders { position: fixed; left: 0; right: 0; top: 50px; display: flex;
+  #shoulders { position: fixed; left: 0; right: 0; top: 46px; display: flex;
     justify-content: space-between; padding: 0 18px; }
-  #shoulders .side { display: flex; flex-direction: column; gap: 8px; }
-  #shoulders .btn { width: 110px; height: 40px; border-radius: 12px; font-size: 14px; }
+  #shoulders .side { display: flex; flex-direction: column; gap: 6px; }
+  #shoulders .btn { width: 104px; height: 36px; border-radius: 12px; font-size: 14px; }
   /* 中键：SELECT/START 居中，L3/R3 贴在最外两侧当摇杆按压 */
-  #mid { position: fixed; left: 50%; transform: translateX(-50%); bottom: 34px; display: flex; gap: 12px; }
-  #mid .btn { width: 92px; height: 40px; border-radius: 20px; font-size: 12px; letter-spacing: 1px; }
-  #mid .btn.aux { width: 68px; font-size: 11px; letter-spacing: 0; }
+  #mid { position: fixed; left: 50%; transform: translateX(-50%); bottom: 32px; display: flex; gap: 8px; }
+  #mid .btn { width: 80px; height: 38px; border-radius: 19px; font-size: 12px; letter-spacing: 1px; }
+  #mid .btn.aux { width: 52px; font-size: 11px; letter-spacing: 0; }
+  /* 【1.0.1 复核】窄屏（<700px）下 SELECT/START 两侧的 L3/R3 与十字/ABXY 横向相撞，
+     窄屏直接不画这两颗——摇杆本身支持按压，L3/R3 用摇杆下压代替。 */
+  @media (max-width: 700px) { #mid .btn.aux { display: none; } }
   /* 摇杆：滑动区 */
   #stick { position: fixed; left: 50%; transform: translateX(-50%); bottom: 96px;
     width: 150px; height: 150px; border-radius: 50%; border: 1px solid #2E3742;
@@ -56,6 +59,21 @@
   #toast { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
     padding: 10px 16px; border-radius: 10px; background: rgba(0,0,0,.8);
     color: #7CFF9B; font: 13px monospace; display: none; z-index: 9; }
+
+  /* 【1.0.1 复核】竖屏兜底（手机竖着拿、或平放桌上当手柄）：
+     横屏那套两侧各 3×78px = 250px，390 宽的屏两侧加起来 500px，十字和 ABXY 直接叠到屏幕正中，
+     B 会压在 START 上、Y 压在「→」上。竖屏改成 3×60px + 4px 格隙（每侧 188px），
+     SELECT/START 挪到上方空白区、摇杆抬到两列之上，三块彻底不抢位置。
+     横屏（真正的手柄姿势）完全不受影响。 */
+  @media (orientation: portrait) {
+    #dpad, #abxy { grid-template-columns: repeat(3, 60px); grid-template-rows: repeat(3, 60px); gap: 4px; }
+    #dpad { left: 10px; bottom: 16px; }
+    #abxy { right: 10px; bottom: 16px; }
+    #dpad .btn { border-radius: 12px; font-size: 18px; }
+    #abxy .btn { font-size: 17px; }
+    #mid { top: 132px; bottom: auto; }
+    #stick { bottom: 220px; width: 132px; height: 132px; }
+  }
 </style>
 </head>
 <body>

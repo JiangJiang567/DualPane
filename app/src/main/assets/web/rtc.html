@@ -124,15 +124,29 @@
     border-radius: calc(var(--k) * 0.36); font-size: calc(var(--k) * 0.20); }
   #pad #dpad { left: 2.4vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
   #pad #abxy { right: 2.4vmin; grid-template-columns: repeat(3, var(--k)); grid-template-rows: repeat(3, var(--k)); }
-  /* 【0.1.252】L/R 让到 HUD 下面一行（原来和 HUD 抢左上角），菜单球占第一行右侧，
-     这一行从 top 10.8vmin 起，正好落在菜单球下方，不会再压到它。 */
-  #pad #shoulders { position: absolute; top: calc(1.6vmin + 9.6vmin); left: 0; right: 0;
-    padding: 0 2.2vmin; display: flex; justify-content: space-between; align-items: center; pointer-events: auto; }
-  #pad #shoulders div { display: flex; gap: 1.6vmin; flex: 0 0 auto; }
+  /* 【1.0.1 复核】两处收紧：
+     ① 起始行从 11.2vmin 抬到 12.6vmin —— 右上 ☰ 是 9vmin 高、top 1.8vmin，底边正好 10.8vmin，
+        原来只差 0.4vmin（≈4px），R2/ZR 与菜单球几乎相切，横屏握持时拇指上探容易带开抽屉；
+     ② 组内间距 1.6vmin → 2.6vmin（与 Select/Start 一致）—— PS1 那排 L/L2/L3 三颗并排时，
+        1.6vmin 在实际宽屏上只有十几像素，食指侧滑会一次按下两颗。 */
+  #pad #shoulders { position: absolute; top: calc(1.6vmin + 11vmin); left: 0; right: 0;
+    padding: 0 2.2vmin; display: flex; flex-wrap: wrap; row-gap: 1.2vmin;
+    justify-content: space-between; align-items: center; pointer-events: auto; }
+  #pad #shoulders div { display: flex; gap: 2.6vmin; flex: 0 0 auto; }
   #pad #mid { position: absolute; left: 50%; transform: translateX(-50%);
     bottom: calc(2vmin + var(--safeB)); display: flex; gap: 2.6vmin; pointer-events: auto; }
+  /* 【1.0.1 复核】竖屏 + 未知机种（副屏还没连上主机时按键层按「全键集」渲染，左右各 4 颗 pill）时，
+     两组肩键总宽超过 100vmin，最右两颗直接跑到屏幕外。上面已经允许折行兜底；
+     正常机种（NDS 2 颗 / 3DS 4 颗 / PS1 4 颗）永远排得下一行，不会折。 */
   /* 竖屏（3DS 那种上下屏）可用宽度只有 100vmin，三块并排会撞，按键收一档 */
-  body.vert #pad { --k: clamp(42px, 7.8vmin, 84px); }
+  /* 【1.0.1 复核】竖屏下限 42px 在 390 宽的手机上等于 10.7vmin，`clamp` 的 px 兜底把比例撑歪了：
+     十字块（3 键 + 2 格间隙）实际占到 36vmin，中路的 Select/Start 又按 100vmin 居中，
+     两边一挤，十字的「↓」直接压到 Select 上（真机竖屏截图可见）。下限降到 36px，
+     并把竖屏中路的 Select/Start 单独收窄一档，让三块（十字 / Select+Start / ABXY）留出净间距。 */
+  body.vert #pad { --k: clamp(36px, 7.8vmin, 84px); }
+  body.vert #pad #mid .pill { width: calc(var(--k) * 1.25); font-size: calc(var(--k) * 0.17); }
+  /* 竖屏肩键同档收窄：横屏那套 1.55k 的 pill 在 390 宽的屏上 4 颗就吃掉 64vmin */
+  body.vert #pad .pill { width: calc(var(--k) * 1.35); font-size: calc(var(--k) * 0.18); }
   /* 摇杆：3DS 一根、PS1 两根。左杆压在十字上方（与主机端左列 [L]→摇杆→十字 同序），
      右杆压在 ABXY 上方对称位置。
      【0.1.252】原来写死 bottom:34vmin，横屏时 --k 变大、十字块长到 37vmin 高，
