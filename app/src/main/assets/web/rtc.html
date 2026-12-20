@@ -34,6 +34,11 @@
     background: #B31B2129; color: #fff; font: calc(4.2vmin)/1 system-ui, sans-serif;
     pointer-events: auto; z-index: 16; touch-action: none; }
   #quick button.on { border-color: #7CFF9B; color: #7CFF9B; }
+  /* 【1.0.1】全屏键挪到画面层左上：原来藏在抽屉「工具」折叠里，点 ☰→展开→全屏 三步才铺满 */
+  #fsBtn { position: absolute; left: 2vmin; top: calc(1.4vmin + var(--safeT, 0px));
+    width: 7vmin; height: 7vmin; padding: 0; border-radius: 50%; border: 1px solid #8FA6B8;
+    background: #B31B2129; color: #fff; font: calc(3.4vmin)/1 system-ui, sans-serif;
+    pointer-events: auto; touch-action: none; }
 
   /* 遮罩：点空白收抽屉 */
   #mask { position: absolute; inset: 0; z-index: 18; display: none; background: rgba(0,0,0,.45); }
@@ -62,12 +67,13 @@
   #drawer .sec { padding: 8px 12px; border-bottom: 1px solid rgba(90,110,125,.28); }
   #drawer .sec:last-child { border-bottom: 0; }
   #drawer .t { color: #7CFF9B; font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
-  #drawer .t .v { color: #FFD24C; font-weight: 400; }
-  #drawer .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
-  #drawer button, #drawer label.btn { padding: 7px 10px; border-radius: 8px; border: 1px solid #3a4652;
-    background: rgba(24,29,34,.92); color: #CFE; font: 12px system-ui, sans-serif; }
+  #drawer .t .v { color: #FFD24C; font-weight: 400; margin-right: auto; }
+  /* 【1.0.1】抽屉控件收一档：5 组要一屏看完，按钮/标题都比原来紧 */
+  #drawer .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 3px 0; }
+  #drawer button, #drawer label.btn { padding: 5px 9px; border-radius: 8px; border: 1px solid #3a4652;
+    background: rgba(24,29,34,.92); color: #CFE; font: 11.5px system-ui, sans-serif; }
   #drawer button.on { border-color: #7CFF9B; color: #7CFF9B; background: rgba(124,255,155,.10); }
-  #drawer label { display: block; margin: 8px 0 2px; color: #8fa3b2; }
+  #drawer label { display: block; margin: 5px 0 1px; color: #8fa3b2; font-size: 11px; }
   #drawer input[type=range] { width: 100%; }
   #drawer .tip { color: #71828f; font-size: 11px; line-height: 1.5; margin-top: 4px; }
   /* 【0.1.232】可折叠区块：手感 / 工具默认收起，点标题展开（抽屉一屏能看完） */
@@ -76,10 +82,21 @@
   #drawer .sec.fold.open > .foldBody { display: block; margin-top: 6px; }
   #drawer .sec.fold.open > .t { margin-bottom: 6px; }
   #drawer .foldMark { color: #71828f; font-weight: 400; font-size: 11px; }
+  /* 【1.0.1】说明文字默认收起：标题右侧「?」点开才显示，抽屉一屏能看完（原来 7 条 tip 常显占掉半屏） */
+  #drawer .tip.hide { display: none; }
+  #drawer .sec.showtip > .tip.hide { display: block; }
+  #drawer .qm { flex: 0 0 auto; width: 16px; height: 16px; line-height: 14px; text-align: center;
+    border: 1px solid #4A5A66; border-radius: 50%; color: #9BE8B4; font-size: 11px;
+    font-weight: 400; cursor: pointer; }
+  #drawer .sec.showtip > .t .qm { border-color: #7CFF9B; color: #FFD24C; }
+  /* label 里内嵌的小按钮（虚拟按键那种一行搞定的） */
+  #drawer label .inl { margin-left: 8px; padding: 3px 10px; }
+  /* 合并组之后，组内小标题用 label，当前值沿用绿色标题里的黄字 */
+  #drawer label .v { color: #FFD24C; font-weight: 400; }
 
   /* 【0.1.252】HUD 回到左上角第一行；L/R 挪到它下面一行，两者不再互相压。
      HUD 只显示协议/布局/帧率，短，占不满第一行；菜单球跟着回到右上角第一行。 */
-  #hud { position: absolute; left: 2vmin; top: calc(1.4vmin + 0.6vmin); z-index: 9; color: #7CFF9B;
+  #hud { position: absolute; left: 10.4vmin; top: calc(1.4vmin + 0.6vmin); z-index: 9; color: #7CFF9B;
     font: 11px/1.5 monospace; opacity: .58; pointer-events: none; max-width: 46vmin;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* 复古内核那层自带 HUD / 返回键 / 菜单，副屏这套先收起来，别两套 UI 抢同一块像素 */
@@ -165,6 +182,7 @@
 <div id="srcbox"><img id="i0" alt=""><img id="i1" alt=""></div>
 
 <div id="quick">
+  <button id="fsBtn" aria-label="全屏">⛶</button>
   <button id="modeBtn" aria-label="切换屏幕布局">上屏</button>
   <button id="menuBtn" aria-label="展开菜单">☰</button>
 </div>
@@ -188,57 +206,36 @@
 
 <div id="drawer">
   <div id="drawerBar"><span>菜单</span><button id="drawerClose">收起 ×</button></div>
+  <!-- ① 画面：常显。铺满 / 缩放 / 触摸板 / 虚拟按键 —— 都是「怎么显示这张画面」，合成一组 -->
   <div class="sec">
-    <div class="t">传输协议 <span class="v" id="protoNow">自动</span></div>
+    <div class="t">画面 <span class="v" id="fitNow">完整</span><span class="qm" role="button" aria-label="说明">?</span></div>
+    <div class="row">
+      <button data-fit="contain">完整</button>
+      <button data-fit="cover">铺满</button>
+    </div>
+    <label>缩放 <span class="v" id="pixNow">平滑</span></label>
+    <div class="row">
+      <button data-pix="smooth">平滑</button>
+      <button data-pix="pixel">像素</button>
+    </div>
+    <label>触摸板 <span class="v" id="tbNow">关</span></label>
+    <div class="row" id="tbRow">
+      <button data-tb="0">关</button>
+      <button data-tb="1">开</button>
+    </div>
+    <label>虚拟按键 <button id="padBtn" class="inl">开</button></label>
+    <div class="tip hide">铺满 = 按屏幕比例放大到没有黑边，超出部分裁掉。缩放 = 画面放大方式（像素档按整数倍放大，复古画面更锐）。触摸板 = 副屏只放大上屏时，点上屏任意位置就按同相对位置按下屏（NDS 塞尔达 / 3DS 下屏菜单都能点），需要主机「设置 → 副机接管下屏触控」也打开。</div>
+  </div>
+
+  <!-- ② 传输：常显。协议 + 画质 + 帧率 —— 卡顿时要调的全在这一屏，不用滚动 -->
+  <div class="sec">
+    <div class="t">传输 <span class="v" id="perfNow">60 帧 · 清晰</span><span class="qm" role="button" aria-label="说明">?</span></div>
+    <label>协议 <span class="v" id="protoNow">自动</span></label>
     <div class="row">
       <button data-proto="auto">自动</button>
       <button data-proto="rtc">WebRTC</button>
       <button data-proto="mjpeg">MJPEG</button>
     </div>
-    <div class="tip">自动：单屏走 WebRTC，双屏走 MJPEG（每路 WebRTC 各占一个编码器，双屏会吃掉两台副屏的额度）</div>
-  </div>
-
-  <div class="sec">
-    <div class="t">画面 <span class="v" id="fitNow">完整</span></div>
-    <div class="row">
-      <button data-fit="contain">完整（留边）</button>
-      <button data-fit="cover">铺满（裁边）</button>
-    </div>
-    <div class="tip">铺满 = 按屏幕比例放大到没有黑边，超出部分裁掉</div>
-  </div>
-
-  <div class="sec">
-    <div class="t">缩放 <span class="v" id="pixNow">平滑</span></div>
-    <div class="row">
-      <button data-pix="smooth">平滑</button>
-      <button data-pix="pixel">像素（整数倍）</button>
-    </div>
-    <div class="tip">缩放 = 画面放大方式；传输画质（流畅/清晰/无损）在下面「推流」里</div>
-  </div>
-
-  <div class="sec">
-    <div class="t">触摸板 <span class="v" id="tbNow">关</span></div>
-    <div class="row" id="tbRow">
-      <button data-tb="0">关</button>
-      <button data-tb="1">开</button>
-    </div>
-    <div class="tip">开 = 副屏只放大上屏时，点上屏任意位置就按同相对位置按下屏（NDS 塞尔达 / 3DS 下屏菜单都能点）。需要主机「设置 → 副机接管下屏触控」也打开。</div>
-  </div>
-
-  <div class="sec fold" id="secHand">
-    <div class="t">手感 <span class="foldMark">展开</span></div>
-    <div class="foldBody">
-      <label>死区 <span class="v" id="dzVal">0.10</span></label>
-      <input type="range" id="dz" min="0" max="0.4" step="0.01" value="0.10">
-      <label>平滑 <span class="v" id="smVal">0.35</span></label>
-      <input type="range" id="sm" min="0" max="0.95" step="0.05" value="0.35">
-      <label>音频延迟 <span class="v" id="adVal">0</span> ms</label>
-      <input type="range" id="ad" min="0" max="250" step="10" value="0">
-    </div>
-  </div>
-
-  <div class="sec">
-    <div class="t">推流 <span class="v" id="perfNow">60 帧 · 清晰</span></div>
     <label>传输画质</label>
     <div class="row" id="qRow">
       <button data-qg="0">流畅</button>
@@ -250,64 +247,70 @@
       <button data-fps="30">30 帧</button>
       <button data-fps="60">60 帧</button>
     </div>
-    <div class="tip">流畅 = JPEG70（省流量）／清晰 = JPEG92（默认）／无损 = PNG（像素级不损失，体积大 3~6 倍，建议有线或局域网好时用）</div>
+    <div class="tip hide">自动：单屏走 WebRTC，双屏走 MJPEG（每路 WebRTC 各占一个编码器，双屏会吃掉两台副屏的额度）。流畅 = JPEG70（省流量）／清晰 = JPEG92（默认）／无损 = PNG（像素级不损失，体积大 3~6 倍，建议有线或局域网好时用）。</div>
   </div>
 
+  <!-- ③ 复古内核：独立一组。它不是设置项，点进去是另一个页面（副屏本地跑 FC/GBA/SFC） -->
+  <div class="sec">
+    <div class="t">复古内核 <span class="v">FC / GBA / SFC</span><span class="qm" role="button" aria-label="说明">?</span></div>
+    <div class="row">
+      <button id="emuBtn">在副屏本地跑</button>
+    </div>
+    <div class="tip hide">副屏本地跑复古主机，不经过主机推流，所以不吃网络延迟。ROM 从主机游戏库直传，副屏这套虚拟按键直接转发给内核（不会再叠一层 EJS 自带手柄）。</div>
+  </div>
+
+  <!-- ④ 微调：折叠。手感三滑块 + 测延迟 -->
+  <div class="sec fold" id="secTune">
+    <div class="t">微调（手感 / 延迟） <span class="foldMark">展开</span></div>
+    <div class="foldBody">
+      <label>死区 <span class="v" id="dzVal">0.10</span></label>
+      <input type="range" id="dz" min="0" max="0.4" step="0.01" value="0.10">
+      <label>平滑 <span class="v" id="smVal">0.35</span></label>
+      <input type="range" id="sm" min="0" max="0.95" step="0.05" value="0.35">
+      <label>音频延迟 <span class="v" id="adVal">0</span> ms</label>
+      <input type="range" id="ad" min="0" max="250" step="10" value="0">
+      <div class="row" style="margin-top:8px"><button id="latBtn">测延迟</button></div>
+    </div>
+  </div>
+
+  <!-- ⑤ 工具：折叠。方向（锁横 / 旋转合成一颗）+ 重连 -->
   <div class="sec fold" id="secTools">
     <div class="t">工具 <span class="foldMark">展开</span></div>
     <div class="foldBody">
+      <label>方向 <span class="v" id="dirNow">自动</span></label>
       <div class="row">
-        <button id="latBtn">测延迟</button>
-        <button id="fsBtn">全屏</button>
-        <button id="landBtn">锁横屏</button>
-        <button id="rotBtn">旋转屏幕</button>
+        <button id="dirBtn">方向：自动</button>
       </div>
-      <div class="row">
-        <button id="padBtn">按键：显示</button>
-        <button id="emuBtn">复古内核</button>
+      <div class="row" style="margin-top:8px">
         <button id="reBtn">重新连接</button>
       </div>
-      <div class="tip">按键层 = 标准手柄（十字 + ABXY + L/R + Select/Start），顶部「上屏/下屏/横排/上下排」循环切布局；复古内核（FC / GBA / SFC）在副屏本地跑，ROM 从主机库直传。</div>
+      <div class="tip hide">方向 = 自动 / 锁横屏 / 画面转 90°·180°·270°（三者互斥；原来是「锁横屏」「旋转屏幕」两颗并排，分不清点哪颗）。</div>
     </div>
   </div>
 
-  <div class="sec">
-    <div class="t">存档</div>
-    <div class="row">
-      <button id="expSave">导出</button>
-      <label class="btn">导入<input type="file" id="impSave" accept=".zip" hidden></label>
-    </div>
-    <div class="v" id="saveMsg" style="color:#FFD24C"></div>
-  </div>
-
-  <div class="sec">
-    <div class="t">副屏客户端</div>
-    <div class="tip" id="apkInfo">读取中…</div>
-    <div class="row">
-      <button id="apkDl">下载 APK</button>
-      <button id="apkLink">装好后直连</button>
-    </div>
-    <div class="tip">车机允许“安装未知来源”才能装；装好打开就是全屏横屏，不受浏览器窗口限制</div>
-  </div>
-
-  <!-- 【0.1.296】换页面入口：万一这页在这台设备上不对劲（画面不出、太卡），
-       回到 /pick 让用户自己挑兼容版/纯手柄/无画面手柄，不用回地址栏重新敲路径。
-       【0.1.314】慢速档不再是一个页面，改成兼容版页内那颗「慢速」胶囊。 -->
-  <div class="sec">
-    <div class="t">这一页不对？</div>
-    <div class="tip">换别的副屏页面：兼容版（老浏览器，页内可切慢速）、纯手柄、虚拟手柄（无画面）。</div>
-    <div class="row">
-      <button id="pickBtn">换页面</button>
-    </div>
-  </div>
-
-  <div class="sec">
-    <div class="t">状态</div>
-    <div id="stat" class="tip">状态加载中…</div>    <div id="diagBox" style="display:none;max-height:170px;overflow:auto;white-space:pre-wrap;
-      font:11px/1.4 ui-monospace,monospace;color:#8FB3C8;background:#0B0F13;
-      border:1px solid #26313A;border-radius:6px;padding:6px;margin:6px 0;"></div>
-    <div class="row">
-      <button id="diagBtn">查看诊断</button>
+  <!-- ⑥ 更多：折叠。换页面 / 存档 / 副屏客户端 / 状态诊断 —— 装机时用一次，平时不占位置 -->
+  <div class="sec fold" id="secMore">
+    <div class="t">更多（换页面 / 存档 / 客户端 / 状态） <span class="foldMark">展开</span></div>
+    <div class="foldBody">
+      <div class="row">
+        <button id="pickBtn">换页面</button>
+        <button id="expSave">导出存档</button>
+        <label class="btn">导入<input type="file" id="impSave" accept=".zip" hidden></label>
+      </div>
+      <div class="tip" id="saveMsg" style="color:#FFD24C"></div>
+      <div class="tip" id="apkInfo">读取中…</div>
+      <div class="row">
+        <button id="apkDl">下载 APK</button>
+        <button id="apkLink">装好后直连</button>
+      </div>
+      <div id="stat" class="tip">状态加载中…</div>
+      <div id="diagBox" style="display:none;max-height:170px;overflow:auto;white-space:pre-wrap;
+        font:11px/1.4 ui-monospace,monospace;color:#8FB3C8;background:#0B0F13;
+        border:1px solid #26313A;border-radius:6px;padding:6px;margin:6px 0;"></div>
+      <div class="row">
+        <button id="diagBtn">查看诊断</button>
+      </div>
+      <div class="tip hide">换页面 = 回到页面选择（兼容版 / 纯手柄 / 虚拟手柄无画面），这页不对劲时用。存档导出/导入 = 副屏自己的设置包。副屏客户端（APK）装到车机/电视盒上不受浏览器窗口限制，需要允许“安装未知来源”。</div>
     </div>
   </div>
 </div>
@@ -377,7 +380,6 @@
   const mask = document.getElementById('mask');
   const drawerClose = document.getElementById('drawerClose');
   const modeBtn = document.getElementById('modeBtn');
-  const rotBtn = document.getElementById('rotBtn');
   const params = new URLSearchParams(location.search);
 
   // ---------- 屏幕源 ----------
@@ -1113,14 +1115,46 @@
     setMode(n, true);
   });
 
-  rotBtn.addEventListener('click', function (e) {
-    e.stopPropagation();
-    rot = (rot + 90) % 360;
-    localStorage.setItem(K.rot, String(rot));
-    applyRot();
-    setHud('已旋转 ' + rot + '°');
+  // 【1.0.1】方向：一颗按钮循环 自动 → 锁横屏 → 转 90° → 180° → 270°。
+  // 原来「锁横屏」「旋转屏幕」两颗并排放在工具组，用户分不清点哪颗；现在三态互斥，只留一个出口。
+  // 取舍：不再支持「锁横 + 同时转 180°」这种组合（车机上锁横就是为了不让系统自动转，叠加旋转没实际用途）。
+  const DIRS = ['auto', 'lock', '90', '180', '270'];
+  const DIR_TXT = { auto: '自动', lock: '锁横屏', '90': '转 90°', '180': '转 180°', '270': '转 270°' };
+  let dirMode = localStorage.getItem('dp.dir');
+  if (!dirMode) dirMode = rot ? String(rot) : 'auto';
+  const dirBtn = document.getElementById('dirBtn');
+  const dirNow = document.getElementById('dirNow');
+  function paintDir() {
+    const t = DIR_TXT[dirMode] || '自动';
+    if (dirBtn) dirBtn.textContent = '方向：' + t;
+    if (dirNow) dirNow.textContent = t;
+  }
+  function applyDir() {
+    localStorage.setItem('dp.dir', dirMode);
+    if (dirMode === 'lock') {
+      if (rot) { rot = 0; localStorage.setItem(K.rot, '0'); applyRot(); }
+      lockLandscape();
+    } else if (dirMode === 'auto') {
+      rot = 0; localStorage.setItem(K.rot, '0');
+      try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (_) {}
+      applyRot();
+    } else {
+      rot = parseInt(dirMode, 10) || 0;
+      localStorage.setItem(K.rot, String(rot));
+      applyRot();
+    }
+    paintDir();
     wakeUi();
-  });
+  }
+  if (dirBtn) {
+    dirBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      dirMode = DIRS[(DIRS.indexOf(dirMode) + 1) % DIRS.length];
+      applyDir();
+      setHud('方向：' + (DIR_TXT[dirMode] || '自动'));
+    });
+    paintDir();
+  }
 
   // ---------- 抽屉 ----------
   function openDrawer(v) {
@@ -1281,7 +1315,7 @@
     pushPerf();
   });
 
-  // 【0.1.232】折叠区块（手感 / 工具）：默认收起，点标题那一行展开
+  // 【0.1.232】折叠区块（微调 / 工具 / 更多）：默认收起，点标题那一行展开
   document.querySelectorAll('#drawer .sec.fold > .t').forEach(function (t) {
     t.addEventListener('click', function (e) {
       e.stopPropagation();
@@ -1289,6 +1323,14 @@
       sec.classList.toggle('open');
       const mk = t.querySelector('.foldMark');
       if (mk) mk.textContent = sec.classList.contains('open') ? '收起' : '展开';
+    });
+  });
+  // 【1.0.1】说明文字默认收起：标题右侧那颗「?」点开才显示 tip（原来 7 条常显占掉半屏）
+  document.querySelectorAll('#drawer .qm').forEach(function (q) {
+    q.addEventListener('click', function (e) {
+      e.stopPropagation();
+      const sec = q.closest('.sec');
+      if (sec) sec.classList.toggle('showtip');
     });
   });
 
@@ -1397,11 +1439,6 @@
     }
     setTimeout(resize, 300);
   }
-  document.getElementById('landBtn').addEventListener('click', function (e) {
-    e.stopPropagation();
-    lockLandscape();
-  });
-
   document.getElementById('reBtn').addEventListener('click', function (e) {
     e.stopPropagation();
     layoutSlots();
@@ -1612,7 +1649,7 @@
   // 旧的 parkQuick / quickTab 那套右缘 ☰ 让位机制删掉——常驻只剩布局键与菜单球，本来就不压按键。
   function paintPad() {
     const on = pad.classList.contains('on');
-    padBtn.textContent = '按键：' + (on ? '显示' : '隐藏');
+    padBtn.textContent = on ? '开' : '关';
     padBtn.classList.toggle('on', on);
     localStorage.setItem(K.pad, on ? '1' : '0');
   }
