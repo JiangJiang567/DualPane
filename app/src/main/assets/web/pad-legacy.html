@@ -155,7 +155,7 @@
   #padlayer #pk { position: absolute; left: 50%; top: 50%; width: 44%; height: 44%; margin: -22% 0 0 -22%;
     border-radius: 50%; }
   body.pad.tall #padlayer #pstick { bottom: 47%; width: 24%; margin-left: -12%; padding-bottom: 24%; }
-  /* 菜单档：dpad / A / B 推的是界面焦点，不是内核按键 —— 描边转琥珀色，一眼分得清 */
+  /* 菜单模式：dpad / A / B 推的是界面焦点，不是内核按键 —— 描边转琥珀色，一眼分得清 */
 
 </style>
 </head>
@@ -183,7 +183,7 @@
     <button class="m" data-p="3">P3</button>
     <button class="m" data-p="4">P4</button>
     <button class="m" id="mPad">开手柄</button>
-    <button class="m" id="mNav">菜单档</button>
+    <button class="m" id="mNav">菜单模式</button>
   </div>
   <div class="row"><span class="lb">工具</span>
     <button class="m" id="mRot">横</button>
@@ -727,7 +727,7 @@
     var mp = document.getElementById('mPad');
     if (mp) mp.innerHTML = padOn ? '关手柄' : '开手柄';
     var mn = document.getElementById('mNav');
-    if (mn) mn.innerHTML = padNav ? '菜单档 ✓' : '菜单档';
+    if (mn) mn.innerHTML = padNav ? '菜单模式 ✓' : '菜单模式';
     hudSync();
   }
   function sizePad() {

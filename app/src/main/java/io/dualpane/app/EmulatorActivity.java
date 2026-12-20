@@ -2814,7 +2814,7 @@ public class EmulatorActivity extends Activity {
         // 用 toolsSupported() 探测一次，缺符号就把这些入口收起来，避免点了才崩。
         boolean tools = core != null && core.toolsSupported();
         if (tools) {
-        quickGroup("性能");
+        quickGroup("速度");
         // 0.1.114：加速档（关 → 2x → 3x → 关）。跳剧情用，不改画质设置。
         turboBtn = quickItem("»", "加速", turboSpeed <= 1 ? "关" : turboSpeed + "x");
         turboBtn.setOnClickListener(v -> {
@@ -2830,13 +2830,15 @@ public class EmulatorActivity extends Activity {
         addQuickRow(turboBtn);
         }
 
-        // ---- 工具 ----
-        quickGroup("工具");
         // 重启游戏：NDS 有些游戏（FF3）载入后停在开机画面等按键，重开一次是最省事的兜底；
         // 改过画质/滤镜/内核选项后也需要重载才生效，走这里比退回主页点「重载 ROM」快。
+        // 【1.0.1】从「工具」挪进「速度」：它本质是重走一遍载入，跟加速同类，不是工具面板。
         TextView restartBtn = quickItem("↻", "重启游戏", "重新载入 ROM");
         restartBtn.setOnClickListener(v -> restartGame());
         addQuickRow(restartBtn);
+
+        // ---- 工具 ----
+        quickGroup("工具");
 
         // 【0.1.176】触摸坐标尺提到 ⚙ 第一层。上一版放在「布局调整 → 屏幕与按键」里，
         // 等于藏起来了：没人会想到诊断工具在布局页。放到「工具」组，一次点开。

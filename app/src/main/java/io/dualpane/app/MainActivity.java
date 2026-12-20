@@ -270,7 +270,7 @@ public class MainActivity extends Activity {
         // 分区是后面逐段建的，等这一轮布局跑完再统一按模式收一次
         left.post(this::applySimpleUi);
 
-        LinearLayout sec_game = beginSection(left, "游戏与存储", "game");
+        LinearLayout sec_game = beginSection(left, "游戏", "game");
 
         romText = new TextView(this);
         romText.setTextColor(UI_ACCENT);
@@ -283,7 +283,6 @@ public class MainActivity extends Activity {
         row1.setOrientation(LinearLayout.HORIZONTAL);
         row1.setGravity(Gravity.CENTER);
         row1.setPadding(0, 12, 0, 0);
-        row1.addView(button("选 ROM 文件", v -> pickRomFile()));
         row1.addView(button("选 ROM 目录", v -> pickRomTree()));
         sec_game.addView(row1);
 
@@ -327,58 +326,13 @@ public class MainActivity extends Activity {
         ps1BiosText.setText("PS1 BIOS：" + Ps1Bios.status());
         sec_game.addView(ps1BiosText);
 
-        LinearLayout sec_key = beginSection(left, "高级：密钥与种子库", "key");
-
-        // 3DS 密钥 / 种子库：只导入用户自己的文件，程序不内置任何密钥
-        LinearLayout row4 = new LinearLayout(this);
-        row4.setOrientation(LinearLayout.HORIZONTAL);
-        row4.setGravity(Gravity.CENTER);
-        row4.setPadding(0, 10, 0, 0);
-        row4.addView(button("导入密钥", v -> pickKeysFile()));
-        row4.addView(button("导入种子库", v -> pickSeedFile()));
-        sec_key.addView(row4);
-
-        // 崩溃记录：Android 11 之后 Android/data 用文件管理器进不去，改成应用内导出到「下载」
-        LinearLayout sec_diag = beginSection(left, "诊断与日志", "diag");
-        LinearLayout row5 = new LinearLayout(this);
-        row5.setOrientation(LinearLayout.HORIZONTAL);
-        row5.setGravity(Gravity.CENTER);
-        row5.setPadding(0, 10, 0, 0);
-        row5.addView(button("导出崩溃记录", v -> exportCrashLog()));
-        row5.addView(button("设备诊断", v -> showDiag()));
-        sec_diag.addView(row5);
-
-        // M1 画质实验室（实验性，隐藏在诊断区）：SGSR1 GPU 微基准 + LiteRT NPU 探测。
-        // 只在用户明确点击时进入，不加载内核、不改主渲染路径，不影响正常使用。
-        LinearLayout rowLab = new LinearLayout(this);
-        rowLab.setOrientation(LinearLayout.HORIZONTAL);
-        rowLab.setGravity(Gravity.CENTER);
-        rowLab.addView(button("画质实验室 (M1 实验)", v ->
-                startActivity(new Intent(this, QualityLabActivity.class))));
-        rowLab.addView(button("按键映射", v ->
-                startActivity(new Intent(this, InputMappingActivity.class))));
-        // 【实验】超分档开关：打开后游戏内「滤镜」多一档「超分」（Snapdragon GSR v1 的 AGSL 移植）。
-        // 默认关，理由是采样数是现有档的 3~4 倍（AGSL 没有 textureGather，一次 gather 要拆 4 次采样），
-        // 且只对 Android 12+ 生效 —— 先给愿意试的人用，真机实测站得住再考虑挪进画质设置。
-        Button btnGsr = button("超分档：关", v -> {
-            boolean on = !getSharedPreferences("dp_pref", MODE_PRIVATE)
-                    .getBoolean("exp_gsr", false);
-            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
-                    .putBoolean("exp_gsr", on).apply();
-            ((Button) v).setText(on ? "超分档：开" : "超分档：关");
-        });
-        if (getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("exp_gsr", false)) {
-            btnGsr.setText("超分档：开");
-        }
-        rowLab.addView(btnGsr);
-        sec_diag.addView(rowLab);
-        dbgAdd(rowLab);
+        // 密钥/种子库、诊断、画质实验室已挪到页尾「高级」组（见 sec_adv）
 
         // 【0.1.278】内置小游戏彻底撤除：这里原来放「切到上屏（小游戏）/切到下屏（菜单）」两颗按钮。
         // 切屏入口在「主机手柄模式」里有全局的一份，这里不再重复摆。
 
-        // 界面布局：主副屏怎么摆、单屏时是否铺满高度、接副屏是否自动切
-        LinearLayout sec_layout = beginSection(left, "界面布局", "layout");
+        // 显示：主副屏怎么摆、单屏时是否铺满高度、接副屏是否自动切、上下屏切换、画质
+        LinearLayout sec_layout = beginSection(left, "显示", "show");
         LinearLayout rowL = new LinearLayout(this);
         rowL.setOrientation(LinearLayout.HORIZONTAL);
         rowL.setGravity(Gravity.CENTER);
@@ -404,47 +358,11 @@ public class MainActivity extends Activity {
         sec_layout.addView(rowMain);
 
         // 【0.1.280】「手柄模式 / 布局档位」两行删除，这套虚拟按键只服务已撤除的内置小游戏。
-        // 分区留下来放另外三件活功能：显示上/下屏、中枢模式、纯手柄。
-        LinearLayout sec_pad = beginSection(left, "主机与副屏", "pad");
+        // 原「主机与副屏」分区已拆开：上下屏切换并入「显示」，中枢/纯手柄/说明书并入「副屏与联机」。
+        // 具体构建在下文 sec_remote 之后（那里才有联机组的容器）。
 
-        // 全局上/下屏切换：原来只有按键层里那颗「切屏」，按键层一藏就没有入口了
-        LinearLayout rowShow = new LinearLayout(this);
-        rowShow.setOrientation(LinearLayout.HORIZONTAL);
-        rowShow.setGravity(Gravity.CENTER);
-        rowShow.setPadding(0, dp(4), 0, 0);
-        pocketBtn = button("", v -> switchScreen());
-        rowShow.addView(pocketBtn);
-        sec_pad.addView(rowShow);
-
-        // 【0.1.207】中枢模式：电视/副屏自己跑内核时，主机只当输入中枢
-        LinearLayout rowHub = new LinearLayout(this);
-        rowHub.setOrientation(LinearLayout.HORIZONTAL);
-        rowHub.setGravity(Gravity.CENTER);
-        rowHub.setPadding(0, dp(4), 0, 0);
-        hubModeBtn = button("", v -> toggleHubMode());
-        rowHub.addView(hubModeBtn);
-        sec_pad.addView(rowHub);
-
-        // 【0.1.209】纯手柄：本机不跑内核，直接当另一台主机的虚拟手柄
-        LinearLayout rowPadClient = new LinearLayout(this);
-        rowPadClient.setOrientation(LinearLayout.HORIZONTAL);
-        rowPadClient.setGravity(Gravity.CENTER);
-        rowPadClient.setPadding(0, dp(4), 0, 0);
-        padClientBtn = button("纯手柄（本机当手柄）", v -> connectAsPad());
-        rowPadClient.addView(padClientBtn);
-        sec_pad.addView(rowPadClient);
-
-        // 【0.1.210】内置说明书：菜单里随手就能翻，不依赖服务与网络
-        LinearLayout rowHelp = new LinearLayout(this);
-        rowHelp.setOrientation(LinearLayout.HORIZONTAL);
-        rowHelp.setGravity(Gravity.CENTER);
-        rowHelp.setPadding(0, dp(4), 0, 0);
-        rowHelp.addView(button("说明书（离线可读）", v ->
-                startActivity(new Intent(this, HelpActivity.class))));
-        sec_pad.addView(rowHelp);
-
-        // 副屏独立布局：主机端参数管理 + 实时缩略预览（写 RemoteProfile，副屏实时跟随）
-        LinearLayout sec_remote = beginSection(left, "副屏布局（主机管理）", "remote");
+        // 副屏与联机：布局参数 + 实时预览 + 输入分工 + 推流/协议/音频 + 中枢/纯手柄/说明书
+        LinearLayout sec_remote = beginSection(left, "副屏与联机", "link");
         remotePreview = new RemotePreviewView(this);
         LinearLayout previewBox = new LinearLayout(this);
         previewBox.setOrientation(LinearLayout.VERTICAL);
@@ -474,8 +392,44 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         sec_remote.addView(rowRemote2);
 
-        // 输入分工与冲突（P4）+ 竖持接口预留（P5）
-        LinearLayout sec_input = beginSection(left, "输入分工", "input");
+        // 全局上/下屏切换：原来只有按键层里那颗「切屏」，按键层一藏就没有入口了 —— 属显示，回填到上面的组
+        LinearLayout rowShow = new LinearLayout(this);
+        rowShow.setOrientation(LinearLayout.HORIZONTAL);
+        rowShow.setGravity(Gravity.CENTER);
+        rowShow.setPadding(0, dp(4), 0, 0);
+        pocketBtn = button("", v -> switchScreen());
+        rowShow.addView(pocketBtn);
+        sec_layout.addView(rowShow);
+
+        // 【0.1.207】中枢模式：电视/副屏自己跑内核时，主机只当输入中枢
+        LinearLayout rowHub = new LinearLayout(this);
+        rowHub.setOrientation(LinearLayout.HORIZONTAL);
+        rowHub.setGravity(Gravity.CENTER);
+        rowHub.setPadding(0, dp(4), 0, 0);
+        hubModeBtn = button("", v -> toggleHubMode());
+        rowHub.addView(hubModeBtn);
+        sec_remote.addView(rowHub);
+
+        // 【0.1.209】纯手柄：本机不跑内核，直接当另一台主机的虚拟手柄
+        LinearLayout rowPadClient = new LinearLayout(this);
+        rowPadClient.setOrientation(LinearLayout.HORIZONTAL);
+        rowPadClient.setGravity(Gravity.CENTER);
+        rowPadClient.setPadding(0, dp(4), 0, 0);
+        padClientBtn = button("纯手柄（本机当手柄）", v -> connectAsPad());
+        rowPadClient.addView(padClientBtn);
+        sec_remote.addView(rowPadClient);
+
+        // 【0.1.210】内置说明书：菜单里随手就能翻，不依赖服务与网络
+        LinearLayout rowHelp = new LinearLayout(this);
+        rowHelp.setOrientation(LinearLayout.HORIZONTAL);
+        rowHelp.setGravity(Gravity.CENTER);
+        rowHelp.setPadding(0, dp(4), 0, 0);
+        rowHelp.addView(button("说明书（离线可读）", v ->
+                startActivity(new Intent(this, HelpActivity.class))));
+        sec_remote.addView(rowHelp);
+
+        // 输入分工与冲突（P4）+ 竖持接口预留（P5）——并入「副屏与联机」组
+        LinearLayout sec_input = sec_remote;
         LinearLayout rowInput1 = new LinearLayout(this);
         rowInput1.setOrientation(LinearLayout.HORIZONTAL);
         inputLocalBtn = button("", v -> toggleLocalTouch());
@@ -496,8 +450,9 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         sec_input.addView(rowInput2);
 
-        // 3DS 画质：内部渲染倍率，改完重载 ROM 才生效（NDS 侧暂不受此开关影响）
-        LinearLayout sec_video = beginSection(left, "视频", "video");
+        // 画质（3DS 倍率/抗锯齿/旋转翻转/纹理、NDS 画质与渲染档、渲染后端、着色器缓存）
+        // ——并入「显示」组
+        LinearLayout sec_video = sec_layout;
         LinearLayout rowQ = new LinearLayout(this);
         rowQ.setOrientation(LinearLayout.HORIZONTAL);
         rowQ.setGravity(Gravity.CENTER);
@@ -581,8 +536,8 @@ public class MainActivity extends Activity {
 
         // 状态行挂在主页，设置页不再重复放一份
 
-        // 副屏与推流：二维码、网址、端口、在线设备都搬到这里（主界面不再挂二维码）
-        LinearLayout sec_stream = beginSection(left, "副屏与推流", "stream");
+        // 联机（二维码/端口/协议/音频路由/存档槽/在线设备）——并入「副屏与联机」组
+        LinearLayout sec_stream = sec_remote;
 
         qrView = new ImageView(this);
         qrView.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -679,6 +634,53 @@ public class MainActivity extends Activity {
         deviceText.setGravity(Gravity.CENTER);
         deviceText.setPadding(0, 10, 0, 0);
         sec_stream.addView(deviceText);
+
+        // ===== 高级（默认收起；简单模式下整块隐藏）=====
+        LinearLayout sec_adv = beginSection(left, "高级", "adv");
+
+        // 3DS 密钥 / 种子库：只导入用户自己的文件，程序不内置任何密钥
+        LinearLayout row4 = new LinearLayout(this);
+        row4.setOrientation(LinearLayout.HORIZONTAL);
+        row4.setGravity(Gravity.CENTER);
+        row4.setPadding(0, 10, 0, 0);
+        row4.addView(button("导入密钥", v -> pickKeysFile()));
+        row4.addView(button("导入种子库", v -> pickSeedFile()));
+        sec_adv.addView(row4);
+
+        // 崩溃记录：Android 11 之后 Android/data 用文件管理器进不去，改成应用内导出到「下载」
+        LinearLayout row5 = new LinearLayout(this);
+        row5.setOrientation(LinearLayout.HORIZONTAL);
+        row5.setGravity(Gravity.CENTER);
+        row5.setPadding(0, 10, 0, 0);
+        row5.addView(button("导出崩溃记录", v -> exportCrashLog()));
+        row5.addView(button("设备诊断", v -> showDiag()));
+        sec_adv.addView(row5);
+
+        // M1 画质实验室（实验性）：SGSR1 GPU 微基准 + LiteRT NPU 探测。
+        // 只在用户明确点击时进入，不加载内核、不改主渲染路径，不影响正常使用。
+        LinearLayout rowLab = new LinearLayout(this);
+        rowLab.setOrientation(LinearLayout.HORIZONTAL);
+        rowLab.setGravity(Gravity.CENTER);
+        rowLab.addView(button("画质实验室 (M1 实验)", v ->
+                startActivity(new Intent(this, QualityLabActivity.class))));
+        rowLab.addView(button("按键映射", v ->
+                startActivity(new Intent(this, InputMappingActivity.class))));
+        // 【实验】超分档开关：打开后游戏内「滤镜」多一档「超分」（Snapdragon GSR v1 的 AGSL 移植）。
+        // 默认关，理由是采样数是现有档的 3~4 倍（AGSL 没有 textureGather，一次 gather 要拆 4 次采样），
+        // 且只对 Android 12+ 生效 —— 先给愿意试的人用，真机实测站得住再考虑挪进画质设置。
+        Button btnGsr = button("超分档：关", v -> {
+            boolean on = !getSharedPreferences("dp_pref", MODE_PRIVATE)
+                    .getBoolean("exp_gsr", false);
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                    .putBoolean("exp_gsr", on).apply();
+            ((Button) v).setText(on ? "超分档：开" : "超分档：关");
+        });
+        if (getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("exp_gsr", false)) {
+            btnGsr.setText("超分档：开");
+        }
+        rowLab.addView(btnGsr);
+        sec_adv.addView(rowLab);
+        dbgAdd(rowLab);
 
         // 设置页顶部「返回主页」
         backBtn = button("← 返回主页", v -> showHome());
@@ -1467,7 +1469,9 @@ public class MainActivity extends Activity {
         return getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("simple_ui", true);
     }
 
-    private static final String[] ADV_SECTIONS = {"key", "remote", "input", "layout"};
+    // 简单模式（默认）下整块隐藏的分区：只剩「高级」。
+    // 「显示」「副屏与联机」是产品主路径，一直可见；诊断/密钥/画质实验室全在「高级」里。
+    private static final String[] ADV_SECTIONS = {"adv"};
 
     /** 【0.1.260】调试项（画质实验室 / 按键映射 / 协议自测 / 渲染后端 / 采样 / 发帧方式…）
      *  默认不出现在设置页；与游戏内面板共用同一个开关：长按设置页标题「设置」2 秒切换。 */
@@ -1618,10 +1622,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         instLp.leftMargin = dp(6);
         rowB.addView(tileButton("＋", "安装包", v -> pickCia()), instLp);
-        LinearLayout.LayoutParams logLp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        logLp.leftMargin = dp(6);
-        rowB.addView(tileButton("≡", "日志", v -> exportCrashLog()), logLp);
+        // 【1.0.1】「日志」磁贴撤掉：它是「导出崩溃记录」的重复入口，已在 设置 → 高级 里，
         // 0.1.111-fix4：小游戏入口重新放回主页（之前只在设置-诊断里，很容易以为被删了）
         // 【0.1.261】小游戏按钮下架，原位改成「串流副屏」——直接跳到副屏与推流（配对页）。
         LinearLayout.LayoutParams eggLp = new LinearLayout.LayoutParams(0,
