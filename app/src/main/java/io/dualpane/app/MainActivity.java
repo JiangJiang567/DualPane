@@ -357,6 +357,20 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(this, QualityLabActivity.class))));
         rowLab.addView(button("按键映射", v ->
                 startActivity(new Intent(this, InputMappingActivity.class))));
+        // 【实验】超分档开关：打开后游戏内「滤镜」多一档「超分」（Snapdragon GSR v1 的 AGSL 移植）。
+        // 默认关，理由是采样数是现有档的 3~4 倍（AGSL 没有 textureGather，一次 gather 要拆 4 次采样），
+        // 且只对 Android 12+ 生效 —— 先给愿意试的人用，真机实测站得住再考虑挪进画质设置。
+        Button btnGsr = button("超分档：关", v -> {
+            boolean on = !getSharedPreferences("dp_pref", MODE_PRIVATE)
+                    .getBoolean("exp_gsr", false);
+            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                    .putBoolean("exp_gsr", on).apply();
+            ((Button) v).setText(on ? "超分档：开" : "超分档：关");
+        });
+        if (getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("exp_gsr", false)) {
+            btnGsr.setText("超分档：开");
+        }
+        rowLab.addView(btnGsr);
         sec_diag.addView(rowLab);
         dbgAdd(rowLab);
 

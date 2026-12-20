@@ -535,7 +535,7 @@ public class EmulatorActivity extends Activity {
             }
             if (dirty) ed.apply();
         }
-        currentFilter = normalize(currentFilter, filterCycle(is3ds));
+        currentFilter = normalize(currentFilter, filterCycle(is3ds, expGsr()));
         topView.setFilterMode(currentFilter);
         bottomView.setFilterMode(currentFilter);
 
@@ -1522,6 +1522,18 @@ public class EmulatorActivity extends Activity {
         static final int FILTER_FSR1 = 4;
         /** 内部档：仅开了色彩校正、没开滤镜时用的直通采样，不暴露给 UI */
         static final int FILTER_PLAIN = 5;
+        /**
+         * 【实验】超分档：高通 Snapdragon Game Super Resolution v1（BSD-3-Clause，见 assets/srlab）。
+         *
+         * 与 FILTER_FSR1 的差别只在前级：FSR1 当年为了省采样只做了 RCAS 后级，前级是各向同性的
+         * Catmull-Rom，所以斜线放大后仍是一段段阶梯；SGSR1 用 12-tap 方向性 Lanczos，能把阶梯
+         * 拉成连续直线。桌面 GPU 实测（256×192 → 1024×768）边缘过渡带 3px，双线性与 FSR1 都是 5px，
+         * 且 Laplacian 方差只有最近邻的 13%，属于「锐但不脆」。
+         *
+         * 默认不进档位表：AGSL 没有 textureGather，一次 gather 要拆成 4 次 uTex.eval，
+         * 采样数从 5 涨到 17，且只对 API 31+ 有效。开关是 dp_pref/exp_gsr。
+         */
+        static final int FILTER_SGSR1 = 6;
 
         // ---- 0.1.93：色彩校正（与滤镜正交，可叠加）----
         static final int TINT_OFF = 0;
@@ -1536,7 +1548,7 @@ public class EmulatorActivity extends Activity {
         private int tintMode = TINT_OFF;
         private final Paint fpaint = new Paint();
         private final RectF dstRect = new RectF();
-        private android.graphics.RuntimeShader shEdge, shSharp, shPixel, shFsr, shPlain;
+        private android.graphics.RuntimeShader shEdge, shSharp, shPixel, shFsr, shPlain, shSgsr;
         /** 编译失败过的档位：永久跳过，避免每帧重试编译 */
         private final java.util.HashSet<Integer> shaderBad = new java.util.HashSet<>();
         private BitmapShader bsh;
@@ -1762,6 +1774,93 @@ public class EmulatorActivity extends Activity {
                         + "  half4 c11 = uTex.eval(g + float2(1.5, 1.5));\n"
                         + "  half4 o = mix(mix(c00, c10, half(f.x)), mix(c01, c11, half(f.x)), half(f.y));\n"
                         + "  return half4(dpTone(o.rgb), o.a);\n"
+                        + "}\n");
+
+        /**
+         * 【实验】超分档：Snapdragon GSR v1 的 AGSL 移植。
+         *
+         * 与原版（assets/srlab/sgsr1.frag，GLSL ES）唯一的结构改动：
+         * GLSL 的 textureGather(ps0, coord, 1) 一次取回 2x2 四个纹素的 G 通道，
+         * AGSL 没有这条指令，改用 gsrGather() 拆成 4 次 uTex.eval 逐纹素取。
+         * 采样数因此从 5 次涨到最多 17 次（边缘像素 16+1，平坦像素 4+1），
+         * 这是它默认不进档位表的直接原因。
+         *
+         * 12-tap 的权重与限幅全部照原值抄，没调参：
+         * EdgeThreshold 8/255、EdgeSharpness 2.0、deltaY 限幅 ±23/255。
+         *
+         * 坐标与原版一一对应：原版 imgCoord = uv*size + (-0.5, +0.5)，
+         * 这里 toTex(coord) 本身就是纹素坐标（等价 uv*size），所以直接加同一偏移。
+         * 桌面 GPU 上做过标定：纯色区必须原样输出 —— 偏移接错的版本会把整片白压到 232，
+         * 而且不报错，只是看起来「比双线性还糊」。
+         */
+        private static final String AGSL_SGSR1 = agsl(
+                // 等价 textureGather(…, comp=1)：2x2 四个纹素的绿通道。
+                // 顺序按实测标定（Intel UHD / GL 4.0 驱动）：.x=(i,j) .y=(i+1,j)
+                // .z=(i+1,j+1) .w=(i,j+1)。桌面等价性验证 step/line 用例 max=0 逐位一致。
+                "float4 gsrGather(float2 gc) {\n"
+                        + "  float2 i0 = floor(gc - 0.5);\n"
+                        + "  return float4(uTex.eval(i0 + float2(0.5, 0.5)).g,\n"
+                        + "                uTex.eval(i0 + float2(1.5, 0.5)).g,\n"
+                        + "                uTex.eval(i0 + float2(1.5, 1.5)).g,\n"
+                        + "                uTex.eval(i0 + float2(0.5, 1.5)).g);\n"
+                        + "}\n"
+                        + "float dpFastLanczos2(float x) {\n"
+                        + "  float wA = x - 4.0;\n"
+                        + "  float wB = x * wA - wA;\n"
+                        + "  wA = wA * wA;\n"
+                        + "  return wB * wA;\n"
+                        + "}\n"
+                        + "float2 dpWeightY(float dx, float dy, float c, float std) {\n"
+                        + "  float x = ((dx * dx) + (dy * dy)) * 0.55 + clamp(abs(c) * std, 0.0, 1.0);\n"
+                        + "  float w = dpFastLanczos2(x);\n"
+                        + "  return float2(w, w * c);\n"
+                        + "}\n"
+                        + "half4 main(float2 coord) {\n"
+                        + "  float2 tp = toTex(coord);\n"
+                        + "  float4 col = float4(uTex.eval(tp));\n"
+                        + "  float2 imgCoord = tp + float2(-0.5, 0.5);\n"
+                        + "  float2 g = floor(imgCoord);\n"
+                        + "  float2 pl = imgCoord - g;\n"
+                        + "  float4 left = gsrGather(g);\n"
+                        + "  float edgeVote = abs(left.z - left.y) + abs(col.g - left.y) + abs(col.g - left.z);\n"
+                        + "  if (edgeVote > 8.0 / 255.0) {\n"
+                        // 原版先 coord.x += 1/W，之后 right 再 +1、upDown 都基于这一版，
+                        // 所以这里是 g+(2,0) 与 g+(1,∓1)，不是对称的 ±1
+                        + "    float4 right = gsrGather(g + float2(2.0, 0.0));\n"
+                        + "    float4 t1 = gsrGather(g + float2(1.0, -1.0));\n"
+                        + "    float4 t2 = gsrGather(g + float2(1.0, 1.0));\n"
+                        + "    float4 upDown = float4(t1.w, t1.z, t2.y, t2.x);\n"
+                        + "    float mean = (left.y + left.z + right.x + right.w) * 0.25;\n"
+                        + "    left = left - float4(mean);\n"
+                        + "    right = right - float4(mean);\n"
+                        + "    upDown = upDown - float4(mean);\n"
+                        + "    float cw = col.g - mean;\n"
+                        + "    float sum = (((((abs(left.x) + abs(left.y)) + abs(left.z)) + abs(left.w))\n"
+                        + "                + (((abs(right.x) + abs(right.y)) + abs(right.z)) + abs(right.w)))\n"
+                        + "                + (((abs(upDown.x) + abs(upDown.y)) + abs(upDown.z)) + abs(upDown.w)));\n"
+                        + "    float std = 2.181818 / sum;\n"
+                        + "    float2 aWY = dpWeightY(pl.x, pl.y + 1.0, upDown.x, std);\n"
+                        + "    aWY = aWY + dpWeightY(pl.x - 1.0, pl.y + 1.0, upDown.y, std);\n"
+                        + "    aWY = aWY + dpWeightY(pl.x - 1.0, pl.y - 2.0, upDown.z, std);\n"
+                        + "    aWY = aWY + dpWeightY(pl.x, pl.y - 2.0, upDown.w, std);\n"
+                        + "    aWY = aWY + dpWeightY(pl.x + 1.0, pl.y - 1.0, left.x, std);\n"
+                        + "    aWY = aWY + dpWeightY(pl.x, pl.y - 1.0, left.y, std);\n"
+                        + "    aWY = aWY + dpWeightY(pl.x, pl.y, left.z, std);\n"
+                        + "    aWY = aWY + dpWeightY(pl.x + 1.0, pl.y, left.w, std);\n"
+                        + "    aWY = aWY + dpWeightY(pl.x - 1.0, pl.y - 1.0, right.x, std);\n"
+                        + "    aWY = aWY + dpWeightY(pl.x - 2.0, pl.y - 1.0, right.y, std);\n"
+                        + "    aWY = aWY + dpWeightY(pl.x - 2.0, pl.y, right.z, std);\n"
+                        + "    aWY = aWY + dpWeightY(pl.x - 1.0, pl.y, right.w, std);\n"
+                        + "    float finalY = aWY.y / aWY.x;\n"
+                        + "    float maxY = max(max(left.y, left.z), max(right.x, right.w));\n"
+                        + "    float minY = min(min(left.y, left.z), min(right.x, right.w));\n"
+                        + "    finalY = clamp(2.0 * finalY, minY, maxY);\n"
+                        + "    float deltaY = clamp(finalY - cw, -23.0 / 255.0, 23.0 / 255.0);\n"
+                        + "    col.r = clamp(col.r + deltaY, 0.0, 1.0);\n"
+                        + "    col.g = clamp(col.g + deltaY, 0.0, 1.0);\n"
+                        + "    col.b = clamp(col.b + deltaY, 0.0, 1.0);\n"
+                        + "  }\n"
+                        + "  return half4(dpTone(half3(half(col.r), half(col.g), half(col.b))), half(col.a));\n"
                         + "}\n");
 
         ScreenView(Context ctx) {
@@ -2059,6 +2158,10 @@ public class EmulatorActivity extends Activity {
                     if (shFsr == null) shFsr = new android.graphics.RuntimeShader(AGSL_FSR);
                     return shFsr;
                 }
+                if (mode == FILTER_SGSR1) {
+                    if (shSgsr == null) shSgsr = new android.graphics.RuntimeShader(AGSL_SGSR1);
+                    return shSgsr;
+                }
                 if (mode == FILTER_PLAIN) {
                     if (shPlain == null) shPlain = new android.graphics.RuntimeShader(AGSL_PLAIN);
                     return shPlain;
@@ -2177,6 +2280,7 @@ public class EmulatorActivity extends Activity {
             case 2: return "锐利";
             case 3: return "像素画";
             case 4: return "锐利+";
+            case 6: return "超分";
             default: return "关";
         }
     }
@@ -2218,15 +2322,31 @@ public class EmulatorActivity extends Activity {
         return "retro".equals(lookTag()) ? "_retro" : "";
     }
 
-    /** 每个内核只给自己合适的档：NDS 是 2D 位图（保边/像素画），3DS 是 3D 渲染（锐利/锐利+） */
-    private static int[] filterCycle(boolean is3ds) {
-        return is3ds
-                ? new int[]{ScreenView.FILTER_OFF, ScreenView.FILTER_SHARP, ScreenView.FILTER_FSR1}
+    /**
+     * 每个内核只给自己合适的档：NDS 是 2D 位图（保边/像素画），3DS 是 3D 渲染（锐利/锐利+）。
+     * 【实验】「超分」档默认不进表：采样数是现有档的 3~4 倍，只对 API 31+ 有效，
+     * 先在主页诊断区打开 exp_gsr 再出现，免得一上来就进了所有人的档位循环。
+     */
+    private static int[] filterCycle(boolean is3ds, boolean expGsr) {
+        if (is3ds) {
+            return expGsr
+                    ? new int[]{ScreenView.FILTER_OFF, ScreenView.FILTER_SHARP,
+                                ScreenView.FILTER_FSR1, ScreenView.FILTER_SGSR1}
+                    : new int[]{ScreenView.FILTER_OFF, ScreenView.FILTER_SHARP, ScreenView.FILTER_FSR1};
+        }
+        return expGsr
+                ? new int[]{ScreenView.FILTER_OFF, ScreenView.FILTER_EDGE,
+                            ScreenView.FILTER_PIXEL, ScreenView.FILTER_SGSR1}
                 : new int[]{ScreenView.FILTER_OFF, ScreenView.FILTER_EDGE, ScreenView.FILTER_PIXEL};
     }
 
+    /** 实验档开关：主页诊断区的「启用超分档」写 dp_pref/exp_gsr，这里读；默认关 */
+    private boolean expGsr() {
+        return getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("exp_gsr", false);
+    }
+
     private int[] filterCycle() {
-        return filterCycle(core instanceof Emulator3DS);
+        return filterCycle(core instanceof Emulator3DS, expGsr());
     }
 
     /** 色彩档：NDS 用 LCD 淡色，3DS 用浓艳 */
