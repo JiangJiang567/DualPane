@@ -271,7 +271,7 @@ public class MainActivity extends Activity {
         // 分区是后面逐段建的，等这一轮布局跑完再统一按模式收一次
         left.post(this::applySimpleUi);
 
-        LinearLayout sec_game = beginSection(left, "游戏", "game");
+        LinearLayout sec_game = beginSection(left, "游戏", "game", R.drawable.ic_dp_cartridge);
 
         romText = new TextView(this);
         romText.setTextColor(UI_ACCENT);
@@ -333,7 +333,7 @@ public class MainActivity extends Activity {
         // 切屏入口在「主机手柄模式」里有全局的一份，这里不再重复摆。
 
         // 显示：主副屏怎么摆、单屏时是否铺满高度、接副屏是否自动切、上下屏切换、画质
-        LinearLayout sec_layout = beginSection(left, "显示", "show");
+        LinearLayout sec_layout = beginSection(left, "显示", "show", R.drawable.ic_dp_display);
         LinearLayout rowL = new LinearLayout(this);
         rowL.setOrientation(LinearLayout.HORIZONTAL);
         rowL.setGravity(Gravity.CENTER);
@@ -360,7 +360,7 @@ public class MainActivity extends Activity {
         // 具体构建在下文 sec_remote 之后（那里才有联机组的容器）。
 
         // 副屏与联机：布局参数 + 实时预览 + 输入分工 + 推流/协议/音频 + 中枢/纯手柄/说明书
-        LinearLayout sec_remote = beginSection(left, "副屏与联机", "link");
+        LinearLayout sec_remote = beginSection(left, "副屏与联机", "link", R.drawable.ic_dp_stream);
         remotePreview = new RemotePreviewView(this);
         LinearLayout previewBox = new LinearLayout(this);
         previewBox.setOrientation(LinearLayout.VERTICAL);
@@ -635,7 +635,7 @@ public class MainActivity extends Activity {
         sec_stream.addView(deviceText);
 
         // ===== 高级（默认收起；简单模式下整块隐藏）=====
-        LinearLayout sec_adv = beginSection(left, "高级", "adv");
+        LinearLayout sec_adv = beginSection(left, "高级", "adv", R.drawable.ic_dp_tools);
 
         // 3DS 密钥 / 种子库：只导入用户自己的文件，程序不内置任何密钥
         LinearLayout row4 = new LinearLayout(this);
@@ -1163,18 +1163,53 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    /** 宫格入口：几何字符作图标（不是 emoji），用 Spannable 单独上色。 */
-    private Button tileButton(String glyph, String label,
+    /**
+     * 统一图标入口（1.0.1 UI 美化）：res/drawable/ic_dp_* 是纯描边矢量，
+     * 源色恒为白，实际颜色一律由这里染色，尺寸也在这里收敛，
+     * 免得同一种图标在不同页面出现三种大小/三种黄。
+     */
+    private android.graphics.drawable.Drawable dpIcon(int resId, int color, float sizeDp) {
+        android.graphics.drawable.Drawable d = getResources().getDrawable(resId, getTheme());
+        if (d == null) return null;
+        d = d.mutate();
+        d.setTint(color);
+        int px = dp(sizeDp);
+        // bounds 必须在这里设：Button/TextView 用 setCompoundDrawables 时按 bounds 摆，
+        // 不设就会退回 vector 自带的 24dp intrinsic，三个并排的宫格按钮会被撑爆。
+        d.setBounds(0, 0, px, px);
+        return d;
+    }
+
+    /**
+     * 图标 + 文字排成一段（1.0.1 UI 美化）。
+     *
+     * 为什么不用 setCompoundDrawables：Button 默认 gravity=center 时，文字会单独居中、
+     * drawable 却仍贴 padding 左边界，两者之间空出一大块（_i1.png 里"游戏库"就是这问题）。
+     * 把图标做成 ImageSpan 塞进文本，图标和文字就成了同一段，居中/靠左都天然一致。
+     */
+    private CharSequence iconLabel(int iconRes, String text, int color, float iconDp) {
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder(" ");
+        android.graphics.drawable.Drawable d = dpIcon(iconRes, color, iconDp);
+        if (d != null) {
+            sb.setSpan(new android.text.style.ImageSpan(
+                            d, android.text.style.ImageSpan.ALIGN_BASELINE),
+                    0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        sb.append("  ").append(text);
+        return sb;
+    }
+
+    /** 宫格入口：矢量图标 + 文案（1.0.1 起不再用几何字符当图标）。 */
+    private Button tileButton(int iconRes, String label,
                               android.view.View.OnClickListener listener) {
         Button b = new Button(this);
-        String full = glyph + "   " + label;
-        android.text.SpannableString s = new android.text.SpannableString(full);
-        s.setSpan(new android.text.style.ForegroundColorSpan(UI_ACCENT), 0, glyph.length(), 0);
-        b.setText(s);
+        b.setText(iconLabel(iconRes, label, UI_ACCENT, 16));
         b.setTextSize(13f);
         b.setTextColor(UI_TEXT);
         b.setAllCaps(false);
-        b.setMinHeight(dp(38));
+        b.setMinHeight(dp(36));
+        b.setPadding(dp(10), dp(5), dp(10), dp(5));
+        b.setGravity(Gravity.CENTER);
         b.setOnClickListener(listener);
         android.graphics.drawable.StateListDrawable sld =
                 new android.graphics.drawable.StateListDrawable();
@@ -1190,9 +1225,9 @@ public class MainActivity extends Activity {
         nav.setOrientation(LinearLayout.HORIZONTAL);
         nav.setBackgroundColor(UI_BG);
         nav.setPadding(dp(6), dp(6), dp(6), dp(6));
-        navHome = navBtn("主页", v -> showHome());
-        navLibrary = navBtn("游戏库", v -> showLibrary());
-        navSettings = navBtn("设置", v -> showSettings());
+        navHome = navBtn(R.drawable.ic_dp_home, "主页", v -> showHome());
+        navLibrary = navBtn(R.drawable.ic_dp_library, "游戏库", v -> showLibrary());
+        navSettings = navBtn(R.drawable.ic_dp_settings, "设置", v -> showSettings());
         for (Button b : new Button[]{navHome, navLibrary, navSettings}) {
             nav.addView(b, new LinearLayout.LayoutParams(0, dp(46), 1f));
         }
@@ -1200,12 +1235,14 @@ public class MainActivity extends Activity {
         return nav;
     }
 
-    private Button navBtn(String text, android.view.View.OnClickListener tap) {
+    private Button navBtn(int iconRes, String text, android.view.View.OnClickListener tap) {
         Button b = new Button(this);
-        b.setText(text);
+        // 底部栏只有 46dp 高，图标压到 15dp 才不会把文字挤出去
+        b.setText(iconLabel(iconRes, text, UI_TEXT, 15));
         b.setTextSize(14f);
         b.setTextColor(UI_TEXT);
         b.setAllCaps(false);
+        b.setGravity(Gravity.CENTER);
         b.setOnClickListener(tap);
         return b;
     }
@@ -1446,7 +1483,7 @@ public class MainActivity extends Activity {
      * 默认全收起（8 个分区一屏放得下），状态记在 dp_pref 的 sec_&lt;key&gt;，下次进来保持。
      * 返回内容容器，本节后续控件都往里加。
      */
-    private LinearLayout beginSection(LinearLayout parent, String title, String key) {
+    private LinearLayout beginSection(LinearLayout parent, String title, String key, int iconRes) {
         final String prefKey = "sec_" + key;
         final android.content.SharedPreferences sp = getSharedPreferences("dp_pref", MODE_PRIVATE);
         // 「游戏与存储」是主路径，第一次进来就展开；其余分区保持折叠，菜单不糊一屏
@@ -1461,8 +1498,10 @@ public class MainActivity extends Activity {
         head.setTextColor(Color.parseColor("#F0C060"));
         head.setTextSize(14f);
         head.setTypeface(Typeface.DEFAULT_BOLD);
-        head.setGravity(Gravity.START);
         head.setPadding(dp(10), dp(12), dp(10), dp(12));
+        head.setCompoundDrawables(dpIcon(iconRes, Color.parseColor("#F0C060"), 18), null, null, null);
+        head.setCompoundDrawablePadding(dp(8));
+        head.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         android.graphics.drawable.StateListDrawable sb = new android.graphics.drawable.StateListDrawable();
         sb.addState(new int[]{android.R.attr.state_pressed}, cardBg("#2A4436", "#22382C"));
         sb.addState(new int[]{}, cardBg("#16241C", "#121D17"));
@@ -1622,7 +1661,7 @@ public class MainActivity extends Activity {
         // 主操作用琥珀实心按钮，其余入口是次要卡片
         LinearLayout rowA = new LinearLayout(this);
         rowA.setOrientation(LinearLayout.HORIZONTAL);
-        rowA.setPadding(0, dp(3), 0, 0);
+        rowA.setPadding(0, dp(2), 0, 0);
         // 【0.1.239】文案不再固定「开始游戏」：跟着状态走（回到游戏 / 继续：上次 ROM / 选择 ROM）
         startBtn = primaryButton("▶ 选择 ROM", v -> startGame());
         rowA.addView(startBtn, new LinearLayout.LayoutParams(0,
@@ -1631,27 +1670,27 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams libLp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         libLp.leftMargin = dp(6);
-        rowA.addView(tileButton("▤", "游戏库", v -> showLibrary()), libLp);
+        rowA.addView(tileButton(R.drawable.ic_dp_library, "游戏库", v -> showLibrary()), libLp);
         page.addView(rowA);
 
         LinearLayout rowB = new LinearLayout(this);
         rowB.setOrientation(LinearLayout.HORIZONTAL);
-        rowB.setPadding(0, dp(3), 0, 0);
-        rowB.addView(tileButton("⚙", "设置", v -> showSettings()),
+        rowB.setPadding(0, dp(2), 0, 0);
+        rowB.addView(tileButton(R.drawable.ic_dp_settings, "设置", v -> showSettings()),
                 new LinearLayout.LayoutParams(0,
                         LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         // 更新包 / DLC 的安装入口：.cia 没有可执行程序，不能当 ROM 打开。
         LinearLayout.LayoutParams instLp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         instLp.leftMargin = dp(6);
-        rowB.addView(tileButton("＋", "安装包", v -> pickCia()), instLp);
+        rowB.addView(tileButton(R.drawable.ic_dp_install, "安装包", v -> pickCia()), instLp);
         // 【1.0.1】「日志」磁贴撤掉：它是「导出崩溃记录」的重复入口，已在 设置 → 高级 里，
         // 0.1.111-fix4：小游戏入口重新放回主页（之前只在设置-诊断里，很容易以为被删了）
         // 【0.1.261】小游戏按钮下架，原位改成「串流副屏」——直接跳到副屏与推流（配对页）。
         LinearLayout.LayoutParams eggLp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         eggLp.leftMargin = dp(6);
-        rowB.addView(tileButton("⇄", "串流副屏", v -> openPairingPage()), eggLp);
+        rowB.addView(tileButton(R.drawable.ic_dp_stream, "串流副屏", v -> openPairingPage()), eggLp);
         page.addView(rowB);
 
         status = new TextView(this);

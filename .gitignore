@@ -91,6 +91,7 @@ dist/*.log
 !/docs/工具功能方案-金手指-存档-加速.md
 !/docs/副屏本地运行-路线梳理.md
 !/docs/菜单精简方案-草案.md
+!/docs/UI规范.md
 !/docs/版本管理约定.md
 !/docs/sr-lab/
 /docs/sr-lab/*
