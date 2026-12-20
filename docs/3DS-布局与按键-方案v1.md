@@ -2,7 +2,7 @@
 
 > 用途：把「屏幕怎么摆」「按键怎么摆」这两件事从历史补丁里抽出来，重新定一套
 > 单一数据源、可验证、可回退的规格。本文只是方案，不含代码改动。
-> 工程：`E:\DualPane`；3DS 源码树 `E:\Refs\azahar`（适配层 `src\dualpane_agent\`）。
+> 工程：`<repo>`；3DS 源码树 `<azahar-src>`（适配层 `src\dualpane_agent\`）。
 
 ---
 
@@ -218,7 +218,7 @@ rotation = 0                      若 contentOrient == UPRIGHT
 
 ## 附录：上游（Azahar/Citra）到底有什么可参考
 
-核对源码 `E:\Refs\azahar` 的结论，0.1.63 已按此落地。
+核对源码 `<azahar-src>` 的结论，0.1.63 已按此落地。
 
 **屏幕：上游有完整的自定义布局参数**
 

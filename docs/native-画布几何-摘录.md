@@ -1,7 +1,7 @@
 # 3DS 画布几何：native 源码摘录
 
-> 摘录自 `E:\Refs\azahar\src\dualpane_agent\jni_3ds.cpp`（62,596 字节 / 1,400 行）与
-> `E:\Refs\azahar\src\dualpane_agent\dualpane_stage.h`。行号为 2026-11-28 20:13 那份文件的真实行号。
+> 摘录自 `<azahar-src>\src\dualpane_agent\jni_3ds.cpp`（62,596 字节 / 1,400 行）与
+> `<azahar-src>\src\dualpane_agent\dualpane_stage.h`。行号为 2026-11-28 20:13 那份文件的真实行号。
 > 全文两份原文件随本摘录一起交付，本文件只解释「哪段决定画幅、谁在用它」。
 
 ---

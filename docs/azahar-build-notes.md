@@ -1,7 +1,7 @@
 # Azahar(3DS) 本地编译补丁记录
 
 本文件记录为了让 Azahar core 能在 **Windows + NDK r26d + CMake 3.31** 下编成
-`arm64-v8a` 静态库，对上游源码所做的改动。改的是 `E:\Refs\azahar`（上游工作副本），
+`arm64-v8a` 静态库，对上游源码所做的改动。改的是 `<azahar-src>`（上游工作副本），
 不是 DualPane 自己的代码；升级 Azahar 后需要重新确认这些补丁是否仍然必要。
 
 ## 1. CMakeLists.txt：允许 Android 上使用软渲染
@@ -49,7 +49,7 @@ static inline const std::string VANILLA{"vanilla"};
 - `-O1 -g0` + `ninja -j3`：8GB 内存实测峰值仍余 1.7GB，不需要降到 `-j2`
 - 关掉：Qt / SDL2 / OpenGL / Vulkan / LTO / tests / cubeb / openal / libusb / gdbstub / web_service / scripting
 
-## 4. 已生成的产物（E:\Refs\azahar\build-android-core）
+## 4. 已生成的产物（<azahar-src>\build-android-core）
 
 | 库 | 大小 |
 |---|---|
@@ -73,7 +73,7 @@ Azahar 不像 melonDS 那样有独立的 `Platform` 层，它用 `Frontend::EmuW
 所以适配层直接做在 Azahar 源码树里，作为它的一个「前端」编译，避免手工复制 20 多个 include 路径和
 一整串宏定义（那是必错的路）。
 
-新增文件（`E:\Refs\azahar\src\dualpane_agent\`）：
+新增文件（`<azahar-src>\src\dualpane_agent\`）：
 
 | 文件 | 作用 |
 |---|---|
@@ -94,7 +94,7 @@ endif()
 下屏是 `ScreenId::Bottom`（320×240），不需要任何 GL 读回。
 
 产物：`build-android-core\src\dualpane_agent\libdualpane3ds.so`，50.9MB → strip 后 33.6MB，
-已拷到 `E:\DualPane\app\src\main\jniLibs\arm64-v8a\`；导出的 6 个 JNI 符号已用 llvm-nm 核对过。
+已拷到 `<repo>\app\src\main\jniLibs\arm64-v8a\`；导出的 6 个 JNI 符号已用 llvm-nm 核对过。
 
 ## 6. 尚未完成（Java 层接进来）
 
@@ -300,7 +300,7 @@ kernel / rom / audio / dz / sm`。网页点「参数」时每秒拉一次，显�
 - `ClientActivity`：一个全屏 `WebView` 直接打开主机页面（`http://<host>:8080/?sid=bottom&mode=bottom`），
   沉浸式隐藏状态栏/导航栏、`FLAG_KEEP_SCREEN_ON`、`setMediaPlaybackRequiresUserGesture(false)`
   （WebRTC 的 video 元素才能自动播）。副机上的触摸、按键、摇杆、WebRTC 降级全部复用网页那一套。
-- `MainActivity` 新增「副机模式」按钮：弹窗填主机地址（`192.168.1.8` 或带端口都认，
+- `MainActivity` 新增「副机模式」按钮：弹窗填主机地址（`192.168.x.x` 或带端口都认，
   `ClientActivity.buildUrl` 会补齐 `http://` 和 `:8080`），地址存 `dp_client`，下次回填。
   进副机前先 `audio.stop()` + `releaseEmulator()`，把本机内核与音频的内存让出来。
 - `AndroidManifest` 开 `android:usesCleartextTraffic="true"`（局域网 http 必需），
@@ -584,7 +584,7 @@ Emulator3DS_nativeInit
 
 `versionCode 18` / `versionName 0.1.18`，`dist\DualPane-0.1.18.apk`（48,036,740 字节）。
 `libdualpane.so` 4,982,992 / `libdualpane3ds.so` 35,345,800（未剥离副本留在
-`E:\Refs\azahar\build-android-core\src\dualpane_agent\libdualpane3ds-unstripped.so`）。
+`<azahar-src>\build-android-core\src\dualpane_agent\libdualpane3ds-unstripped.so`）。
 
 ## 18. 0.1.19：双屏黑屏、主页面横排、3DS 阶段日志
 
@@ -2063,7 +2063,7 @@ MD5 `67B99E9AB02396982DA5AFCDBEBA8E0F`。
 ### 63.1 为什么换模型
 
 0.1.62 的参数是「宽% / 高% / dx·dy 比例」，是自造的；而上游本来就有整套自定义布局参数，
-两边字段对不上，导出数据也逐项比不了。核对 `E:\Refs\azahar` 得到的上游事实：
+两边字段对不上，导出数据也逐项比不了。核对 `<azahar-src>` 得到的上游事实：
 
 - `src/core/frontend/framebuffer_layout.h`：`FramebufferLayout{width,height,top_screen,bottom_screen,is_rotated,…}`；
   工厂函数 `DefaultFrameLayout / PortraitTopFullFrameLayout / PortraitOriginalLayout /

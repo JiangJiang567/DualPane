@@ -51,10 +51,10 @@ DUALPANE_KEY_PASSWORD=...
 
 **GPL-3.0**，跟随上游 Azahar / melonDS。第三方组件及各自许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-想参与改进看 [CONTRIBUTING.md](CONTRIBUTING.md)；项目维护者发布新版本前照 [docs/发布前检查清单.md](docs/发布前检查清单.md) 走。
+想参与改进看 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 已知限制（1.0 前）
 
 - 只支持单副屏客户端接入，多客户端后续再做。
 - 部分 NDS 界面小字在非整数放大下偏软，整数倍方案仍在验证。
-- 3DS 部分重负载场景（如马里奥 3D 大陆投屏）帧率仍偏低。
+- 3DS 部分重负载场景（复杂场景投屏时）帧率仍偏低。
