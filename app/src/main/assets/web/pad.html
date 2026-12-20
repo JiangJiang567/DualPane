@@ -161,7 +161,8 @@
   // ---- 菜单模式（0.1.309）----
   // 虚拟手柄默认只发内核掩码（/api/key），按 dpad 是让游戏里的角色动；主机菜单光标不动。
   // 打开「菜单」后，dpad / A / B 改发 /api/nav（只动界面焦点），并且按住会连发——
-  // 这一点比零 JS 的 keypad.html 强：那边一条 <a> 只能按一下，长列表得连点。
+  // 这一点连旧版零 JS 按键页也做不到：那边一条 <a> 只能按一下，长列表得连点。
+  // 【0.1.314】那个按键页已下线，菜单遥控只剩这里（新内核）和 pad-legacy 菜单档（老内核）两处。
   // 其余键（X/Y/L/R/START/SELECT）照旧走内核，不拦。
   const NAV_BIT = { 64: 'up', 32: 'left', 16: 'right', 128: 'down', 1: 'ok', 2: 'back' };
   const menuBtn = document.getElementById('menuBtn');

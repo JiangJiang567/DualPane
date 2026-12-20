@@ -1274,9 +1274,6 @@ public final class MjpegServer {
                         Devices.listJson().getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/pad-page")) {
                 serveHtml(out, "web/pad.html");
-            } else if (path.startsWith("/peek")) {
-                // 【0.1.212】手机"看一眼"：低帧镜像页，按 ?fps= 给这条流单独节流
-                serveHtml(out, "web/peek.html");
             } else if (path.startsWith("/help")) {
                 // 【0.1.210】内置说明书：与 App 内 HelpActivity 读的同一份文件，只此一份
                 serveHtml(out, "web/help.html");
@@ -1332,14 +1329,18 @@ public final class MjpegServer {
                 // 与 /api/key 分开：那条是内核掩码，这条只动 UI，混在一起会"按一下游戏里也在动"。
                 //
                 // 【0.1.309】从 JSON 改成「meta refresh 0 的空页 + 回跳」：原来 nav.html 要 JS
-                // 才能发 fetch，现在整套遥控并进零 JS 的 keypad.html，直接 <a href="/api/nav?k=up">
-                // 就能用，老内核（S60 浏览器、电视遥控器）不跑脚本也能操作主机菜单。
+                // 才能发 fetch，现在一条 <a href="/api/nav?k=up"> 就能用，老内核（S60 浏览器、
+                // 电视遥控器）不跑脚本也能操作主机菜单。
+                //
+                // 【0.1.314】keypad.html 下线：菜单遥控已由 pad-legacy 的菜单档（XHR，不刷屏）
+                // 和 pad.html 承担。这条 GET 接口保留——它不依赖任何页面，随时能当直链遥控用，
+                // 回跳默认改到 /pad-page（原 /keypad 已不存在）。
                 String k = queryParam(path, "k");
                 NavSink ns = navSink;
                 final boolean ok = ns != null && k != null && !k.isEmpty();
                 if (ok) ns.onNav(k);
                 String to = queryParam(path, "to");
-                if (to == null || to.isEmpty() || to.charAt(0) != '/') to = "/keypad";
+                if (to == null || to.isEmpty() || to.charAt(0) != '/') to = "/pad-page";
                 String html = "<!DOCTYPE html><meta charset=\"utf-8\">"
                         + "<meta http-equiv=\"refresh\" content=\"0;url=" + to + "\">"
                         + "<title>DualPane 菜单遥控</title>"
@@ -1348,9 +1349,6 @@ public final class MjpegServer {
                         + "<p>" + (ok ? "已发送 " + k : "主机没接上遥控（或参数缺 k）")
                         + " · <a href=\"" + to + "\">回按键页</a></p>";
                 respond(out, "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
-            } else if (path.startsWith("/keypad")) {
-                // 【0.1.290 / P0-7】零 JS 按键页：S60 按键手机 / 电视遥控器 / 只有方向键的浏览器
-                serveHtml(out, "web/keypad.html");
             } else if (path.startsWith("/gamepad-probe")) {
                 // 【0.1.311】手柄按键探针：Wii U / PSV 这类浏览器到底能不能拿到实体手柄，
                 // 页面只做检测、不发请求，把屏幕拍照回来就能定性（Gamepad API / 键盘事件 / 触摸）。
@@ -2157,10 +2155,10 @@ public final class MjpegServer {
     private static final String TAP_CID = "tap:pulse";
 
     /**
-     * 【0.1.290 / P0-7】`GET /api/tap?m=<掩码>[&ms=90][&to=/keypad]` —— 按一下，约 ms 毫秒后自动抬起。
+     * 【0.1.290 / P0-7】`GET /api/tap?m=<掩码>[&ms=90][&to=/pad-page]` —— 按一下，约 ms 毫秒后自动抬起。
      *
      * 为什么是 GET：老浏览器（S60 / 电视遥控器）只有 `<a href>` 可靠，form 提交都未必跟得上；
-     * 回包里放 meta refresh 直接跳回按键页，于是「点一下 → 自动化 → 回原位」全过程零脚本。
+     * 回包里放 meta refresh 直接跳回调用页，于是「点一下 → 自动化 → 回原位」全过程零脚本。
      *
      * 已知边界：`<a>` 表达不了「按住」，动作类游戏玩不了；菜单 / 回合制 / 文字类够用。
      */
@@ -2170,7 +2168,8 @@ public final class MjpegServer {
         try { ms = Integer.parseInt(String.valueOf(queryParam(path, "ms")).trim()); } catch (Throwable ignored) {}
         ms = Math.max(30, Math.min(600, ms));
         String to = queryParam(path, "to");
-        if (to == null || to.isEmpty() || to.charAt(0) != '/') to = "/keypad";
+        // 【0.1.314】回跳默认改到 /pad-page（零 JS 的 keypad.html 已下线）
+        if (to == null || to.isEmpty() || to.charAt(0) != '/') to = "/pad-page";
 
         // 【0.1.308】上限从 0xFFF 放到 0xFFFF：PS1 的 L2/R2/L3/R3 是 bit12–15（4096…32768），
         // 3DS 的 ZL/ZR 也在 14/15，掩码本来就是 int，放开不会影响原有位。
@@ -2577,9 +2576,13 @@ public final class MjpegServer {
     /**
      * 【0.1.296】`/pick` 导航页的固定选项：序号即链接里的 `p`，也是 cookie `dp_last` 的值。
      * 只认这张表，别的一律按 0 处理——既省得解析 URL 编码，也顺手堵掉开放重定向。
+     *
+     * 【0.1.314】收到 5 条：三个玩法页各一条（完整 / 兼容 / 纯手柄）+ 虚拟手柄（无画面）+ 传文件。
+     * 下标 0 空着是给「回到自动判断」留位（pickTarget 只认 i > 0）。
+     * pad-legacy 的慢速档不再单列一行：页内顶部那颗「慢速」胶囊一键切。
      */
     private static final String[] PICK_PATHS = {
-            "/", "/rtc-page", "/pad-legacy", "/pad-legacy?slow=1", "/pad-legacy?pad=1", "/pad-page", "/keypad", "/peek"
+            "/", "/rtc-page", "/pad-legacy", "/pad-legacy?pad=1", "/pad-page", "/rom-send"
     };
 
     /** cookie 里取一个键；没有返回 null */

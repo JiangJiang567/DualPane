@@ -4497,26 +4497,22 @@ public class MainActivity extends Activity {
                 "自动分流（默认）",
                 "完整页 · WebRTC / MJPEG",
                 "兼容版 · 双屏 MJPEG",
-                "兼容版 · 慢速单帧",
                 "兼容版 · 纯手柄（老设备）",
                 "虚拟手柄（无画面）",
-                "按键遥控（无触屏机）",
-                "看一眼（低帧镜像）"
+                "传 ROM 到主机"
         };
         final String[] paths = {
-                "/pick", "/", "/rtc-page", "/pad-legacy", "/pad-legacy?slow=1", "/pad-legacy?pad=1",
-                "/pad-page", "/keypad", "/peek"
+                "/pick", "/", "/rtc-page", "/pad-legacy", "/pad-legacy?pad=1",
+                "/pad-page", "/rom-send"
         };
         final String[] notes = {
                 "纯 HTML 菜单页（零 JS）：副屏在自己那端点一下选页，选过会记住；主机认不出的设备会自动落这页",
                 "按 UA 自己分：认得出的直接给页，认不出的落到导航页",
                 "rtc.html 一套页面，☰ 里切 WebRTC / MJPEG，新设备首选，60fps 低延迟",
-                "老浏览器专用（IE / 旧 Edge / WP / 老安卓 / 老 Safari / Wii U）",
-                "一帧一帧拉、最省流量：卡顿、花屏、被当成掉线时走这条",
-                "老浏览器整屏当手柄（不拉流、不占带宽）：D-Pad / ABXY / L R / SELECT START，菜单里可切 P1–P4 与菜单档",
-                "只有画面开关和手柄，副屏自己当手柄用",
-                "零 JS 的按键页，S60 按键机 / 电视遥控器也点得动",
-                "低帧镜像，手机上只想瞄一眼时用，省电"
+                "老浏览器专用（IE / 旧 Edge / WP / 老安卓 / 老 Safari / Wii U）；卡顿时点页内顶部那颗「慢速」胶囊",
+                "老浏览器整屏当手柄（不拉流、不占带宽）：D-Pad / ABXY / L R / SELECT START，顶部能切 P1–P4 与菜单档",
+                "不拉画面，只把这一台当手柄：能按住、有摇杆、能切菜单档，省下全部上行带宽",
+                "把手机/电脑里的 ROM 推进主机库，传完主机菜单里直接能看到"
         };
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -4524,23 +4520,24 @@ public class MainActivity extends Activity {
         // 对话框自己是半透明的，内容区必须给不透明底色，否则后面的设置页文字会透上来
         list.setBackgroundColor(0xFF14181E);
         TextView hintRow = new TextView(this);
-        hintRow.setText("4 条常用 + 4 条高级（折叠在下面）· 上下滑动 · 点一行就把整条地址拷到剪贴板");
+        hintRow.setText("4 条常用 + 3 条高级（折叠在下面）· 上下滑动 · 点一行就把整条地址拷到剪贴板");
         hintRow.setTextColor(UI_MUTED);
         hintRow.setTextSize(12f);
         hintRow.setPadding(dp(10), dp(6), dp(10), dp(6));
         list.addView(hintRow, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        // 【0.1.300】只折叠不删除：常用 4 条直接列，冷门的 4 条收进「高级」折叠区。
+        // 【0.1.300】只折叠不删除：常用 4 条直接列，冷门的 3 条收进「高级」折叠区。
         // 顺序按实际会用到的主次排：自动分流 → 完整页 → 兼容版 → 导航页。
+        // 【0.1.314】keypad / peek 下线，慢速并进兼容版页内胶囊，这里随之收到 7 条。
         final int[] mainOrder = {1, 2, 3, 0};
-        final int[] advOrder = {4, 5, 6, 7};
+        final int[] advOrder = {4, 5, 6};
         for (int k = 0; k < mainOrder.length; k++) {
             int i = mainOrder[k];
             addPageRow(list, names[i], base + paths[i], notes[i], paths[i].equals(cur), k == 0);
         }
 
-        final String advLabel = "高级 · 另外 4 条（慢速单帧 / 无画面 / 按键 / 镜像）";
+        final String advLabel = "高级 · 另外 3 条（纯手柄 / 无画面 / 传 ROM）";
         final LinearLayout advBox = new LinearLayout(this);
         advBox.setOrientation(LinearLayout.VERTICAL);
         advBox.setVisibility(android.view.View.GONE);
