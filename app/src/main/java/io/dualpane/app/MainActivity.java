@@ -130,7 +130,6 @@ public class MainActivity extends Activity {
     private android.view.View homeBottomBox;
     private Button layoutBtn;
     private Button mainSideBtn;
-    private Button fitHeightBtn;
     private Button layoutAutoBtn;
     private Button remoteSidBtn;
     private Button remoteLayoutBtn;
@@ -338,11 +337,8 @@ public class MainActivity extends Activity {
         rowL.setGravity(Gravity.CENTER);
         rowL.setPadding(0, dp(6), 0, 0);
         layoutBtn = button("布局：左右", v -> cycleLayoutMode());
-        fitHeightBtn = button("铺满高度：开", v -> toggleFitHeight());
         layoutAutoBtn = button("副屏自动切：开", v -> toggleLayoutAuto());
         rowL.addView(layoutBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        rowL.addView(fitHeightBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         rowL.addView(layoutAutoBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -1760,8 +1756,6 @@ public class MainActivity extends Activity {
         if (layoutBtn != null) layoutBtn.setText("布局：" + spec.modeLabel());
         if (mainSideBtn != null) mainSideBtn.setText(spec.mainBottom
                 ? "B 主屏：下（下大上小）" : "B 主屏：上（上大下小）");
-        if (fitHeightBtn != null) fitHeightBtn.setText("副屏自动切："
-                + (spec.autoOnRemote ? "开" : "关"));
         if (layoutAutoBtn != null)
             layoutAutoBtn.setText(spec.autoOnRemote ? "副屏自动切：开" : "副屏自动切：关");
     }
@@ -1803,14 +1797,6 @@ public class MainActivity extends Activity {
         applyHomeLayout();
         Toast.makeText(this, spec.mainBottom ? "B2：下屏大、上屏小" : "B1：上屏大、下屏小",
                 Toast.LENGTH_SHORT).show();
-    }
-
-    private void toggleFitHeight() {
-        spec.autoOnRemote = !spec.autoOnRemote;
-        spec.save(this);
-        applyHomeLayout();
-        Toast.makeText(this, spec.autoOnRemote ? "副屏一连上就自动切「单下屏」"
-                : "不随副屏自动切，布局只按这里选的来", Toast.LENGTH_SHORT).show();
     }
 
     private void toggleLayoutAuto() {
