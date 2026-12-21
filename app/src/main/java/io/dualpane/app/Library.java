@@ -44,6 +44,16 @@ final class Library {
     private final LinkedHashMap<String, RomEntry> map = new LinkedHashMap<>();
     private String rootPath;
     private boolean lastScanHadAllFiles;
+    /**
+     * 【F1】本次扫描 root() 是否因缺全盘权限回落到了应用专属目录。
+     * 回落时扫描面根本不完整，后面标 missing 就是纯误导。
+     */
+    private boolean lastRootFallback;
+    /**
+     * 【F1】本次扫描里 listFiles() 返回 null 的目录（目录在、但列不出来）。
+     * 典型成因：重装后 uid 变了，而 /sdcard/DualPane 的属主还是旧 uid。
+     */
+    private final java.util.List<String> unreadableDirs = new java.util.ArrayList<>();
     private long lastScanAt;
     private int lastScanFiles;
     /**
@@ -100,6 +110,24 @@ final class Library {
         return root().getAbsolutePath();
     }
 
+    /** 【F1】本次扫描是不是退回了应用专属目录（=没有全盘权限、也没手动指定根）。 */
+    boolean rootFallback() {
+        return lastRootFallback;
+    }
+
+    /** 【F1】本次扫描里读不到的目录（最多留 20 条给 UI 提示用）。 */
+    java.util.List<String> unreadableDirs() {
+        return unreadableDirs;
+    }
+
+    /**
+     * 【F1】上次扫描时的权限状态跟现在不一样了？
+     * 用户去系统页授权完回来，库必须自己重扫一遍，否则还是会显示老结果。
+     */
+    boolean permChangedSinceScan() {
+        return lastScanAt > 0 && hasAllFiles() != lastScanHadAllFiles;
+    }
+
     void setRoot(String path) {
         rootPath = path;
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -147,6 +175,9 @@ final class Library {
         LinkedHashMap<String, RomEntry> next = new LinkedHashMap<>();
         suppressedPaths.clear();
         lastScanHadAllFiles = hasAllFiles();
+        // 【F1】没指定根 + 没权限 → root() 必然回落应用目录，这一趟扫描看不到 /sdcard/DualPane
+        lastRootFallback = (rootPath == null || rootPath.isEmpty()) && !lastScanHadAllFiles;
+        unreadableDirs.clear();
 
         // 1) 受管根 roms/（可递归到 4 层，用户自己分文件夹也认）
         File roms = new File(root(), "roms");
@@ -218,6 +249,12 @@ final class Library {
         for (RomEntry old : map.values()) {
             if (next.containsKey(old.key())) continue;
             if (old.path != null && suppressedPaths.contains(old.path)) continue; // 被 .cue 接管，直接丢
+            // 【F1】这一趟没扫到真正的受管根（缺权限回落了应用目录），
+            // "上次有这次没有"是假象：条目原样留着、不标 missing，授权后重扫自愈。
+            if (lastRootFallback) {
+                next.put(old.key(), old);
+                continue;
+            }
             if (isUnderScannedRoot(old)) {
                 old.missing = true;
                 next.put(old.key(), old);
@@ -242,7 +279,12 @@ final class Library {
     private void walk(File dir, LinkedHashMap<String, RomEntry> out, int depth) {
         if (depth > SCAN_MAX_DEPTH || dir == null || cancelRequested) return;
         File[] kids = dir.listFiles();
-        if (kids == null) return;
+        if (kids == null) {
+            // 【F1】目录存在却列不出来（属主不是当前 uid / FUSE 拒绝）。
+            // 这跟"目录不存在"是两码事，记下来让上层能明说，不能再静默当空目录。
+            if (unreadableDirs.size() < 20) unreadableDirs.add(dir.getAbsolutePath());
+            return;
+        }
         // 【0.1.304】PS1 的 .bin/.img 和 .cue 是一对：库里只留 .cue。
         // 不这样做，同一款游戏会多出一条 .bin 假条目，点开必然失败。
         java.util.Set<String> cueBases = new java.util.HashSet<>();

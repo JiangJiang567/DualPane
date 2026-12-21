@@ -248,6 +248,12 @@ static bool g3DCompat = false;
 static bool gNdsCompute = false;
     // 【0.1.274-F】诊断：关掉 BetterPolygons（quad 加中心顶点扇形拆分），看拉丝是否随之变形
     static bool gFlatPoly = false;
+// 【F3】BetterPolygons 默认关闭。melonDS 这个「quad/pentagon 加中心顶点再扇形拆分」的优化
+// 在 2x 放大下会拆坏中等尺寸面片的 UV：宝可梦的树冠/屋顶出现斜向拉丝、屋内墙面出现黑色缺块。
+// 真机对照（宝可梦白2 同一场景）：开着时左下树簇是一团斜条纹、右上树丛是色块堆；
+// 关掉后树冠圆润、边缘干净，内核耗时 10.0→10.6ms、帧率仍 60，没有性能代价。
+// 需要对比或追求三角形边缘锐利时，可用 debug.dualpane.ndspoly=1 开回。
+static bool gBetterPoly = false;
 // 【0.1.180】验证用：按 ROM 强制走 melonDS 官方 CPU 软渲染（输出恒 256×192）。
 // 目的不是日常玩，是给「上屏色块/贴图错」这类画面错误做 A/B：软渲染绕开我们这套
 // GL 路径，画面干净就说明错在 GL 侧（alpha test / 深度 / 纹理），
@@ -955,14 +961,20 @@ static bool bootFromData(u8* data, u32 len, const std::string& name, u32 realLen
             rs.ScaleFactor = gQuality;
             rs.Threaded = false;
             rs.HiresCoordinates = !g3DCompat;   // 高分辨率顶点坐标：放大后多边形不抖
-            rs.BetterPolygons = !g3DCompat && !gFlatPoly;     // 改进的多边形切分：三角形边缘更干净
-            // 【0.1.274-F】诊断读点：debug.dualpane.ndsflatpoly=1 → 关掉上面的中心顶点扇形拆分
+            rs.BetterPolygons = false;     // 【F3】默认关，下面读点会覆盖
+            // 【F3】诊断读点（都在 loadRom 时读一次）：
+            //   debug.dualpane.ndspoly=1     → 开回改进多边形切分（对照用）
+            //   debug.dualpane.ndsflatpoly=1 → 强制关，优先级最高
             {
+                char pv[16] = {0};
+                __system_property_get("debug.dualpane.ndspoly", pv);
                 char fv[16] = {0};
                 __system_property_get("debug.dualpane.ndsflatpoly", fv);
+                gBetterPoly = (pv[0] == '1');
                 gFlatPoly = (fv[0] == '1');
-                rs.BetterPolygons = !g3DCompat && !gFlatPoly;
-                if (gFlatPoly) nstage("多边形切分：关（诊断）");
+                rs.BetterPolygons = !g3DCompat && gBetterPoly && !gFlatPoly;
+                if (rs.BetterPolygons) nstage("多边形切分：开（debug.dualpane.ndspoly=1）");
+                else nstage("多边形切分：关（默认）");
             }
             gNds->GPU.GetRenderer().SetRenderSettings(rs);
             nstage((std::string("渲染：GL x") + std::to_string(gQuality) +

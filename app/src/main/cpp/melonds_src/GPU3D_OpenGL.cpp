@@ -755,7 +755,12 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
                 if (vy > pbMaxY) pbMaxY = vy;
             }
             const s32 pbBigSide = 64 * ScaleFactor;
-            bool pbBig = ((pbMaxX - pbMinX) >= pbBigSide) && ((pbMaxY - pbMinY) >= pbBigSide);
+            // 【F3】判据从「宽高都超」放宽成「任一方向超」。
+            // 宝可梦的云带/地板、FF3 的部分场景全是"横向长条"（实测 230×40 这类），
+            // 宽够、高不够，被原来的 && 判成"小面片"，照样走中心顶点扇形拆分，
+            // 于是同一类 UV 拆坏又出现（拉丝 / 整条错位 / 云变实心块）。
+            // 长条在屏幕上同样是大面片，扇形拆分对它一样有害，所以改成 ||。
+            bool pbBig = ((pbMaxX - pbMinX) >= pbBigSide) || ((pbMaxY - pbMinY) >= pbBigSide);
 
             if (!BetterPolygons || pbBig)
             {

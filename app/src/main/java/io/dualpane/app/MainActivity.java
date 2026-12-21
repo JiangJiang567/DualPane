@@ -118,6 +118,8 @@ public class MainActivity extends Activity {
     private Button slotBtn;
     private Button sendScaleBtn;
     private TextView libraryDir;
+    /** 【F1】库页常驻状态条：只在"没全盘权限 / 目录读不到"时出现，平时不占地方。 */
+    private TextView libStatus;
     /** 0.1.139 库页单行头：‹ 返回 / 层级·款数 / 排序 / ⌕ / ⋮ */
     private TextView libBack;
     private TextView libHeadTitle;
@@ -1962,6 +1964,24 @@ public class MainActivity extends Activity {
         libraryDir = new TextView(this);
         libraryDir.setVisibility(android.view.View.GONE);
 
+        // 【F1】状态条：默认收起；没全盘权限 / 目录读不到时才露出来，点一下直接去授权。
+        libStatus = new TextView(this);
+        libStatus.setVisibility(android.view.View.GONE);
+        libStatus.setTextSize(12f);
+        libStatus.setLineSpacing(dp(2), 1f);
+        libStatus.setPadding(dp(12), dp(8), dp(12), dp(8));
+        libStatus.setTextColor(Color.parseColor("#FFB74D"));
+        libStatus.setBackgroundColor(Color.parseColor("#33FF9800"));
+        libStatus.setOnClickListener(v -> {
+            if (Library.hasAllFiles()) {
+                // 权限有了还亮着，说明是"目录读不到"，去重扫一次
+                startLibraryScan();
+            } else {
+                askAllFilesPermission();
+            }
+        });
+        page.addView(libStatus);
+
         // T5-1：搜索框默认收起，点 ⌕ 才展开一行（跨机种，边打边筛）
         libSearchRow = new LinearLayout(this);
         libSearchRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -2020,36 +2040,47 @@ public class MainActivity extends Activity {
     private void showLibraryMore() {
         if (libMoreAnchor == null) return;
         android.widget.PopupMenu pm = new android.widget.PopupMenu(this, libMoreAnchor);
+        // 【F2】10 项砍到 5 项：日常要用的留下，三件整理动作收进「整理…」，
+        // 体检三项继续跟着开发者菜单走，不占常显位置。
         pm.getMenu().add(0, 1, 0, "扫描");
-        pm.getMenu().add(0, 2, 1, "换目录");
-        pm.getMenu().add(0, 3, 2, "浏览器通道");
-        pm.getMenu().add(0, 4, 3, "归位（按机种归类）");
-        pm.getMenu().add(0, 5, 4, "回收站");
-        pm.getMenu().add(0, 6, 5, "库信息");
-        // 【1.0.1】体检三项归到「开发者菜单」下：它们是排雷工具，不是日常功能。
-        // 「库信息」「清理重复副本」保持常显 —— 用户自己查容量、清重复副本时要用。
-        if (debugItemsOn()) pm.getMenu().add(0, 7, 6, "ROM 体检（NDS）");
-        pm.getMenu().add(0, 8, 7, "清理重复副本");
+        pm.getMenu().add(0, 2, 1, "换 ROM 目录");
+        pm.getMenu().add(0, 3, 2, "整理…");
+        pm.getMenu().add(0, 4, 3, "副屏地址");
+        pm.getMenu().add(0, 5, 4, "库信息");
         if (debugItemsOn()) {
-            pm.getMenu().add(0, 9, 8, "3DS 批量体检");
-            pm.getMenu().add(0, 10, 9, "3DS 单款深挖");
+            pm.getMenu().add(0, 7, 5, "ROM 体检（NDS）");
+            pm.getMenu().add(0, 9, 6, "3DS 批量体检");
+            pm.getMenu().add(0, 10, 7, "3DS 单款深挖");
         }
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: refreshLibrary(true); return true;
                 case 2: pickRomTree(); return true;
-                case 3: showEmuUrl(); return true;
-                case 4: showReorganizeDialog(); return true;
-                case 5: showTrashDialog(); return true;
-                case 6: showLibraryInfo(); return true;
+                case 3: showLibraryTidy(); return true;
+                case 4: showEmuUrl(); return true;
+                case 5: showLibraryInfo(); return true;
                 case 7: showRomDiagPicker(); return true;
-                case 8: showDedupeDialog(); return true;
                 case 9: run3dsBatchCheck(); return true;
                 case 10: run3dsDeepCheck(); return true;
                 default: return false;
             }
         });
         pm.show();
+    }
+
+    /** 【F2】库页「整理…」：回收站 / 归位 / 清重复副本三合一，少弹一层菜单。 */
+    private void showLibraryTidy() {
+        new AlertDialog.Builder(this)
+                .setTitle("整理")
+                .setItems(new CharSequence[]{
+                        "回收站（7 天内可还原）",
+                        "归位（按机种归类）",
+                        "清理重复副本"}, (d, which) -> {
+                    if (which == 0) showTrashDialog();
+                    else if (which == 1) showReorganizeDialog();
+                    else showDedupeDialog();
+                })
+                .show();
     }
 
     // ===== 0.1.172：3DS 批量兼容性体检 =====
@@ -3259,6 +3290,8 @@ public class MainActivity extends Activity {
     private void refreshLibrary(boolean force) {
         if (libraryList == null) return;
         ensureLibraryPermission();
+        // 【F1】刚从系统页授权回来（或权限被回收），上次索引作废，必须重扫
+        if (library.permChangedSinceScan()) force = true;
         // 先用已有索引画一次（快、离线也有东西看），再后台全量扫描，扫完重画
         rebuildLibraryView();
         if (!force && library.lastScanAt() > 0
@@ -3278,6 +3311,23 @@ public class MainActivity extends Activity {
                 + library.rootPathText()
                 + "\n共 " + library.total() + " 款 · 可运行 " + library.runnableCount()
                 + (library.lastScanAt() > 0 ? " · 扫描于 " + timeAgo(library.lastScanAt()) : " · 还没扫过"));
+
+        // 【F1】状态条：只在这两种"会让人误以为库坏了"的情况下露面，平时彻底收起
+        StringBuilder sb = new StringBuilder();
+        if (!all) {
+            sb.append("⚠ 没有「所有文件访问」权限，库暂用应用目录，"
+                    + "看不到 /sdcard/DualPane 里的 ROM · 点此去授权");
+        }
+        if (!library.unreadableDirs().isEmpty()) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append("⚠ ").append(library.unreadableDirs().size())
+                    .append(" 个目录读不到（重装后目录归属可能变了）· 点此重扫");
+        }
+        if (libStatus != null) {
+            libStatus.setText(sb.toString());
+            libStatus.setVisibility(sb.length() == 0
+                    ? android.view.View.GONE : android.view.View.VISIBLE);
+        }
 
         java.util.LinkedHashMap<SystemDef, java.util.List<RomEntry>> groups = library.grouped();
 
@@ -3694,6 +3744,12 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 scanning = false;
                 rebuildLibraryView();
+                // 【F1】读不到的目录要明说，别再让用户对着"文件不见了"猜
+                if (!library.unreadableDirs().isEmpty() && Library.hasAllFiles()) {
+                    Toast.makeText(this, library.unreadableDirs().size()
+                            + " 个目录读不到（通常是重装后目录归属变了），已写在库页提示条",
+                            Toast.LENGTH_LONG).show();
+                }
                 if (n == 0 && library.total() > 0) {
                     Toast.makeText(this, "扫描完成，没发现新文件", Toast.LENGTH_SHORT).show();
                 }
@@ -3716,22 +3772,25 @@ public class MainActivity extends Activity {
                 .setMessage("库要扫描 /内部存储/DualPane/ 里的 ROM。\n"
                         + "授予「所有文件访问」后，扫描、整理、去重都走普通文件接口；\n"
                         + "不授权也能用：退回应用专属目录 + SAF 选目录，但整理功能不可用。")
-                .setPositiveButton("去授权", (d, w) -> {
-                    try {
-                        startActivity(new Intent(
-                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                Uri.parse("package:" + getPackageName())));
-                    } catch (Throwable t) {
-                        try {
-                            startActivity(new Intent(
-                                    android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-                        } catch (Throwable t2) {
-                            Toast.makeText(this, "这台设备没有这个设置页", Toast.LENGTH_LONG).show();
-                        }
-                    }
-                })
+                .setPositiveButton("去授权", (d, w) -> askAllFilesPermission())
                 .setNegativeButton("以后再说", null)
                 .show();
+    }
+
+    /** 【F1】直接跳系统「所有文件访问」页：首次弹窗和库页状态条共用这一个入口。 */
+    private void askAllFilesPermission() {
+        try {
+            startActivity(new Intent(
+                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(
+                        android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (Throwable t2) {
+                Toast.makeText(this, "这台设备没有这个设置页", Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     /** 【0.1.229】带机种筛选的副屏本地地址；没连 WiFi 返回 null。 */
