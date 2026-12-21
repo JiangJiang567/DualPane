@@ -19,6 +19,34 @@
 
 ## 2 打正式包
 
+### 2.0 前提：`jniLibs` 里必须已有 `.so`
+
+从 1.0.2 起 `app/src/main/jniLibs/` **不进仓库**（`.gitignore` 已排除）。历史里 300 多次重复提交把这批 `.so` 攒到 80 MB，是仓库瘦身的主要目标。代价是：新 clone 下来直接 `assembleRelease`，包里会缺 `libdualpane*.so`，装上去一开模拟器就 `UnsatisfiedLinkError`。
+
+所以完整链路是「先编 native，再打包」：
+
+```powershell
+# 1) 首次配置（只需一次；已有 .native-build 可跳过）
+& "<cmake>\bin\cmake.exe" -S <工程根>\app\src\main\cpp -B <工程根>\.native-build `
+    -G Ninja -DCMAKE_TOOLCHAIN_FILE=<ndk>\build\cmake\android.toolchain.cmake `
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release
+
+# 2) 编出 libdualpane.so
+& "<cmake>\bin\cmake.exe" --build <工程根>\.native-build --target dualpane
+
+# 3) strip 后放进 jniLibs（assembleRelease 只从这里取 .so）
+& "<ndk>\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-strip.exe" --strip-unneeded <产物 so>
+
+# 4) 确认目录里 9 个库齐全，再走下面的打包
+Get-ChildItem <工程根>\app\src\main\jniLibs\arm64-v8a
+```
+
+需要的 9 个库：`libdualpane` `libdualpane3ds` `libdualpane3ds_vk` `libdualpane_gba` `libdualpane_md` `libdualpane_nes` `libdualpane_ps1` `libdualpane_ps1core` `libdualpane_snes`。
+
+改过 native 之后再走 §3。
+
+### 2.1 打包
+
 ```powershell
 $env:JAVA_HOME = "<你的 JDK17 路径>"
 & "<gradle 路径>\bin\gradle.bat" -p <工程根> :app:assembleRelease --offline
@@ -113,6 +141,7 @@ SoundTouch → enet → xxhash → zstd → lodepng
 | --- | --- |
 | gradle 报 `invalid directory` | `JAVA_HOME` 指错了一级（指到了 `bin` 或拼错路径） |
 | 编过了但行为没变 | native 改动没覆盖 `jniLibs/.../libdualpane.so`（见 §3 第 3 步） |
+| 装好一开模拟器就 `UnsatisfiedLinkError: libdualpane.so` | 新 clone 后没先编 native，`jniLibs` 是空的（见 §2.0） |
 | release 正常、debug 正常，但某些回调不触发 | 混淆把 `@JavascriptInterface` 方法名改了，需要在 proguard 里 keep |
 | 库只认出个别 ROM | 「所有文件访问」权限被拒，库回落到了应用专属目录，主页会有状态条提示 |
 | 游戏画面局部拉丝 / 墙块缺失 | 见 `docs/现状说明.md` §8：`BetterPolygons` 默认关闭，别随手开回 |
