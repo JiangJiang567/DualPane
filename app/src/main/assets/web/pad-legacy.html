@@ -67,7 +67,14 @@
     background: #1a222b; color: #c3d2df; font-size: 12px; font-family: inherit;
     -webkit-appearance: none; appearance: none; }
   .m:active { background: #2b3a49; }
-  .m.on { background: #1d4a6e; border-color: #3f8cc4; color: #dcefff; }
+  /* 【1.0.2】选中态接到 theme.css 那一套（绿 = 开 / 选中），原来这里是另一种蓝 */
+  .m.on { background: #1C3A28; border-color: #7CFF9B; color: #CFFFE0; }
+  /* 【1.0.2】按键自检浮层：老设备的按键路径和现代浏览器不同，这里只报 keyCode。
+     打开方式：手柄层顶部第三颗胶囊「自检」。 */
+  #probe { display: none; position: fixed; left: 8%; width: 84%; top: 38%;
+    padding: 10px 14px; -webkit-box-sizing: border-box; box-sizing: border-box; z-index: 60;
+    background: rgba(0,0,0,.88); border: 1px solid #7CFF9B; color: #7CFF9B;
+    font: 12px/1.7 monospace; text-align: left; word-break: break-all; }
 
   /* ---------- 画面 ---------- */
   /* 0.1.309：stage 从 y=0 起，画面吃满整屏；顶栏是浮在画面上的半透明层 */
@@ -204,7 +211,8 @@
 </div>
 
 <div id="padlayer">
-  <div id="phud"><div class="chip" id="hSeat">P1</div><div class="chip" id="hMode">手柄</div></div>
+  <div id="phud"><div class="chip" id="hSeat">P1</div><div class="chip" id="hMode">手柄</div><div class="chip" id="hProbe">自检</div></div>
+<div id="probe"></div>
   <div class="pb sh l" data-bit="512">L</div>
   <div class="pb sh r" data-bit="256">R</div>
   <div class="pb sh2 l" data-bit="4096">L2</div>
@@ -647,6 +655,8 @@
     m.className = padNav ? 'chip on' : 'chip';
     s.style.lineHeight = s.offsetHeight + 'px';
     m.style.lineHeight = m.offsetHeight + 'px';
+    var pb0 = document.getElementById('hProbe');
+    if (pb0) pb0.style.lineHeight = pb0.offsetHeight + 'px';
   }
   (function () {
     var s = document.getElementById('hSeat'), m = document.getElementById('hMode');
@@ -673,6 +683,14 @@
       padReleaseAll();
       syncBody();
     });
+    var pb = document.getElementById('hProbe');
+    if (pb) {
+      tap(pb, function () {
+        probeOn = !probeOn;
+        applyProbe();
+        if (probeOn) probeLog('自检已开<br>按手柄上的键，这里显示 keyCode<br>一直没反应 = 按键没进浏览器');
+      });
+    }
   })();
 
   // ---------- 摇杆（0.1.311）----------
@@ -901,11 +919,32 @@
   bindTouch(imgTop);
   document.onmouseup = tEnd;
 
+  // ---------- 按键自检浮层（1.0.2）----------
+  // 老设备（Wii U / 旧平板 / 电视浏览器）的实体键路径五花八门，这里只报 keyCode，
+  // 用来确认那台设备的按键到底有没有进到浏览器。ES5 写法，别用箭头函数和模板串。
+  var probeOn = false, probeEl = null, probeHide = 0;
+  function probeLog(s) {
+    if (!probeOn) return;
+    if (!probeEl) probeEl = document.getElementById('probe');
+    if (!probeEl) return;
+    probeEl.innerHTML = s;
+    probeEl.style.display = 'block';
+    if (probeHide) clearTimeout(probeHide);
+    probeHide = setTimeout(function () { probeEl.style.display = 'none'; }, 3000);
+  }
+  function applyProbe() {
+    var b = document.getElementById('hProbe');
+    if (b) b.className = probeOn ? 'chip on' : 'chip';
+    if (!probeOn && probeEl) probeEl.style.display = 'none';
+  }
+
   // ---------- 快捷键（0.1.309：只留布局切换，按键相关的键位映射随按键层一起删掉） ----------
   // 1 并排 / 2 只看上屏 / 3 只看下屏。不用 Tab 循环：老浏览器里 Tab 是焦点跳转，抢不过浏览器自己。
   var HOTKEY = { 49: 'both', 50: 'top', 51: 'bottom' };
   document.onkeydown = function (e) {
     ballShow();
+    probeLog('键盘 keyCode=' + e.keyCode + '<br>字符码=' + (e.charCode || e.which || 0)
+      + '<br>映射布局 ' + (HOTKEY[e.keyCode] || '无'));
     if (!HOTKEY[e.keyCode]) return;
     if (e.preventDefault) e.preventDefault();
     layout = HOTKEY[e.keyCode];

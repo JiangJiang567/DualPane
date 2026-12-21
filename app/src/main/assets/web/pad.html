@@ -9,13 +9,26 @@
   html, body { margin: 0; height: 100%; background: #08090B; overflow: hidden;
     -webkit-user-select: none; user-select: none; touch-action: none;
     font: 14px/1.4 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
-  #hud { position: fixed; left: 10px; top: 8px; color: #7CFF9B; font: 12px monospace; opacity: .8; }
-  #slot { position: fixed; right: 10px; top: 8px; display: flex; gap: 6px; z-index: 5; }
-  #slot button { padding: 6px 10px; border-radius: 8px; font: 12px monospace; }
+  #hud { position: fixed; left: 10px; top: 10px; color: #7CFF9B; font: 12px monospace; opacity: .8;
+    max-width: 30vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  /* 【1.0.2】顶部胶囊从 1 颗菜单变成「自检 + 菜单 + P1~P4」6 颗，360dp 竖屏一行排不下，
+     允许折行并靠右对齐，同时让 hud 限宽避免被压住 */
+  #slot { position: fixed; right: 10px; top: 8px; display: flex; gap: 6px; z-index: 5;
+    flex-wrap: wrap; justify-content: flex-end; max-width: 66vw; }
+  #slot button { padding: 5px 8px; border-radius: 8px; font: 11px monospace; }
   /* 【0.1.309】菜单模式：dpad / AB 改成推主机界面焦点，配色换成琥珀色，一眼能看出没在发内核键 */
   .pad { position: fixed; display: grid; gap: 10px; }
-  .btn { display: flex; align-items: center; justify-content: center; touch-action: none; }
-  .btn.pressed { transform: translateY(1px); }
+  .btn { display: flex; align-items: center; justify-content: center; touch-action: none;
+    transition: transform .06s linear; }
+  /* 【1.0.2】按下态对齐 UI规范 §6：亮边（theme.css 管）+ 缩放 0.96，不再用位移 */
+  .btn.pressed { transform: scale(.96); }
+  /* 实体手柄/键盘按下时也点亮，和手指按同一个反馈 */
+  .btn.gp { transform: scale(.96); }
+  /* 【1.0.2】按键自检浮层：默认关闭，顶部「自检」开。只为看清 keyCode / 手柄序号 / 轴值 */
+  #probe { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    display: none; padding: 10px 14px; border-radius: 10px; z-index: 20;
+    background: rgba(0,0,0,.86); border: 1px solid #7CFF9B; color: #7CFF9B;
+    font: 12px/1.7 monospace; white-space: pre; text-align: left; pointer-events: none; }
   /* 十字键 / ABXY：按短边自适应，小屏不挤成一坨、平板不过分大 */
   #dpad { left: 18px; bottom: 44px; grid-template-columns: repeat(3, 76px); grid-template-rows: repeat(3, 76px); }
   #dpad .btn { border-radius: 14px; font-size: 22px; }
@@ -65,26 +78,34 @@
      B 会压在 START 上、Y 压在「→」上。竖屏改成 3×60px + 4px 格隙（每侧 188px），
      SELECT/START 挪到上方空白区、摇杆抬到两列之上，三块彻底不抢位置。
      横屏（真正的手柄姿势）完全不受影响。 */
+  /* 【1.0.2】竖屏兜底重算：1.0.1 那版写死 3×60px，每侧 188px，360dp 宽的屏两侧加起来 396px
+     已经超屏，十字的「▶」和 ABXY 的「Y」直接叠在一起（真机截图可见）。
+     改成随屏宽走：clamp(46px, 13vw, 72px)，360dp 下每侧约 149px，中间留出 50dp 净空；
+     平板竖屏也不会缩成小圆点。SELECT/START 跟着按键高度下移，不再贴 L2/R2。 */
   @media (orientation: portrait) {
-    #dpad, #abxy { grid-template-columns: repeat(3, 60px); grid-template-rows: repeat(3, 60px); gap: 4px; }
-    #dpad { left: 10px; bottom: 16px; }
-    #abxy { right: 10px; bottom: 16px; }
+    #dpad, #abxy { grid-template-columns: repeat(3, clamp(46px, 13vw, 72px));
+      grid-template-rows: repeat(3, clamp(46px, 13vw, 72px)); gap: 4px; }
+    #dpad { left: 6px; bottom: 16px; }
+    #abxy { right: 6px; bottom: 16px; }
     #dpad .btn { border-radius: 12px; font-size: 18px; }
     #abxy .btn { font-size: 17px; }
-    #mid { top: 132px; bottom: auto; }
-    #stick { bottom: 220px; width: 132px; height: 132px; }
+    #mid { top: 170px; bottom: auto; }
+    #stick { bottom: 200px; width: 132px; height: 132px; }
+    #probe { font-size: 11px; }
   }
 </style>
 </head>
 <body>
 <div id="hud">虚拟手柄 · 连接中…</div>
 <div id="slot">
+  <button id="probeBtn" title="按键自检：显示 keyCode / 手柄序号 / 轴值">自检</button>
   <button id="menuBtn" title="菜单模式：方向键/摇杆移焦点，A=确认，B=返回">菜单</button>
   <button data-p="1">P1</button>
   <button data-p="2">P2</button>
   <button data-p="3">P3</button>
   <button data-p="4">P4</button>
 </div>
+<div id="probe"></div>
 
 <div id="shoulders">
   <div class="side">
@@ -269,7 +290,151 @@
     el.addEventListener('pointerleave', up);
   });
 
+  // ---- 实体手柄 / 键盘（1.0.2）----
+  // 两者都折算成 on-screen 那套掩码位，走同一条 /api/key；触屏、键盘、手柄混用不会互相盖掉。
+  // 掩码位与 data-bit 一致：A=1 B=2 SELECT=4 START=8，▶16 ◀32 ▲64 ▼128，
+  // R=256 L=512，X=1024 Y=2048，L2=4096 R2=8192，L3=16384 R3=32768
+  const KEY_BIT = {
+    ArrowUp: 64, KeyW: 64, ArrowDown: 128, KeyS: 128,
+    ArrowLeft: 32, KeyA: 32, ArrowRight: 16, KeyD: 16,
+    KeyZ: 1, KeyX: 2, KeyC: 1024, KeyV: 2048,
+    KeyQ: 512, KeyE: 256, Digit1: 4096, Digit3: 8192,
+    Enter: 8, ShiftLeft: 4, ShiftRight: 4
+  };
+  // W3C 标准布局：0=A 1=B 2=X 3=Y 4=LB 5=RB 6=LT 7=RT 8=Back 9=Start 10=L3 11=R3 12~15=十字
+  const GP_BIT = { 0: 1, 1: 2, 2: 1024, 3: 2048, 4: 512, 5: 256, 6: 4096, 7: 8192,
+                   8: 4, 9: 8, 10: 16384, 11: 32768,
+                   12: 64, 13: 128, 14: 32, 15: 16 };
+
+  // 统一入口：菜单模式下方向/AB 只推界面焦点（按住连发），其余照旧进内核
+  const extHold = {};
+  function setBit(bit, down) {
+    const navKey = NAV_BIT[bit];
+    if (menuMode && navKey) {
+      if (down) {
+        if (extHold[bit] !== undefined) return;
+        navSend(navKey);
+        extHold[bit] = (navKey === 'ok' || navKey === 'back') ? 0
+          : setInterval(() => navSend(navKey), 160);
+      } else {
+        if (extHold[bit]) clearInterval(extHold[bit]);
+        delete extHold[bit];
+      }
+      return;
+    }
+    const was = (keyMask & bit) !== 0;
+    if (was === down) return;
+    if (down) keyMask |= bit; else keyMask &= ~bit;
+    push();
+  }
+
+  // 按下态点亮：把掩码位映射回屏幕上那颗键，实体按键也有可见反馈
+  const bitEl = {};
+  document.querySelectorAll('[data-bit]').forEach(el => { bitEl[parseInt(el.dataset.bit, 10)] = el; });
+  function flash(bit, on) {
+    const el = bitEl[bit];
+    if (el) el.classList.toggle('gp', on);
+  }
+
+  // 键盘：沿用 rtc 的习惯（WASD/方向键走十字，ZXCV 走 ABXY，QE 走 L/R，1/3 走 L2/R2）
+  const heldKeys = {};
+  document.addEventListener('keydown', function (e) {
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    const bit = KEY_BIT[e.code];
+    if (bit === undefined) return;
+    e.preventDefault();
+    probeLog('键盘 code=' + e.code + '  keyCode=' + e.keyCode + '\n映射掩码位 ' + bit);
+    if (heldKeys[e.code]) return;      // 系统的按键重复
+    heldKeys[e.code] = true;
+    flash(bit, true);
+    setBit(bit, true);
+  });
+  document.addEventListener('keyup', function (e) {
+    const bit = KEY_BIT[e.code];
+    if (bit === undefined) return;
+    e.preventDefault();
+    probeLog('键盘松开 code=' + e.code);
+    if (!heldKeys[e.code]) return;
+    delete heldKeys[e.code];
+    flash(bit, false);
+    setBit(bit, false);
+  });
+
+  // 手柄：每帧比对上一次状态，只发变化
+  const gpPrev = {};
+  let lastGpLog = 0;
+  function gpLoop() {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (let i = 0; i < pads.length; i++) {
+      const gp = pads[i];
+      if (!gp || !gp.connected) { delete gpPrev[i]; continue; }
+      const b = gp.buttons || [];
+      const prev = gpPrev[i] || (gpPrev[i] = {});
+      for (const k in GP_BIT) {
+        const st = !!(b[k] && b[k].pressed);
+        if (st !== !!prev[k]) {
+          prev[k] = st;
+          probeLog('手柄 #' + i + ' ' + (gp.id || '') + '\nb' + k + ' ' + (st ? '按下' : '松开')
+            + ' → 掩码位 ' + GP_BIT[k]);
+          flash(GP_BIT[k], st);
+          setBit(GP_BIT[k], st);
+        }
+      }
+      // 左摇杆：手指没在拖虚拟摇杆时才接管，免得两边抢
+      const ax = gp.axes[0] || 0, ay = gp.axes[1] || 0;
+      if (Math.abs(ax) > .2 || Math.abs(ay) > .2) {
+        const now = Date.now();
+        if (now - lastGpLog > 400) {
+          lastGpLog = now;
+          probeLog('手柄 #' + i + '\n左摇杆 x=' + ax.toFixed(2) + ' y=' + ay.toFixed(2));
+        }
+      }
+      if (menuMode) {
+        navFromStick(ax, -ay);          // 菜单模式：推焦点
+      } else if (stickId === null) {
+        const dz = .18;
+        sendStick(Math.abs(ax) < dz ? 0 : ax, Math.abs(ay) < dz ? 0 : -ay);
+      }
+    }
+    requestAnimationFrame(gpLoop);
+  }
+
+  // ---- 按键自检浮层（1.0.2）----
+  // 目的只有一个：看清掌机/蓝牙手柄的键到底有没有进到页面。看得到 = 通路没问题；
+  // 一片空白 = 按键根本没到 WebView，那种情况才需要 JS 桥，不用它瞎猜。
+  const probeEl = document.getElementById('probe');
+  const probeBtn = document.getElementById('probeBtn');
+  let probeOn = localStorage.getItem('dp_pad_probe') === '1';
+  let probeHide = 0;
+  function probeLog(s) {
+    if (!probeOn) return;
+    probeEl.textContent = s;
+    probeEl.style.display = 'block';
+    clearTimeout(probeHide);
+    probeHide = setTimeout(() => { probeEl.style.display = 'none'; }, 2600);
+  }
+  function applyProbe() {
+    probeBtn.classList.toggle('on', probeOn);
+    if (!probeOn) probeEl.style.display = 'none';
+    localStorage.setItem('dp_pad_probe', probeOn ? '1' : '0');
+  }
+  probeBtn.addEventListener('click', () => {
+    probeOn = !probeOn;
+    applyProbe();
+    if (probeOn) probeLog('自检已开\n按键盘或手柄，这里显示收到的键\n一直没反应 = 按键没到页面');
+  });
+  applyProbe();
+  requestAnimationFrame(gpLoop);
+
   // ---- 摇杆：手柄模式直接发归一化坐标给内核；菜单模式当「四向步进键」用 ----
+  // 坐标上报抽出来：触屏拖拽和实体手柄左摇杆走同一条路
+  function sendStick(x, y) {
+    fetch('/api/stick', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'x=' + x.toFixed(3) + '&y=' + y.toFixed(3)
+    }).catch(() => {});
+  }
   const stick = document.getElementById('stick');
   const knob = document.getElementById('knob');
   let stickId = null, navDir = '', navDirAt = 0;
@@ -289,11 +454,7 @@
     if (len > 1) { x /= len; y /= len; }
     knob.style.transform = `translate(${x * 44}px, ${-y * 44}px)`;
     if (menuMode) { navFromStick(x, y); return; }
-    fetch('/api/stick', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: 'x=' + x.toFixed(3) + '&y=' + y.toFixed(3)
-    }).catch(() => {});
+    sendStick(x, y);
   }
   stick.addEventListener('pointerdown', ev => {
     stickId = ev.pointerId;
@@ -307,7 +468,7 @@
     navDir = '';
     knob.style.transform = '';
     if (menuMode) return;   // 菜单模式没往内核发过坐标，就不用回中
-    fetch('/api/stick', { method: 'POST', body: 'x=0&y=0' }).catch(() => {});
+    sendStick(0, 0);
   };
   stick.addEventListener('pointerup', stickEnd);
   stick.addEventListener('pointercancel', stickEnd);

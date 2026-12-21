@@ -77,24 +77,15 @@ dist/*.txt
 dist/*.3dsx
 dist/*.log
 # ── docs 白名单：只公开对外文档，其余都是内部工作记录，不入库 ──
+# 原则：仓库里的文档只负责说清「工程现在是什么」，方案草案 / 调查报告 / 施工日志一律留本地。
 /docs/*
 !/docs/DP-Stream-v1-协议.md
 !/docs/架构决策-渲染器与副屏输出.md
 !/docs/3DS-配置差异表.md
 !/docs/native-画布几何-摘录.md
-!/docs/azahar-build-notes.md
-!/docs/布局与按键-重构策划案v2-横屏优先.md
-!/docs/3DS-布局与按键-方案v1.md
-!/docs/主页与设置-UI规划.md
-!/docs/主页双屏化-技术规格.md
-!/docs/产品定位-双通道-v2.md
-!/docs/工具功能方案-金手指-存档-加速.md
-!/docs/副屏本地运行-路线梳理.md
-!/docs/菜单精简方案-草案.md
 !/docs/UI规范.md
 !/docs/版本管理约定.md
-!/docs/sr-lab/
-/docs/sr-lab/*
-!/docs/sr-lab/画质提升方案V2.md
-!/docs/sr-lab/K12s-画质提升可行性报告.md
-!/docs/sr-lab/S4-超分后端-技术规格.md
+!/docs/现状说明.md
+!/docs/BUILD.md
+# sr-lab 是取证现场（截图 / 画质报告 / 超分规格 / 模型产物），整目录不进仓库
+/docs/sr-lab/

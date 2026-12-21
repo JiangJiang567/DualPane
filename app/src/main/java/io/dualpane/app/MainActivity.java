@@ -256,7 +256,7 @@ public class MainActivity extends Activity {
 
         // 【0.1.252】默认「简单模式」：密钥/诊断/副屏布局/输入分工/界面布局这些调试与进阶项整块隐藏，
         // 只留 游戏与存储 + 手柄模式 + 视频 + 副屏与推流，做到默认就能开玩。要用进阶项点一下这个开关。
-        simpleBtn = button("高级设置：关", v -> {
+        simpleBtn = button(R.drawable.ic_dp_settings, "高级设置：关", v -> {
             boolean now = simpleUiOn();
             getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
                     .putBoolean("simple_ui", !now).apply();
@@ -264,7 +264,7 @@ public class MainActivity extends Activity {
         });
         titleRow.addView(simpleBtn);
 
-        allSecBtn = button("全部展开", v -> {
+        allSecBtn = button(R.drawable.ic_dp_tools, "全部展开", v -> {
             boolean all = toggleAllSections();
             allSecBtn.setText(all ? "全部收起" : "全部展开");
         });
@@ -286,15 +286,15 @@ public class MainActivity extends Activity {
         row1.setOrientation(LinearLayout.HORIZONTAL);
         row1.setGravity(Gravity.CENTER);
         row1.setPadding(0, 12, 0, 0);
-        row1.addView(button("选 ROM 目录", v -> pickRomTree()));
+        row1.addView(button(R.drawable.ic_dp_cartridge, "选 ROM 目录", v -> pickRomTree()));
         sec_game.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.setGravity(Gravity.CENTER);
         row2.setPadding(0, 10, 0, 0);
-        row2.addView(button("从目录选择", v -> showRomList()));
-        row2.addView(button("重载 ROM", v -> reloadCurrent()));
+        row2.addView(button(R.drawable.ic_dp_library, "从目录选择", v -> showRomList()));
+        row2.addView(button(R.drawable.ic_dp_cartridge, "重载 ROM", v -> reloadCurrent()));
         autoLoadBtn = button("", v -> toggleAutoLoad());
         row2.addView(autoLoadBtn);
         sec_game.addView(row2);
@@ -303,9 +303,9 @@ public class MainActivity extends Activity {
         row3.setOrientation(LinearLayout.HORIZONTAL);
         row3.setGravity(Gravity.CENTER);
         row3.setPadding(0, 10, 0, 0);
-        row3.addView(button("打开游戏画面", v -> openEmulator()));
-        row3.addView(button("副机模式", v -> connectAsClient()));
-        streamDiagBtn = button("推流诊断", v -> showStreamDiag());
+        row3.addView(button(R.drawable.ic_dp_display, "打开游戏画面", v -> openEmulator()));
+        row3.addView(button(R.drawable.ic_dp_stream, "副机模式", v -> connectAsClient()));
+        streamDiagBtn = button(R.drawable.ic_dp_tools, "推流诊断", v -> showStreamDiag());
         streamDiagBtn.setVisibility(simpleUiOn() ? android.view.View.GONE : android.view.View.VISIBLE);
         row3.addView(streamDiagBtn);
         sec_game.addView(row3);
@@ -315,9 +315,9 @@ public class MainActivity extends Activity {
         rowStore.setOrientation(LinearLayout.HORIZONTAL);
         rowStore.setGravity(Gravity.CENTER);
         rowStore.setPadding(0, 10, 0, 0);
-        rowStore.addView(button("存储管理", v -> showStorageManager()));
-        rowStore.addView(button("金手指目录", v -> showCheatDirs()));
-        rowStore.addView(button("PS1 BIOS", v -> pickPs1Bios()));
+        rowStore.addView(button(R.drawable.ic_dp_save, "存储管理", v -> showStorageManager()));
+        rowStore.addView(button(R.drawable.ic_dp_key, "金手指目录", v -> showCheatDirs()));
+        rowStore.addView(button(R.drawable.ic_dp_chip, "PS1 BIOS", v -> pickPs1Bios()));
         sec_game.addView(rowStore);
 
         // 【0.1.305】PS1 BIOS 状态：没 BIOS 也照样能跑（HLE 兜底），但要让人知道现在走的是哪条
@@ -340,8 +340,8 @@ public class MainActivity extends Activity {
         rowL.setOrientation(LinearLayout.HORIZONTAL);
         rowL.setGravity(Gravity.CENTER);
         rowL.setPadding(0, dp(6), 0, 0);
-        layoutBtn = button("布局：左右", v -> cycleLayoutMode());
-        layoutAutoBtn = button("副屏自动切：开", v -> toggleLayoutAuto());
+        layoutBtn = button(R.drawable.ic_dp_display, "布局：左右", v -> cycleLayoutMode());
+        layoutAutoBtn = button(R.drawable.ic_dp_display, "副屏自动切：开", v -> toggleLayoutAuto());
         rowL.addView(layoutBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         rowL.addView(layoutAutoBtn, new LinearLayout.LayoutParams(0,
@@ -415,7 +415,7 @@ public class MainActivity extends Activity {
         rowPadClient.setOrientation(LinearLayout.HORIZONTAL);
         rowPadClient.setGravity(Gravity.CENTER);
         rowPadClient.setPadding(0, dp(4), 0, 0);
-        padClientBtn = button("纯手柄（本机当手柄）", v -> connectAsPad());
+        padClientBtn = button(R.drawable.ic_dp_gamepad, "纯手柄（本机当手柄）", v -> connectAsPad());
         rowPadClient.addView(padClientBtn);
         sec_remote.addView(rowPadClient);
 
@@ -424,7 +424,7 @@ public class MainActivity extends Activity {
         rowHelp.setOrientation(LinearLayout.HORIZONTAL);
         rowHelp.setGravity(Gravity.CENTER);
         rowHelp.setPadding(0, dp(4), 0, 0);
-        rowHelp.addView(button("说明书（离线可读）", v ->
+        rowHelp.addView(button(R.drawable.ic_dp_book, "说明书（离线可读）", v ->
                 startActivity(new Intent(this, HelpActivity.class))));
         sec_remote.addView(rowHelp);
 
@@ -523,7 +523,7 @@ public class MainActivity extends Activity {
         rowQ4.setOrientation(LinearLayout.HORIZONTAL);
         rowQ4.setGravity(Gravity.CENTER);
         rowQ4.setPadding(0, 10, 0, 0);
-        shaderClearBtn = button("清 3DS 着色器缓存", v -> {
+        shaderClearBtn = button(R.drawable.ic_dp_tools, "清 3DS 着色器缓存", v -> {
             ShaderCache.clear(0);
             Toast.makeText(this, String.format("已清 %d 个着色器缓存文件（%.1f MB），下次载入 3DS 会重新编译",
                     ShaderCache.lastFiles, ShaderCache.lastBytes / 1024.0 / 1024.0), Toast.LENGTH_LONG).show();
@@ -565,7 +565,7 @@ public class MainActivity extends Activity {
 
         // 【0.1.295】副屏页面一览：自动分流失灵时（老设备被 UA 认错而白屏、只有慢速才出图、
         // 没有触屏只能按键……）用户可以自己挑最合适那页，点一行即复制整条地址。
-        Button pagesBtn = button("副屏页面地址（手动选）", v -> showPagePicker());
+        Button pagesBtn = button(R.drawable.ic_dp_stream, "副屏页面地址（手动选）", v -> showPagePicker());
         LinearLayout.LayoutParams pagesLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         pagesLp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -621,7 +621,7 @@ public class MainActivity extends Activity {
         refreshSendScaleLabel();
 
         // C-2：协议自测页（浏览器里把 /api/caps → /ws 帧 → 整数倍上屏 走一遍）
-        Button capsBtn = button("协议自测页（caps）", v -> showCapsUrl());
+        Button capsBtn = button(R.drawable.ic_dp_tools, "协议自测页（caps）", v -> showCapsUrl());
         LinearLayout.LayoutParams capsLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         capsLp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -644,8 +644,8 @@ public class MainActivity extends Activity {
         row4.setOrientation(LinearLayout.HORIZONTAL);
         row4.setGravity(Gravity.CENTER);
         row4.setPadding(0, 10, 0, 0);
-        row4.addView(button("导入密钥", v -> pickKeysFile()));
-        row4.addView(button("导入种子库", v -> pickSeedFile()));
+        row4.addView(button(R.drawable.ic_dp_key, "导入密钥", v -> pickKeysFile()));
+        row4.addView(button(R.drawable.ic_dp_key, "导入种子库", v -> pickSeedFile()));
         sec_adv.addView(row4);
 
         // 崩溃记录：Android 11 之后 Android/data 用文件管理器进不去，改成应用内导出到「下载」
@@ -653,8 +653,8 @@ public class MainActivity extends Activity {
         row5.setOrientation(LinearLayout.HORIZONTAL);
         row5.setGravity(Gravity.CENTER);
         row5.setPadding(0, 10, 0, 0);
-        row5.addView(button("导出崩溃记录", v -> exportCrashLog()));
-        row5.addView(button("设备诊断", v -> showDiag()));
+        row5.addView(button(R.drawable.ic_dp_save, "导出崩溃记录", v -> exportCrashLog()));
+        row5.addView(button(R.drawable.ic_dp_tools, "设备诊断", v -> showDiag()));
         sec_adv.addView(row5);
 
         // 【1.0.1】开发者菜单：工程向入口（ROM 体检 / 3DS 批量体检 / 单款深挖 / 画质实验室 /
@@ -684,14 +684,14 @@ public class MainActivity extends Activity {
         LinearLayout rowLab = new LinearLayout(this);
         rowLab.setOrientation(LinearLayout.HORIZONTAL);
         rowLab.setGravity(Gravity.CENTER);
-        rowLab.addView(button("画质实验室 (M1 实验)", v ->
+        rowLab.addView(button(R.drawable.ic_dp_tools, "画质实验室 (M1 实验)", v ->
                 startActivity(new Intent(this, QualityLabActivity.class))));
-        rowLab.addView(button("按键映射", v ->
+        rowLab.addView(button(R.drawable.ic_dp_gamepad, "按键映射", v ->
                 startActivity(new Intent(this, InputMappingActivity.class))));
         // 【实验】超分档开关：打开后游戏内「滤镜」多一档「超分」（Snapdragon GSR v1 的 AGSL 移植）。
         // 默认关，理由是采样数是现有档的 3~4 倍（AGSL 没有 textureGather，一次 gather 要拆 4 次采样），
         // 且只对 Android 12+ 生效 —— 先给愿意试的人用，真机实测站得住再考虑挪进画质设置。
-        Button btnGsr = button("超分档：关", v -> {
+        Button btnGsr = button(R.drawable.ic_dp_display, "超分档：关", v -> {
             boolean on = !getSharedPreferences("dp_pref", MODE_PRIVATE)
                     .getBoolean("exp_gsr", false);
             getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
@@ -706,7 +706,7 @@ public class MainActivity extends Activity {
         dbgAdd(rowLab);
 
         // 设置页顶部「返回主页」
-        backBtn = button("← 返回主页", v -> showHome());
+        backBtn = button(R.drawable.ic_dp_home, "← 返回主页", v -> showHome());
         LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         backLp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -1136,6 +1136,16 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(5), dp(3), dp(5), dp(3));
         b.setLayoutParams(lp);
+        return b;
+    }
+
+    /** 【1.0.2】带图标的设置项按钮：文案前塞一枚 ImageSpan，和宫格/导航同一套画法。
+     *  图标跟着文字走，居中排布时也不会像 setCompoundDrawables 那样和文字分家。 */
+    private Button button(int iconRes, String text, android.view.View.OnClickListener listener) {
+        Button b = button(text, listener);
+        b.setText(iconLabel(iconRes, text, UI_ACCENT, 14));
+        // 图标已经占了左侧空间，左右内边距各收 2dp，一屏能多放一颗
+        b.setPadding(dp(10), dp(6), dp(11), dp(6));
         return b;
     }
 
@@ -3354,6 +3364,14 @@ public class MainActivity extends Activity {
         }
 
         if (groups.isEmpty()) {
+            // 【1.0.2】空态补一张线稿：只有两行说明字太空，给个「卡带 + 加号」的锚点
+            LinearLayout emptyBox = new LinearLayout(this);
+            emptyBox.setOrientation(LinearLayout.VERTICAL);
+            emptyBox.setGravity(Gravity.CENTER);
+            android.widget.ImageView pic = new android.widget.ImageView(this);
+            pic.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+            pic.setImageDrawable(dpIcon(R.drawable.ic_lib_empty, Color.parseColor("#33FFFFFF"), 72));
+            emptyBox.addView(pic, new LinearLayout.LayoutParams(dp(72), dp(72)));
             TextView empty = new TextView(this);
             empty.setText(all
                     ? "库里还没有 ROM。\n把文件放进 " + library.rootPathText() + "/roms/<机种>/，再点 ⋮ →「扫描」"
@@ -3361,8 +3379,9 @@ public class MainActivity extends Activity {
             empty.setTextColor(Color.parseColor("#77FFFFFF"));
             empty.setTextSize(13f);
             empty.setGravity(Gravity.CENTER);
-            empty.setPadding(dp(8), dp(24), dp(8), 0);
-            libraryList.addView(empty);
+            empty.setPadding(dp(8), dp(14), dp(8), dp(24));
+            emptyBox.addView(empty);
+            libraryList.addView(emptyBox);
             return;
         }
 

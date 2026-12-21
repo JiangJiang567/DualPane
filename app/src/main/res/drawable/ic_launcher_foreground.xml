@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 【1.0.2】自适应图标前景：一大一小两块屏错位叠放，小屏走品牌绿＝副屏。
+     全部线条落在 108 视口的安全区内（21~87），圆形/方形/圆角三种裁切都切不到。
+     和 ic_dp_* 同一套画法：透明填充 + 圆头圆角描边。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 主屏：左上，实心描边 -->
+    <path
+        android:pathData="M26,31 H68 V56 H26 Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#E8F0F8"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- 副屏：右下，压住主屏一角，绿色 -->
+    <path
+        android:pathData="M52,60 H82 V81 H52 Z"
+        android:fillColor="#0D0D1B"
+        android:strokeColor="#7CFF9B"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
