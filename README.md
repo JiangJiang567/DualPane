@@ -6,7 +6,7 @@ DualPane 不做"把两块屏塞进一块屏幕"的压缩，而是把两块屏真
 
 **1.0.4** ｜ Android 7.0（API 24）及以上 ｜ 仅 `arm64-v8a` ｜ GPL-3.0
 
-<img src="docs/screenshots/02-dual.png" width="880">
+<img src="docs/screenshots/nds-host-dual.png" width="880">
 
 *「A 双屏并排」档：两块屏都摆在本机、左右铺开，右侧留出实体手感的空间。这是没有第二台设备时的兜底玩法。*
 
@@ -23,6 +23,28 @@ DualPane 不做"把两块屏塞进一块屏幕"的压缩，而是把两块屏真
 - 主副屏想换边就换边，随手一点，「C 单下屏」是另一档。
 
 首次启动会弹一次图文引导（2×2 四步：先放游戏 / 接第二块屏 / 连上怎么分工 / 没有副屏也能玩），勾上「下次不再提示」就不再打扰；设置页「副屏与联机」里留了「使用引导」入口，随时能重看。
+
+实际连起来是这样（《口袋妖怪 白2》，NDS）：
+
+<p>
+<img src="docs/screenshots/nds-host-top.png" width="430">
+<img src="docs/screenshots/nds-pad-bottom.png" width="430">
+</p>
+
+*左：主机只剩上屏，整块屏幕都是游戏画面（标题 logo、`PUSH START`）。右：第二台设备的浏览器里是下屏——白龙 CG 与字幕。两块屏各在各的屏幕上，谁也不压谁。*
+
+想反着摆就把主机的档位切到「C 单下屏」，上屏推给副屏：
+
+<p>
+<img src="docs/screenshots/nds-host-bottom.png" width="430">
+<img src="docs/screenshots/nds-pad-top.png" width="430">
+</p>
+
+*左：主机切成「C 单下屏」，下屏占满整块屏幕。右：副屏页换成上屏。哪块屏在哪台设备上，随手一点就换。*
+
+副屏页本身也能切布局（快捷键 `1` 并排 / `2` 上屏 / `3` 下屏），一块平板同时看两块屏也可以：
+
+<img src="docs/screenshots/nds-pad-dual.png" width="880">
 
 ## 支持机种
 
