@@ -6604,7 +6604,8 @@ public class MainActivity extends Activity {
                                 + String.format("%016X", tidCard) + "）" + file.getName() + " → 不直接运行");
                         handle3dsNonBaseEntry(kindCard, tidCard, file.getName(),
                                 RomStore.installedContentFor(this, file.getName(), file.length()),
-                                () -> ask3dsInstallModeForFile(file, file.getName()));
+                                () -> ask3dsInstallModeForFile(file, file.getName()),
+                                () -> load3dsDirect(file, file.getName()));
                         refreshRomText();
                         return true;
                     }
@@ -6824,8 +6825,14 @@ public class MainActivity extends Activity {
         return 3;
     }
 
-    /** 不是本体时点进库里/安装包时的说法：已装 → 只解释不运行；没装 → 只给「安装」。 */
-    private void handle3dsNonBaseEntry(int kind, long tid, String label, String installed, Runnable install) {
+    /**
+     * 不是本体时点进库里/安装包时的说法：已装 → 只解释；没装 → 给「安装」和「直接运行试试」。
+     *
+     * 【0.1.401】加了「直接运行」：汉化组/整合包常把本体内容重新打成更新包或 DLC 的 title id，
+     * 光看表头会被判成非本体。到底能不能直读是内容说了算，让用户一键试，比替他判死更靠谱。
+     */
+    private void handle3dsNonBaseEntry(int kind, long tid, String label, String installed,
+                                       Runnable install, Runnable directRun) {
         if (installed == null) {
             // 安装记录会丢，但虚拟 SD 卡目录不会：按 title id 反查一次再决定说「已装」还是「要先装」
             installed = RomStore.installedContentByTitleId(this, tid);
@@ -6845,15 +6852,20 @@ public class MainActivity extends Activity {
                     .show();
             return;
         }
-        new AlertDialog.Builder(this)
+        String guess = "\n\n（有些整合包/汉化包会把本体内容重新打成更新包的 ID，表头看着是"
+                + what + "，内容其实能跑。可以直接运行试试——起不起得来取决于内容是否加密。）";
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setTitle("这是" + what + "，要先安装")
                 .setMessage("「" + label + "」是对应游戏的" + what + "，不能单独运行。\n\n" + tail
-                        + missingKeysNote())
+                        + guess + missingKeysNote())
                 .setPositiveButton("现在安装", (d, w) -> {
                     if (install != null) install.run();
                 })
-                .setNegativeButton("取消", null)
-                .show();
+                .setNegativeButton("取消", null);
+        if (directRun != null) {
+            b.setNeutralButton("直接运行试试", (d, w) -> directRun.run());
+        }
+        b.show();
     }
 
     private void prepare3dsCia(Uri uri, String label, long wantSize) {
@@ -6870,7 +6882,7 @@ public class MainActivity extends Activity {
             BootTrace.stage(this, "load:3ds 非本体（kind=" + kind + " "
                     + String.format("%016X", tid) + "）" + label + " → 不直接运行");
             handle3dsNonBaseEntry(kind, tid, label, installed,
-                    () -> start3dsInstall(uri, label, wantSize, false));
+                    () -> start3dsInstall(uri, label, wantSize, false), null);
             refreshRomText();
             return;
         }
@@ -7152,7 +7164,8 @@ public class MainActivity extends Activity {
             BootTrace.stage(this, "load:3ds 本地非本体（kind=" + kindFile + " "
                     + String.format("%016X", tid) + "）" + label + " → 不直接运行");
             handle3dsNonBaseEntry(kindFile, tid, label, RomStore.installedContentFor(this, label, src.length()),
-                    () -> start3dsInstallFromFile(src, label, false));
+                    () -> start3dsInstallFromFile(src, label, false),
+                    () -> load3dsDirect(src, label));
             refreshRomText();
             return;
         }
