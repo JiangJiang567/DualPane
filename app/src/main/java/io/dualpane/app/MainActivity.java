@@ -5914,11 +5914,14 @@ public class MainActivity extends Activity {
                 errorText = "拷贝文件失败：" + copyError;
             } else {
                 runOnUiThread(() -> msg.setText("正在写入内核存储…"));
+                final long t0 = System.currentTimeMillis();
                 result = Emulator3DS.installCia(dst.getAbsolutePath(), (done, totalBytes) -> {
                     if (totalBytes <= 0) return;
                     final int p = (int) (done * 1000 / totalBytes);
                     runOnUiThread(() -> bar.setProgress(p));
                 });
+                BootTrace.stage(this, "3ds-install(uri) 返回 " + result + " 耗时 "
+                        + (System.currentTimeMillis() - t0) + "ms · " + Emulator3DS.installStatusText(result));
                 errorText = null;
             }
             try {
@@ -5933,6 +5936,11 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
                 String text = (errorText != null) ? errorText : Emulator3DS.installStatusText(r);
+                if (r != 0) {
+                    String why = ciaInstallFailHint();
+                    // 缺密钥是「解不开」不是「写不进」，首行那句「写入失败」不能留，否则自相矛盾
+                    if (!why.isEmpty()) text = why.startsWith("安装中断") ? why : text + "\n\n" + why;
+                }
                 if (r == 0) {
                     // 【0.1.191】装成功后把这次选中的位置记下来，下次选择器直接停在这儿。
                     // 同时释放上一条持久权限：SAF 的持久 uri 有配额（每 provider 约 128 条），
@@ -6839,7 +6847,8 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this)
                 .setTitle("这是" + what + "，要先安装")
-                .setMessage("「" + label + "」是对应游戏的" + what + "，不能单独运行。\n\n" + tail)
+                .setMessage("「" + label + "」是对应游戏的" + what + "，不能单独运行。\n\n" + tail
+                        + missingKeysNote())
                 .setPositiveButton("现在安装", (d, w) -> {
                     if (install != null) install.run();
                 })
@@ -6901,6 +6910,58 @@ public class MainActivity extends Activity {
                 .setNegativeButton("改成只安装", (d, w) -> start3dsInstall(uri, label, wantSize, false))
                 .setNeutralButton("取消", null)
                 .show();
+    }
+
+    /** 用户自备的 3DS 密钥表在不在（正式版内核不内置任何密钥，加密内容全靠它解）。 */
+    private boolean aesKeysPresent() {
+        File f = new File(getExternalFilesDir(null), "saves/sysdata/aes_keys.txt");
+        return f.isFile() && f.length() > 0;
+    }
+
+    /**
+     * 【0.1.400】安装失败时把内核日志尾部那句真话翻出来。
+     *
+     * 内核安装失败只回状态码（3 = ErrorAborted），具体是「缺密钥」「内容加密」还是「写不进去」
+     * 全在 saves/log/dualpane3ds_log.txt 里。不读它，UI 只能干巴巴说一句「写入失败」，
+     * 用户既不知道该换文件还是该放密钥。这里只读尾部 8KB，装一次就能给准原因。
+     */
+    private String ciaInstallFailHint() {
+        try {
+            File lg = new File(getExternalFilesDir(null), "saves/log/dualpane3ds_log.txt");
+            if (!lg.isFile() || lg.length() <= 0) return "";
+            long len = lg.length();
+            long from = Math.max(0, len - 8192);
+            String tail;
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(lg, "r")) {
+                raf.seek(from);
+                byte[] buf = new byte[(int) (len - from)];
+                raf.readFully(buf);
+                tail = new String(buf, java.nio.charset.StandardCharsets.UTF_8);
+            }
+            final boolean noKeys = !aesKeysPresent();
+            final boolean secureMissing = tail.contains("Secure1 KeyX missing")
+                    || tail.contains("Secure2 KeyX missing");
+            if (secureMissing && noKeys) {
+                return "安装中断：这份 .cia 是零售加密版，内容需要 Secure1/Secure2 密钥才能解开，"
+                        + "而本机还没导入密钥。\n\n"
+                        + "三条出路：① 换未加密（decrypted）的 .cia；② 点主页「导入密钥」选你自己主机的 "
+                        + "aes_keys.txt（boot9 生成），再装一次；③ 直接用 .3ds / .cci 镜像跑，这条路不需要密钥。";
+            }
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("aborted with error code ([0-9a-fA-F]{8})").matcher(tail);
+            if (m.find()) {
+                return "内核报错码：" + m.group(1) + (noKeys ? "（本机没有 aes_keys.txt，加密内容解不开）" : "");
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    /** 没密钥时在安装确认弹窗里先说一句，省得用户对着「装到一半失败」发懵。 */
+    private String missingKeysNote() {
+        return aesKeysPresent() ? ""
+                : "\n\n提示：本机还没导入 3DS 密钥。加密的零售 .cia 缺密钥会装到一半失败——"
+                + "真要装，先在主页点「导入密钥」选自己的 aes_keys.txt；未加密（decrypted）的 .cia 不受影响。";
     }
 
     /**
@@ -6998,11 +7059,18 @@ public class MainActivity extends Activity {
             }
 
             runOnUiThread(() -> msg.setText("正在写入虚拟 SD 卡（装成标题）…"));
+            final long tInstall = System.currentTimeMillis();
             final int st = Emulator3DS.installCia(dst.getAbsolutePath(), (done, totalBytes) -> {
                 if (totalBytes <= 0) return;
                 final int p = (int) (done * 1000 / totalBytes);
                 runOnUiThread(() -> bar.setProgress(p));
             });
+            // 【0.1.400】写入失败只报一句「写入失败」没法定位：把返回码、耗时、内核原话、
+            // 目标 content 实际落盘字节数一起写进 boot-trace，装一次就能看出卡在哪一步。
+            BootTrace.stage(this, "3ds-install 返回 " + st + " 耗时 "
+                    + (System.currentTimeMillis() - tInstall) + "ms · "
+                    + Emulator3DS.installStatusText(st) + " · 目标 " + pre.contentPath
+                    + " · 落盘 " + new File(pre.contentPath).length() + "B");
             //noinspection ResultOfMethodCallIgnored
             dst.delete();
 
@@ -7044,6 +7112,10 @@ public class MainActivity extends Activity {
                 } else {
                     String text = Emulator3DS.installStatusText(st);
                     if (st == 0) text = "安装返回成功，但没找到装好的内容文件（可能被安全软件拦了）";
+                    if (st != 0) {
+                        String why = ciaInstallFailHint();
+                        if (!why.isEmpty()) text = why.startsWith("安装中断") ? why : text + "\n\n" + why;
+                    }
                     new AlertDialog.Builder(this)
                             .setTitle("安装失败")
                             .setMessage(text + "\n\n要按文件直接运行吗？")
@@ -7151,11 +7223,16 @@ public class MainActivity extends Activity {
                 return;
             }
             runOnUiThread(() -> msg.setText("正在写入虚拟 SD 卡（装成标题）…"));
+            final long tFile = System.currentTimeMillis();
             final int st = Emulator3DS.installCia(src.getAbsolutePath(), (done, totalBytes) -> {
                 if (totalBytes <= 0) return;
                 final int p = (int) (done * 1000 / totalBytes);
                 runOnUiThread(() -> bar.setProgress(p));
             });
+            BootTrace.stage(this, "3ds-install(file) 返回 " + st + " 耗时 "
+                    + (System.currentTimeMillis() - tFile) + "ms · "
+                    + Emulator3DS.installStatusText(st) + " · 目标 " + pre.contentPath
+                    + " · 落盘 " + new File(pre.contentPath).length() + "B");
             final boolean ok = (st == 0) && new File(pre.contentPath).isFile();
             // 更新包 / DLC 不是游戏本体：不记成"上次"，也不自动启动，装完回库重启游戏生效
             final boolean isBase = ((pre.titleId >>> 32) & 0xFFFFFFFFL) == 0x00040000L;
@@ -7186,6 +7263,10 @@ public class MainActivity extends Activity {
                 } else {
                     String text = Emulator3DS.installStatusText(st);
                     if (st == 0) text = "安装返回成功，但没找到装好的内容文件（可能被安全软件拦了）";
+                    if (st != 0) {
+                        String why = ciaInstallFailHint();
+                        if (!why.isEmpty()) text = why.startsWith("安装中断") ? why : text + "\n\n" + why;
+                    }
                     new AlertDialog.Builder(this)
                             .setTitle("安装失败")
                             .setMessage(text + "\n\n要按文件直接运行吗？")

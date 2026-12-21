@@ -1035,8 +1035,9 @@ public final class Emulator3DS implements CoreSource {
             case 0: return "安装成功";
             case 1: return "打不开文件";
             case 2: return "文件不存在";
-            case 3: return "安装中断（写入失败）";
-            case 4: return "不是有效的 CIA 文件";
+            // 3/4 这两档最需要内核原话：光看「写入失败」分不出是路径、权限还是解密失败。
+            case 3: return "安装中断（写入失败）" + nativeErrSuffix();
+            case 4: return "不是有效的 CIA 文件" + nativeErrSuffix();
             case 5: return "CIA 内容已加密：这是「实机用」版本，模拟器只能装未加密的版本";
             case 6: return "BCIA 包校验失败";
             case -4: return "内核库加载失败：" + libraryError();
@@ -1047,8 +1048,18 @@ public final class Emulator3DS implements CoreSource {
         }
     }
 
+    /** 失败码背后的内核原话；内核没给话时返回空串，别把文案撑长。 */
+    private static String nativeErrSuffix() {
+        try {
+            if (!ensureLibrary()) return "（内核库加载失败：" + libraryError() + "）";
+            String e = nativeLastError();
+            return (e == null || e.isEmpty()) ? "" : "：" + e;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     /**
-     * 【0.1.250-e10】这个 .cia 在虚拟 SD 卡上装成标题了没有。
      *
      * 返回 "tid|content 路径|1或0"；解析不了（不是真 CIA / 文件读不了）返回空串。
      * 只读探针，不写盘。装过一次之后就可以直接拿 content 路径当「rom 路径」载入，
