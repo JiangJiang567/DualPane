@@ -6,6 +6,10 @@ DualPane 把上屏留在手机上，下屏推给身边任意一块屏幕：平�
 
 **1.0.3** ｜ Android 7.0（API 24）及以上 ｜ 仅 `arm64-v8a` ｜ GPL-3.0
 
+<img src="docs/screenshots/02-dual.png" width="880">
+
+*「A 双屏并排」档：NDS 的上下屏在手机上左右铺开，右侧留出实体手感的空间，副屏与主机同步出画。*
+
 ---
 
 ## 支持机种
@@ -28,6 +32,10 @@ DualPane 把上屏留在手机上，下屏推给身边任意一块屏幕：平�
 ## 副屏
 
 副屏服务在主机上起一个 HTTP 服务，默认端口 **8080**（设置里可改，1024 以上任意）。设置页「副屏与推流」里有地址和二维码，同局域网另一台设备扫码或输入地址即可，形如 `http://<主机 IP>:8080/`。
+
+<img src="docs/screenshots/03-substream.png" width="880">
+
+*设置页的「副屏与联机」：二维码、局域网地址、协议与去重节流都在这里。*
 
 两套协议，可切：
 
@@ -70,6 +78,10 @@ DualPane 把上屏留在手机上，下屏推给身边任意一块屏幕：平�
 ## 安装
 
 从 [Releases](https://github.com/JiangJiang567/DualPane/releases) 下载 APK 直接安装。覆盖升级必须使用同一签名，换签名只能卸载重装（存档在应用目录内，卸载即丢，先导出）。
+
+<img src="docs/screenshots/01-home.png" width="880">
+
+*主页：上次玩的游戏一键继续，下面是游戏库、设置、安装包、副屏入口。*
 
 首次使用建议这样走：
 
@@ -126,3 +138,5 @@ DUALPANE_KEY_PASSWORD=...
 第三方组件与各自许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。其中 **Snes9x 内核为非商业许可，商用前必须替换**。
 
 想参与改进看 [CONTRIBUTING.md](CONTRIBUTING.md)。模拟器本身合法，ROM 的合法性取决于你所在地区的法律和你自己的备份行为——本项目只提供工具，不提供内容。
+
+README 中截图里出现的游戏画面，其著作权归各自权利人所有，仅用于展示本软件功能，与作者及本项目无关。

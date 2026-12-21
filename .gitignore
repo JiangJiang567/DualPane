@@ -92,5 +92,9 @@ dist/*.log
 !/docs/版本管理约定.md
 !/docs/现状说明.md
 !/docs/BUILD.md
+# README 配图：只放最终三张，中间过程图（_ 前缀）不入库
+!/docs/screenshots/
+!/docs/screenshots/*.png
+/docs/screenshots/_*.png
 # sr-lab 是取证现场（截图 / 画质报告 / 超分规格 / 模型产物），整目录不进仓库
 /docs/sr-lab/
