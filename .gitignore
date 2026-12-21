@@ -42,6 +42,11 @@ gradle.properties
 .apkcheck2/
 .native-build*/
 
+# native 编译产物（1.0.2 起不再入库）
+# 源码在 app/src/main/cpp，clone 后先编 native 再打包，步骤见 docs/BUILD.md。
+# 历史里 300+ 次重复提交把这批 .so 攒成了 80MB，是仓库瘦身的主要目标。
+app/src/main/jniLibs/
+
 # ROM / 商业游戏素材（绝不可入库，1.0 开源前清掉）
 *.nds
 *.dsi
