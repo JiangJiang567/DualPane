@@ -363,11 +363,47 @@
   // 手柄：每帧比对上一次状态，只发变化
   const gpPrev = {};
   let lastGpLog = 0;
+  // 【1.0.3】摇杆去重：以前每帧无条件 POST /api/stick，静止不动也是 60 次/秒。
+  // 现在只有数值变化超过 0.02 才发一次。
+  const gpStickSent = {};
+  /**
+   * 【1.0.3】手柄掉线时把「它按着的键」和「摇杆位」一起收掉。
+   * 以前这里只 delete gpPrev[i]：已按下的位会留在 keyMask 里，摇杆保持最后上报的值，
+   * 主机看到的就是「某个键卡死在按下」和「角色一直朝一个方向走」，只能重启副屏页恢复。
+   */
+  function gpRelease(i, why) {
+    const prev = gpPrev[i];
+    if (!prev) { delete gpStickSent[i]; return; }
+    let touched = false;
+    for (const k in GP_BIT) {
+      if (prev[k]) {
+        prev[k] = false;
+        flash(GP_BIT[k], false);
+        setBit(GP_BIT[k], false);
+        touched = true;
+      }
+    }
+    const st = gpStickSent[i];
+    if (st && (st.x !== 0 || st.y !== 0)) {
+      st.x = 0; st.y = 0;
+      sendStick(0, 0);
+      touched = true;
+    }
+    delete gpPrev[i];
+    delete gpStickSent[i];
+    if (touched) probeLog('手柄 #' + i + ' ' + why + '\n已松开按键并把摇杆归零');
+  }
+  function gpSendStick(i, x, y) {
+    const last = gpStickSent[i] || (gpStickSent[i] = { x: 0, y: 0 });
+    if (Math.abs(x - last.x) < 0.02 && Math.abs(y - last.y) < 0.02) return;
+    last.x = x; last.y = y;
+    sendStick(x, y);
+  }
   function gpLoop() {
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (let i = 0; i < pads.length; i++) {
       const gp = pads[i];
-      if (!gp || !gp.connected) { delete gpPrev[i]; continue; }
+      if (!gp || !gp.connected) { gpRelease(i, '断开'); continue; }
       const b = gp.buttons || [];
       const prev = gpPrev[i] || (gpPrev[i] = {});
       for (const k in GP_BIT) {
@@ -393,7 +429,7 @@
         navFromStick(ax, -ay);          // 菜单模式：推焦点
       } else if (stickId === null) {
         const dz = .18;
-        sendStick(Math.abs(ax) < dz ? 0 : ax, Math.abs(ay) < dz ? 0 : -ay);
+        gpSendStick(i, Math.abs(ax) < dz ? 0 : ax, Math.abs(ay) < dz ? 0 : -ay);
       }
     }
     requestAnimationFrame(gpLoop);

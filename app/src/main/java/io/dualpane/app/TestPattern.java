@@ -17,6 +17,9 @@ public final class TestPattern {
     public static final int WIDTH = 400;
     public static final int HEIGHT = 240;
 
+    // 【1.0.3】以前这里画的是 System.currentTimeMillis()，副屏上就是「1797823387079 ms」这种
+    // 13 位墙钟数字，看着像 bug，也判断不了「画面到底有没有在刷」。改成从第一帧起的秒数。
+    private final long t0 = android.os.SystemClock.elapsedRealtime();
     private final Bitmap bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
     private final Canvas canvas = new Canvas(bitmap);
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -45,13 +48,14 @@ public final class TestPattern {
         int x = (int) ((frameIndex * 6) % (WIDTH - 48));
         canvas.drawRect(x, HEIGHT - 60, x + 48, HEIGHT - 12, paint);
 
-        // 帧序号与时间戳
+        // 帧序号与运行时长：两个都动，才能一眼看出画面在刷新
         textPaint.setColor(Color.WHITE);
         canvas.drawText("TOP 400x240", 12, 34, textPaint);
         textPaint.setColor(Color.parseColor("#FFD24C"));
         canvas.drawText("frame " + frameIndex, 12, 66, textPaint);
         textPaint.setColor(Color.parseColor("#7CFF9B"));
-        canvas.drawText(System.currentTimeMillis() + " ms", 12, 98, textPaint);
+        long el = android.os.SystemClock.elapsedRealtime() - t0;
+        canvas.drawText(String.format(java.util.Locale.US, "t=%.1fs", el / 1000f), 12, 98, textPaint);
 
         out.reset();
         bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out);

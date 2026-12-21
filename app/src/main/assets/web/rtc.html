@@ -388,10 +388,21 @@
   'use strict';
 
   // ---------- 身份 ----------
+  // 【1.0.3】cid 必须按「标签页」隔离，不能按「浏览器」。
+  // 以前存在 localStorage：同一个浏览器开第二个标签拿到的是同一个 cid，服务端
+  // /stream 按 cid+sid 顶掉旧流，于是两个标签互相顶 —— 两边都白屏，只有杀掉标签
+  // 或重启进程才恢复。sessionStorage 在标签内刷新保持不变、新标签独立，正合语义：
+  // 一个正在看画面的标签 = 一个客户端。老浏览器没有 sessionStorage 时退回 localStorage。
   const CID = (function () {
-    let v = localStorage.getItem('dp.cid');
-    if (!v) { v = Math.random().toString(36).slice(2, 10); localStorage.setItem('dp.cid', v); }
-    return v;
+    try {
+      let v = sessionStorage.getItem('dp.cid');
+      if (!v) { v = Math.random().toString(36).slice(2, 10); sessionStorage.setItem('dp.cid', v); }
+      return v;
+    } catch (_) {
+      let v = localStorage.getItem('dp.cid');
+      if (!v) { v = Math.random().toString(36).slice(2, 10); localStorage.setItem('dp.cid', v); }
+      return v;
+    }
   })();
   let devId = localStorage.getItem('dp_dev_id');
   if (!devId) { devId = 'd' + Math.random().toString(36).slice(2, 8); localStorage.setItem('dp_dev_id', devId); }
