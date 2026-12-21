@@ -25,7 +25,12 @@ final class DisplayProfile {
     /** 掌机：只画一块屏（上或下），居中，左右黑边留给按键 */
     static final int MODE_POCKET = 4;
 
-    int layout = MODE_POCKET;
+    /**
+     * 【1.0.4】默认档从「掌机」改为「C 单上屏」。
+     * 主打玩法是双屏分投两台设备：主机出上屏（画面主体，留在本地没有投流延迟），
+     * 下屏推给副屏设备。掌机档留作单机玩法，用户自己切。
+     */
+    int layout = MODE_C_TOP;
     boolean mainBottom = false;
     /** 掌机模式当前显示哪块屏：false = 下屏（默认，App 菜单），true = 上屏 */
     boolean pocketTop = false;
@@ -41,8 +46,8 @@ final class DisplayProfile {
     static DisplayProfile load(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
         DisplayProfile d = new DisplayProfile();
-        if (p.getInt("v", 0) < FMT) return d; // 升级到 v2：默认掌机（单屏 + 两侧按键）
-        d.layout = clamp(p.getInt("layout", MODE_POCKET), MODE_A, MODE_POCKET);
+        if (p.getInt("v", 0) < FMT) return d; // 升级到 v2：默认档见 layout 字段注释（1.0.4 起为 C 单上屏）
+        d.layout = clamp(p.getInt("layout", MODE_C_TOP), MODE_A, MODE_POCKET);
         d.mainBottom = p.getBoolean("main_bottom", false);
         d.autoOnRemote = p.getBoolean("auto_on_remote", true);
         d.pocketTop = p.getBoolean("pocket_top", false);
@@ -63,9 +68,19 @@ final class DisplayProfile {
                 .apply();
     }
 
-    /** 接上副屏且开了自动时，主机本机只留下屏（沿用旧行为，但不再叫「竖屏」）。 */
+    /**
+     * 接上副屏且开了自动时，主机本机只留**上屏**（1.0.4 起）。
+     *
+     * 原行为是留「下屏」：主机当触摸板兼下半截，上屏投出去。改成留上屏的原因是
+     * 上屏才是游戏画面主体，走编码 + 网络到副屏会有延迟；下屏多是地图 / 菜单 /
+     * 触摸操作，容忍度高，正是打给第二块屏的那一半。
+     *
+     * 用户已经明确选了单屏档（上屏或下屏）时不干预，那是手动决定。
+     */
     int effectiveLayout(int remoteClients) {
-        if (autoOnRemote && remoteClients > 0 && layout != MODE_C_TOP) return MODE_C_BOTTOM;
+        if (autoOnRemote && remoteClients > 0 && layout != MODE_C_TOP && layout != MODE_C_BOTTOM) {
+            return MODE_C_TOP;
+        }
         return layout;
     }
 

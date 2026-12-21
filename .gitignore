@@ -92,6 +92,7 @@ dist/*.log
 !/docs/版本管理约定.md
 !/docs/现状说明.md
 !/docs/BUILD.md
+!/docs/内核接入指南.md
 # README 配图：只放最终三张，中间过程图（_ 前缀）不入库
 !/docs/screenshots/
 !/docs/screenshots/*.png

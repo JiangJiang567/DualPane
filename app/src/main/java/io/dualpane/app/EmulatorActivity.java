@@ -2654,7 +2654,7 @@ public class EmulatorActivity extends Activity {
     private void cycleLayout() {
         if (layoutSpec == null) return;
         int next = LayoutSpec.modeNext(layoutSpec.mode);
-        // 自动切「单下屏」时手动点按钮，先把自动切关掉，否则永远停在单下屏
+        // 自动切「单上屏」时手动点按钮，先把自动切关掉，否则永远停在自动档
         if (layoutSpec.autoOnRemote && MjpegServer.current() != null
                 && MjpegServer.current().clientCount() > 0) {
             layoutSpec.autoOnRemote = false;

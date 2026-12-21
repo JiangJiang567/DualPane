@@ -154,6 +154,8 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     // 底部导航（0.1.77）
     private Button navHome, navLibrary, navSettings;
+    /** 【1.0.4】本次启动是不是全新安装（决定首启引导弹不弹） */
+    private boolean freshInstall;
     // 0.1.119 主机风统一色板：之前黄/绿/白描边四套强调色混用，这里收敛成一套。
     private static final int UI_BG = Color.parseColor("#0E1116");
     private static final int UI_CARD = Color.parseColor("#161B22");
@@ -200,6 +202,9 @@ public class MainActivity extends Activity {
         BootTrace.stage(this, "onCreate:开始");
         // 【0.1.267】金手指投放目录要知道库根在哪，先给导入器一个 Context
         CheatImporter.init(this);
+        // 【1.0.4】全新安装判定：fix111f 是 0.1.132 就写下的老键，有它说明这台机器
+        // 至少跑过老版本——升级用户已经会用，不该被引导拦一次。
+        freshInstall = !getSharedPreferences("dp_pref", MODE_PRIVATE).contains("fix111f");
         // 布局规格先读出来：设置页的按钮文案、主页预览、进游戏后的摆放都用它
         spec = LayoutSpec.load(this);
         // 游戏库索引：先读盘上的 library.json，界面上立刻有东西，扫描随后在后台补
@@ -391,6 +396,14 @@ public class MainActivity extends Activity {
         rowRemote2.addView(remoteKeysBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         sec_remote.addView(rowRemote2);
+
+        // 【1.0.4】引导常驻入口：首次启动弹过之后，想再确认「怎么连第二块屏」从这里看
+        LinearLayout rowGuide = new LinearLayout(this);
+        rowGuide.setOrientation(LinearLayout.HORIZONTAL);
+        rowGuide.setGravity(Gravity.CENTER);
+        rowGuide.setPadding(0, dp(6), 0, 0);
+        rowGuide.addView(button("使用引导", v -> showGuide()));
+        sec_remote.addView(rowGuide);
 
         // 全局上/下屏切换：原来只有按键层里那颗「切屏」，按键层一藏就没有入口了 —— 属显示，回填到上面的组
         LinearLayout rowShow = new LinearLayout(this);
@@ -982,6 +995,167 @@ public class MainActivity extends Activity {
                 + "真崩溃是 crash-*.txt，运行现场的例行记录是 note-*.txt");
         }
         handler.post(updateLoop);
+
+        // 【1.0.4】首次启动引导：等开屏图淡出之后再弹，别和 splash 抢注意力
+        if (savedInstanceState == null) host.postDelayed(this::maybeShowGuide, 1100);
+    }
+
+    // ─────────────────────── 首次启动引导（1.0.4） ───────────────────────
+    // 定位是「双屏游戏的两块屏分到两台设备上」，但新装后第一眼只有一台黑屏手机：
+    // 不知道要先去放 ROM，也不知道第二块屏从哪连。这里用一屏图文说清四件事，
+    // 不做分步遮罩——能一眼看完的就别拦着人。
+
+    private void maybeShowGuide() {
+        if (!freshInstall) return;   // 升级用户不打扰，设置页有「使用引导」入口
+        if (getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("guideSuppressed", false)) return;
+        showGuide();
+    }
+
+    /** 设置页「使用引导」常驻入口，任何时候都能重看。 */
+    private void showGuide() {
+        final android.app.Dialog dlg = new android.app.Dialog(this);
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(UI_BG);
+        box.setPadding(dp(28), dp(16), dp(28), dp(12));
+
+        // 横屏只有 360dp 高，标题单独占一行太浪费：标题和一句话说明并排。
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(0, 0, 0, dp(6));
+
+        TextView title = new TextView(this);
+        title.setText("两块屏，分开摆");
+        title.setTextColor(UI_TEXT);
+        title.setTextSize(19f);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        head.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("上屏是游戏画面，下屏是地图和触摸。把下屏交给身边第二台设备。");
+        sub.setTextColor(UI_MUTED);
+        sub.setTextSize(12.5f);
+        sub.setPadding(dp(14), 0, 0, 0);
+        head.addView(sub, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(head);
+
+        // 2×2 平铺：横屏一屏看完，不用滚。
+        box.addView(guideRow(
+                guideStep("1", "先放游戏",
+                        "设置页「游戏」组选 ROM 目录，或「从目录选择」挑单个文件。ROM 需自备。"),
+                guideStep("2", "接第二块屏",
+                        "「副屏与联机」里扫码，或浏览器输 http://主机IP:8080/ ，同一 Wi-Fi。")));
+        box.addView(guideRow(
+                guideStep("3", "连上怎么分工",
+                        "本机只画上屏（不走网络，无延迟），下屏自动投给副屏。"),
+                guideStep("4", "没有副屏也能玩",
+                        "布局切「A 双屏并排」或「掌机」，两块屏都摆在本机。")));
+
+        TextView footTip = new TextView(this);
+        footTip.setText("想直接用副屏设备点下屏：设置页打开「副机接管下屏」。");
+        footTip.setTextColor(UI_MUTED);
+        footTip.setTextSize(12f);
+        footTip.setPadding(0, dp(8), 0, 0);
+        box.addView(footTip);
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        bottom.setPadding(0, dp(10), 0, 0);
+
+        final android.widget.CheckBox cb = new android.widget.CheckBox(this);
+        cb.setText("下次不再提示");
+        cb.setTextColor(UI_MUTED);
+        cb.setTextSize(13f);
+        cb.setButtonTintList(android.content.res.ColorStateList.valueOf(UI_ACCENT));
+        bottom.addView(cb, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        bottom.addView(button("知道了", v -> {
+            if (cb.isChecked()) {
+                getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                        .putBoolean("guideSuppressed", true).apply();
+            }
+            dlg.dismiss();
+        }));
+        box.addView(bottom);
+
+        dlg.setContentView(box);
+        android.view.Window w = dlg.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(UI_BG));
+            android.view.WindowManager.LayoutParams lp = w.getAttributes();
+            lp.width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.72f);
+            lp.height = android.view.WindowManager.LayoutParams.WRAP_CONTENT;
+            lp.gravity = Gravity.CENTER;
+            w.setAttributes(lp);
+        }
+        dlg.show();
+    }
+
+    /** 引导里的一条：左侧序号圆点 + 右侧标题与说明。 */
+    private LinearLayout guideStep(String no, String head, String body) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.TOP);
+        row.setPadding(0, dp(3), 0, dp(3));
+
+        TextView badge = new TextView(this);
+        badge.setText(no);
+        badge.setTextSize(13f);
+        badge.setTextColor(Color.parseColor("#0E1116"));
+        badge.setGravity(Gravity.CENTER);
+        badge.setTypeface(null, android.graphics.Typeface.BOLD);
+        android.graphics.drawable.GradientDrawable oval =
+                new android.graphics.drawable.GradientDrawable();
+        oval.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        oval.setColor(UI_ACCENT);
+        badge.setBackground(oval);
+        row.addView(badge, new LinearLayout.LayoutParams(dp(24), dp(24)));
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(12), 0, 0, 0);
+
+        TextView h = new TextView(this);
+        h.setText(head);
+        h.setTextColor(UI_TEXT);
+        h.setTextSize(15f);
+        h.setTypeface(null, android.graphics.Typeface.BOLD);
+        col.addView(h);
+
+        TextView b = new TextView(this);
+        b.setText(body);
+        b.setTextColor(UI_MUTED);
+        b.setTextSize(13f);
+        b.setLineSpacing(dp(3), 1f);
+        b.setPadding(0, dp(3), 0, 0);
+        col.addView(b);
+
+        row.addView(col, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
+    }
+
+    /** 引导里并排两条，左条不能为空。 */
+    private LinearLayout guideRow(android.view.View left, android.view.View right) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setBaselineAligned(false);
+        row.setPadding(0, dp(7), 0, dp(7));
+        row.addView(left, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if (right != null) {
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            rp.leftMargin = dp(20);
+            row.addView(right, rp);
+        }
+        return row;
     }
 
     /**
@@ -1852,7 +2026,7 @@ public class MainActivity extends Activity {
                 tip = "B 一大一小：主大副小，小屏固定右上；用下方按钮切 B1/B2";
                 break;
             case DisplayProfile.MODE_C_TOP:
-                tip = "C 单上屏：只画上屏，下屏留给副屏";
+                tip = "C 单上屏：本机画上屏，下屏缩在右下角并投给副屏";
                 break;
             case DisplayProfile.MODE_C_BOTTOM:
                 tip = "C 单下屏：只画下屏（带触摸），上屏留给副屏";
@@ -1882,7 +2056,7 @@ public class MainActivity extends Activity {
         spec.save(this);
         applyHomeLayout();
         Toast.makeText(this, spec.autoOnRemote
-                ? "副屏一连上就自动切成「仅下屏」"
+                ? "副屏一连上就自动切成「仅上屏」：上屏留本机，下屏投出去"
                 : "不会随副屏自动切，布局只按这里选的来", Toast.LENGTH_SHORT).show();
     }
 
