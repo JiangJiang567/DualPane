@@ -2298,7 +2298,7 @@ public class EmulatorActivity extends Activity {
             case 2: return "锐利";
             case 3: return "像素画";
             case 4: return "锐利+";
-            case 6: return "超分";
+            case 6: return "超分（实验）";
             default: return "关";
         }
     }
@@ -2342,8 +2342,8 @@ public class EmulatorActivity extends Activity {
 
     /**
      * 每个内核只给自己合适的档：NDS 是 2D 位图（保边/像素画），3DS 是 3D 渲染（锐利/锐利+）。
-     * 【实验】「超分」档默认不进表：采样数是现有档的 3~4 倍，只对 API 31+ 有效，
-     * 先在主页诊断区打开 exp_gsr 再出现，免得一上来就进了所有人的档位循环。
+     * 【实验】「超分（实验）」默认进表（API 31+），采样数是现有档的 3~4 倍，卡就自己关掉；
+     * 关掉后档位循环里不再出现，也不会把已选档回落到不认识的值。
      */
     private static int[] filterCycle(boolean is3ds, boolean expGsr) {
         if (is3ds) {
@@ -2358,9 +2358,14 @@ public class EmulatorActivity extends Activity {
                 : new int[]{ScreenView.FILTER_OFF, ScreenView.FILTER_EDGE, ScreenView.FILTER_PIXEL};
     }
 
-    /** 实验档开关：主页诊断区的「启用超分档」写 dp_pref/exp_gsr，这里读；默认关 */
+    /**
+     * 实验档开关：设置页「显示」组里的「超分档」写 dp_pref/exp_gsr，这里读。
+     * 【0.1.402】默认开（Android 12+ 才有效）：档位名带着「实验」两个字，觉得卡自己关掉即可，
+     * 没必要让人先去翻开发者菜单才能用上。
+     */
     private boolean expGsr() {
-        return getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("exp_gsr", false);
+        return getSharedPreferences("dp_pref", MODE_PRIVATE)
+                .getBoolean("exp_gsr", android.os.Build.VERSION.SDK_INT >= 31);
     }
 
     private int[] filterCycle() {

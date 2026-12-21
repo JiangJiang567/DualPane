@@ -701,22 +701,31 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(this, QualityLabActivity.class))));
         rowLab.addView(button(R.drawable.ic_dp_gamepad, "按键映射", v ->
                 startActivity(new Intent(this, InputMappingActivity.class))));
-        // 【实验】超分档开关：打开后游戏内「滤镜」多一档「超分」（Snapdragon GSR v1 的 AGSL 移植）。
-        // 默认关，理由是采样数是现有档的 3~4 倍（AGSL 没有 textureGather，一次 gather 要拆 4 次采样），
-        // 且只对 Android 12+ 生效 —— 先给愿意试的人用，真机实测站得住再考虑挪进画质设置。
-        Button btnGsr = button(R.drawable.ic_dp_display, "超分档：关", v -> {
-            boolean on = !getSharedPreferences("dp_pref", MODE_PRIVATE)
-                    .getBoolean("exp_gsr", false);
-            getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
-                    .putBoolean("exp_gsr", on).apply();
-            ((Button) v).setText(on ? "超分档：开" : "超分档：关");
-        });
-        if (getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("exp_gsr", false)) {
-            btnGsr.setText("超分档：开");
-        }
-        rowLab.addView(btnGsr);
+        // 【实验】超分档开关：以前藏在高级区（还要开开发者菜单），【0.1.402】挪进「显示」组并默认开。
+        // 采样数是现有档的 3~4 倍，只对 Android 12+ 生效；档位名带「实验」，嫌卡自己关。
         sec_adv.addView(rowLab);
         dbgAdd(rowLab);
+
+        // 超分档挪进「显示」组（以前在高级区、还要先开开发者菜单才看得见），默认开。
+        LinearLayout rowGsr = new LinearLayout(this);
+        rowGsr.setOrientation(LinearLayout.HORIZONTAL);
+        rowGsr.setGravity(Gravity.CENTER);
+        rowGsr.setPadding(0, 10, 0, 0);
+        Button btnGsr = button(R.drawable.ic_dp_display,
+                gsrDefaultOn() ? "超分档：开（实验）" : "超分档：关", v -> {
+                    boolean on = !getSharedPreferences("dp_pref", MODE_PRIVATE)
+                            .getBoolean("exp_gsr", gsrDefaultOn());
+                    getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
+                            .putBoolean("exp_gsr", on).apply();
+                    ((Button) v).setText(on ? "超分档：开（实验）" : "超分档：关");
+                    Toast.makeText(this, on
+                                    ? "游戏内「滤镜」多一档「超分（实验）」，卡就再关掉"
+                                    : "已关掉超分档，游戏内不再出现这一档",
+                            Toast.LENGTH_SHORT).show();
+                });
+        rowGsr.addView(btnGsr);
+        sec_layout.addView(rowGsr);
+        // 不再 dbgAdd：用户要求「别放那么深」，这一项常驻「显示」组，不用先开高级设置。
 
         // 设置页顶部「返回主页」
         backBtn = button(R.drawable.ic_dp_home, "← 返回主页", v -> showHome());
@@ -1725,6 +1734,11 @@ public class MainActivity extends Activity {
 
     private boolean debugItemsOn() {
         return getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("debugItems", false);
+    }
+
+    /** 超分档默认开（SGSR1 的 AGSL 实现要 API 31+）；低于 31 保持关，免得出现没效果的档。 */
+    private static boolean gsrDefaultOn() {
+        return android.os.Build.VERSION.SDK_INT >= 31;
     }
 
     private void dbgAdd(android.view.View v) {

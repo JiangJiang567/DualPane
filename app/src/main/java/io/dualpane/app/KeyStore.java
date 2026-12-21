@@ -110,6 +110,14 @@ final class KeyStore {
             tmp.delete();
             return new Result(false, "替换 aes_keys.txt 失败（存储不可写或被占用）");
         }
+        // 【0.1.307】内核上游的文件名是 keys.txt（common_paths.h::KEYS_FILE），App 这边一直写
+        // aes_keys.txt —— 结果「主页显示 Secure1 ✓、内核却报 KeyX missing」。内核现在两个名都读，
+        // 这里再落一份同名副本，保证换了内核版本或用户手动换成上游 keys.txt 时都能用。
+        try {
+            write(new File(dir(c), "keys.txt"), normalized.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+            // 副本失败不影响主文件
+        }
         return new Result(true, "已导入密钥 " + st.valid + " 条" + st.describeMissing()
                 + (st.bad > 0 ? "；跳过 " + st.bad + " 行无法识别的内容" : "")
                 + (st.ignoredProtected > 0 ? "；" + st.ignoredProtected + " 条签名键会被内核忽略" : "")
