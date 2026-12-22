@@ -6991,13 +6991,71 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 真正的安装：先拷一份进 cache（内核要真实路径），交给 InstallCIA 写进虚拟 SD 卡，
+     * 【0.1.500】试着把 Uri 换成真实文件路径。
+     *
+     * 纯粹为了省一份空间：能直接读原文件时，安装就不必再把它整个拷进 cache
+     * （动森那种 885MB 的 CIA，这一拷就是峰值多占一整份）。
+     * 拿不到、或者拿到了但没有读权限，返回 null，调用方照旧走 cache 拷贝。
+     */
+    private String realPathForInstall(Uri uri) {
+        try {
+            if (uri == null) return null;
+            final String scheme = uri.getScheme();
+            if ("file".equals(scheme)) {
+                final String p = uri.getPath();
+                return readableCia(p) ? p : null;
+            }
+            if (!"content".equals(scheme)) return null;
+            String docId;
+            try {
+                docId = DocumentsContract.getDocumentId(uri);
+            } catch (Throwable t) {
+                return null;
+            }
+            if (docId == null) return null;
+            final int colon = docId.indexOf(':');
+            if (colon <= 0) return null;
+            final String type = docId.substring(0, colon);
+            final String rel = docId.substring(colon + 1);
+            final String p;
+            if ("primary".equalsIgnoreCase(type)) {
+                p = android.os.Environment.getExternalStorageDirectory() + "/" + rel;
+            } else if ("home".equalsIgnoreCase(type)) {
+                p = android.os.Environment.getExternalStorageDirectory() + "/Documents/" + rel;
+            } else {
+                p = "/storage/" + type + "/" + rel;
+            }
+            return readableCia(p) ? p : null;
+        } catch (Throwable t) {
+            CrashLog.note("3ds-real-path", t);
+            return null;
+        }
+    }
+
+    /** 路径必须真的是个能打开的非空文件，才敢绕过 cache 直接用。 */
+    private boolean readableCia(String path) {
+        if (path == null) return false;
+        final File f = new File(path);
+        if (!f.isFile() || f.length() <= 0 || !f.canRead()) return false;
+        // 能真打开一次才算数：SAF 报的路径有可能「看得见、打不开」
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 真正的安装：能直读原文件就直接装（省一份 cache 拷贝），否则先拷一份进 cache
+     * （内核要真实路径），交给 InstallCIA 写进虚拟 SD 卡，
      * 装完立刻删掉 cache 里那份 —— 所以这条路线下不会再出现「内部 roms 副本」那第二份占用。
      * 选 1 的话再把源文件删掉（SAF deleteDocument，失败就退回删内部同名副本）。
      */
     private void start3dsInstall(Uri uri, String label, long wantSize, boolean deleteSource) {
+        // 【0.1.500】能拿到真实路径就直接用，不再拷一份进 cache
+        final String directPath = realPathForInstall(uri);
         long free = freeBytes(getExternalFilesDir(null));
-        if (wantSize > 0 && free < wantSize + 64L * 1024 * 1024) {
+        if (directPath == null && wantSize > 0 && free < wantSize + 64L * 1024 * 1024) {
             Toast.makeText(this, String.format("空间不足：安装需要先拷一份到缓存，约需 %s，当前可用 %s",
                     mb(wantSize + 64L * 1024 * 1024), mb(free)), Toast.LENGTH_LONG).show();
             return;
@@ -7024,35 +7082,42 @@ public class MainActivity extends Activity {
         dialog.show();
 
         new Thread(() -> {
-            File dst = new File(getCacheDir(), "install3ds_" + System.currentTimeMillis() + ".cia");
+            // borrowed = 直接借用的原文件：装完绝对不能删，删了用户的源文件就没了
+            final boolean borrowed = directPath != null;
+            final File dst = borrowed ? new File(directPath)
+                    : new File(getCacheDir(), "install3ds_" + System.currentTimeMillis() + ".cia");
             String copyErrorText = null;
-            try (java.io.InputStream in = getContentResolver().openInputStream(uri);
-                 java.io.OutputStream out = new java.io.FileOutputStream(dst)) {
-                if (in == null) throw new java.io.IOException("打不开源文件");
-                byte[] buf = new byte[4 << 20];
-                int n;
-                long total = 0;
-                int lastPct = -1;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                    total += n;
-                    int pct = wantSize > 0 ? (int) (total * 1000 / wantSize) : 0;
-                    if (pct != lastPct) {
-                        lastPct = pct;
-                        final int p = pct;
-                        runOnUiThread(() -> {
-                            msg.setText("正在拷贝… " + (p / 10) + "%");
-                            bar.setProgress(Math.min(p, 1000));
-                        });
+            if (borrowed) {
+                runOnUiThread(() -> msg.setText("直接使用原文件（不额外占空间）…"));
+            } else {
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                     java.io.OutputStream out = new java.io.FileOutputStream(dst)) {
+                    if (in == null) throw new java.io.IOException("打不开源文件");
+                    byte[] buf = new byte[4 << 20];
+                    int n;
+                    long total = 0;
+                    int lastPct = -1;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        total += n;
+                        int pct = wantSize > 0 ? (int) (total * 1000 / wantSize) : 0;
+                        if (pct != lastPct) {
+                            lastPct = pct;
+                            final int p = pct;
+                            runOnUiThread(() -> {
+                                msg.setText("正在拷贝… " + (p / 10) + "%");
+                                bar.setProgress(Math.min(p, 1000));
+                            });
+                        }
                     }
+                } catch (Exception e) {
+                    copyErrorText = e.getMessage() == null ? e.toString() : e.getMessage();
                 }
-            } catch (Exception e) {
-                copyErrorText = e.getMessage() == null ? e.toString() : e.getMessage();
             }
 
             if (copyErrorText != null) {
                 //noinspection ResultOfMethodCallIgnored
-                dst.delete();
+                if (!borrowed) dst.delete();
                 final String why = copyErrorText;
                 runOnUiThread(() -> {
                     try { dialog.dismiss(); } catch (Exception ignored) { }
@@ -7065,13 +7130,14 @@ public class MainActivity extends Activity {
                 return;
             }
 
-            // 安装前先把「装好之后 content 会在哪」解析出来：既是校验（解析不了就不是真 CIA），
-            // 也是装完之后唯一的判断依据 —— dst 马上会被删掉，不能再拿它去查。
+            // 安装前这一次解析只当校验用（解析不出内容和 title，就不是可安装的 CIA）。
+            // 它算出的 content 路径不可信：此时 tmd 还没落盘，content ID 只能取到 0，
+            // 拼出来永远是 00000000.app。真正判断「装成没装成」靠下面装完后的那次复查。
             final Emulator3DS.TitleInfo pre =
                     Emulator3DS.parseTitleInfo(Emulator3DS.installedContent(dst.getAbsolutePath()));
             if (pre.contentPath == null || pre.contentPath.isEmpty()) {
                 //noinspection ResultOfMethodCallIgnored
-                dst.delete();
+                if (!borrowed) dst.delete();
                 runOnUiThread(() -> {
                     try { dialog.dismiss(); } catch (Exception ignored) { }
                     new AlertDialog.Builder(this)
@@ -7091,20 +7157,30 @@ public class MainActivity extends Activity {
                 final int p = (int) (done * 1000 / totalBytes);
                 runOnUiThread(() -> bar.setProgress(p));
             });
+            // 【0.1.500】装完必须再查一次。content 在 SD 卡上是按 content ID 命名的
+            // （content/<content_id>.app），而安装前那次解析时 tmd 还没落盘，content ID
+            // 只能取到 0，算出来永远是 00000000.app。于是「content ID 不是 0」的 CIA
+            // 装完必然对不上号：报「安装失败」、库里还不登记，那几百 MB 就成了不明占用。
+            // 现在以盘上事实为准：装完重查一次，拿不到才退回装前的预判。
+            final Emulator3DS.TitleInfo post = (st == 0)
+                    ? Emulator3DS.parseTitleInfo(Emulator3DS.installedContent(dst.getAbsolutePath()))
+                    : null;
+            final Emulator3DS.TitleInfo fin = (post != null && post.contentPath != null
+                    && !post.contentPath.isEmpty()) ? post : pre;
             // 【0.1.400】写入失败只报一句「写入失败」没法定位：把返回码、耗时、内核原话、
             // 目标 content 实际落盘字节数一起写进 boot-trace，装一次就能看出卡在哪一步。
             BootTrace.stage(this, "3ds-install 返回 " + st + " 耗时 "
                     + (System.currentTimeMillis() - tInstall) + "ms · "
-                    + Emulator3DS.installStatusText(st) + " · 目标 " + pre.contentPath
-                    + " · 落盘 " + new File(pre.contentPath).length() + "B");
+                    + Emulator3DS.installStatusText(st) + " · 目标 " + fin.contentPath
+                    + " · 落盘 " + new File(fin.contentPath).length() + "B");
             //noinspection ResultOfMethodCallIgnored
-            dst.delete();
+            if (!borrowed) dst.delete();
 
-            final boolean okInstall = (st == 0) && new File(pre.contentPath).isFile();
-            final boolean baseInstall = ((pre.titleId >>> 32) & 0xFFFFFFFFL) == 0x00040000L;
+            final boolean okInstall = (st == 0) && new File(fin.contentPath).isFile();
+            final boolean baseInstall = ((fin.titleId >>> 32) & 0xFFFFFFFFL) == 0x00040000L;
             String deletedNote = "";
             if (okInstall) {
-                if (baseInstall) RomStore.saveTitleInstall(this, label, wantSize, pre.titleId, pre.contentPath);
+                if (baseInstall) RomStore.saveTitleInstall(this, label, wantSize, fin.titleId, fin.contentPath);
                 // 之前按旧路线拷进内部 roms/ 的那份也清掉：装成标题后它只剩占地方。
                 File legacyDir = getExternalFilesDir("roms");
                 if (legacyDir != null) {
@@ -7130,9 +7206,9 @@ public class MainActivity extends Activity {
                 if (okInstall && baseInstall) {
                     Toast.makeText(this, "已装成标题，开始启动" + note, Toast.LENGTH_LONG).show();
                     pending3dsLabel = label;
-                    loadRomFile(new File(pre.contentPath));
+                    loadRomFile(new File(fin.contentPath));
                 } else if (okInstall) {
-                    Toast.makeText(this, "已装好更新包 / DLC（" + String.format("%016X", pre.titleId) + "）"
+                    Toast.makeText(this, "已装好更新包 / DLC（" + String.format("%016X", fin.titleId) + "）"
                             + note + "\n回游戏库重新启动游戏即可生效。", Toast.LENGTH_LONG).show();
                     refreshLibrary(true);
                 } else {
