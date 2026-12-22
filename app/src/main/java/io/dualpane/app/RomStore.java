@@ -264,6 +264,72 @@ final class RomStore {
         return 0L;
     }
 
+    // ---- 源安装包记录 ----
+    // 与 TitleRecord 分开放：后者只登记本体，而更新包 / DLC 装完也要能「删源包」。
+    // 键是 title id，值是安装时那份源文件的真实路径、大小、文件名。
+
+    private static final String KEY_3DS_SOURCES = "3ds_sources";
+
+    static final class SourceRec {
+        final long titleId;
+        final String path;
+        final long size;
+        final String name;
+        SourceRec(long titleId, String path, long size, String name) {
+            this.titleId = titleId; this.path = path; this.size = size; this.name = name;
+        }
+    }
+
+    /** 记一条源安装包。拿不到可读路径（content:// 拷了 cache）就不记。 */
+    static void saveSource(Context context, long titleId, String path, long size, String name) {
+        if (path == null || path.isEmpty() || titleId == 0) return;
+        List<SourceRec> list = allSources(context);
+        list.removeIf(r -> r.titleId == titleId);
+        list.add(new SourceRec(titleId, path, size, name == null ? "" : name));
+        StringBuilder sb = new StringBuilder();
+        for (SourceRec r : list) {
+            sb.append(r.titleId).append(RS).append(r.path).append(RS)
+                    .append(r.size).append(RS).append(r.name).append('\n');
+        }
+        prefs(context).edit().putString(KEY_3DS_SOURCES, sb.toString()).apply();
+    }
+
+    /** 某 title 的源安装包；没记录或源文件已不在都返回 null。 */
+    static SourceRec sourceFor(Context context, long titleId) {
+        for (SourceRec r : allSources(context)) {
+            if (r.titleId != titleId) continue;
+            return new java.io.File(r.path).isFile() ? r : null;
+        }
+        return null;
+    }
+
+    static void removeSource(Context context, long titleId) {
+        List<SourceRec> list = allSources(context);
+        if (!list.removeIf(r -> r.titleId == titleId)) return;
+        StringBuilder sb = new StringBuilder();
+        for (SourceRec r : list) {
+            sb.append(r.titleId).append(RS).append(r.path).append(RS)
+                    .append(r.size).append(RS).append(r.name).append('\n');
+        }
+        prefs(context).edit().putString(KEY_3DS_SOURCES, sb.toString()).apply();
+    }
+
+    static List<SourceRec> allSources(Context context) {
+        List<SourceRec> out = new ArrayList<>();
+        String raw = prefs(context).getString(KEY_3DS_SOURCES, "");
+        if (raw == null || raw.isEmpty()) return out;
+        for (String line : raw.split("\n")) {
+            if (line.isEmpty()) continue;
+            String[] p = line.split(String.valueOf(RS));
+            if (p.length < 4) continue;
+            try {
+                out.add(new SourceRec(Long.parseLong(p[0]), p[1], Long.parseLong(p[2]), p[3]));
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
+    }
+
     /**
      * 【0.1.272】直接从 CIA 文件头读 title id —— 不依赖安装记录。
      *

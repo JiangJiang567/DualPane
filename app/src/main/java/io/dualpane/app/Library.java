@@ -229,6 +229,24 @@ final class Library {
             next.put(r.key(), r);
         }
 
+        // 【1.0.6】已装成标题的源 .cia 不再单独占一行：装完库里一款一行。
+        // 源包还在的话，已装那行会标「源包 XXX 可删」，删除入口在存储管理。
+        // 顺手记进 suppressedPaths，免得下一段把它当成「上次有这次没有」标成文件不见了。
+        java.util.Map<String, Boolean> installedKeys = new java.util.HashMap<>();
+        for (RomStore.TitleRecord t : RomStore.installedTitles(context)) {
+            if (t.name != null) installedKeys.put(t.name + "|" + t.size, Boolean.TRUE);
+        }
+        java.util.Iterator<RomEntry> hidden = next.values().iterator();
+        while (hidden.hasNext()) {
+            RomEntry e = hidden.next();
+            if (e.path == null || isTitlePath(e.path)) continue;
+            if (!SystemDef.MODE_3DS.equals(e.system)) continue;
+            if (installedKeys.containsKey(e.name + "|" + e.size)) {
+                suppressedPaths.add(e.path);
+                hidden.remove();
+            }
+        }
+
         // 合并上次的游玩记录 / 收藏 / CRC 缓存
         for (RomEntry e : next.values()) {
             if (cancelRequested) return -1;

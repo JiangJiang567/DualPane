@@ -39,7 +39,9 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 主机端界面：选 ROM、启动服务、显示接入地址与实时状态。
@@ -4104,8 +4106,16 @@ public class MainActivity extends Activity {
         row.addView(name);
 
         TextView info = new TextView(this);
+        // 【1.0.6】已装成标题的行标出来；源包还留着的话，直接把「可删多少」写在行上
+        String instTag = "";
+        if (library != null && library.isInstalled(e)) {
+            RomStore.SourceRec sr = RomStore.sourceFor(this, titleIdOfPath(e.path));
+            instTag = sr != null
+                    ? " · 已装 · 源包 " + formatSize(sr.size) + " 可删（存储管理）"
+                    : " · 已装";
+        }
         info.setText((d == null ? "未分类" : d.tag) + " · " + formatSize(e.size)
-                + " · " + (d == null ? "认不出机种" : d.modeText()));
+                + " · " + (d == null ? "认不出机种" : d.modeText()) + instTag);
         info.setTextColor(Color.parseColor("#8AFFFFFF"));
         info.setTextSize(12f);
         info.setPadding(0, dp(3), 0, 0);
@@ -4697,6 +4707,11 @@ public class MainActivity extends Activity {
         } else {
             sb.append("\n没有本体，只有补丁 / DLC（可能是给 .3ds 文件直载用的）");
         }
+        // 【1.0.6】源安装包：装完没删的那份 .cia，单独列出来，能一键删
+        RomStore.SourceRec srcRec = groupSource(g);
+        if (srcRec != null) {
+            sb.append("\n源包 ").append(srcRec.name).append("  ").append(formatSize(srcRec.size)).append("（可删）");
+        }
         tv.setText(sb.toString());
         tv.setTextSize(13f);
         tv.setLineSpacing(dp(2), 1f);
@@ -4728,6 +4743,12 @@ public class MainActivity extends Activity {
             what.add(3);
             labels.add("彻底删除（连存档一起）· 释放 " + formatSize(storageRelease(g, true)));
             what.add(4);
+        }
+        // 【1.0.6】源安装包单独一项：删了不影响游戏，只是把那份 .cia 还给你
+        RomStore.SourceRec srcRec = groupSource(g);
+        if (srcRec != null) {
+            labels.add("删除源安装包 · 释放 " + formatSize(srcRec.size));
+            what.add(5);
         }
         if (labels.isEmpty()) {
             Toast.makeText(this, "这一项没有可删的内容", Toast.LENGTH_SHORT).show();
@@ -4763,6 +4784,13 @@ public class MainActivity extends Activity {
                 release = storageRelease(g, false);
                 body = "将删除这款游戏的本体、更新和 DLC；存档保留，以后重装可以接着玩。";
                 break;
+            case 5: {
+                RomStore.SourceRec r = groupSource(g);
+                release = r != null ? r.size : 0;
+                body = "将删除源安装包" + (r != null ? " " + r.name : "")
+                        + "。\n游戏已经装好，删掉不影响运行；以后要重装，把它放回来再装一次即可。";
+                break;
+            }
             default:
                 release = storageRelease(g, true);
                 body = "将删除这款游戏的全部内容，连存档一起。删掉后存档无法恢复。";
@@ -4784,6 +4812,23 @@ public class MainActivity extends Activity {
     private void doStorageDelete(TitleStore.Group g, int what) {
         boolean withSave = what == 4;
         long freed = 0;
+        // 【1.0.6】删源安装包：不动 title 目录，只删那份 .cia 并清记录
+        if (what == 5) {
+            for (TitleStore.Item it : g.items) {
+                long tid = parseTid(it.titleId);
+                RomStore.SourceRec r = RomStore.sourceFor(this, tid);
+                if (r == null) continue;
+                File f = new File(r.path);
+                if (f.delete()) freed += r.size;
+                RomStore.removeSource(this, tid);
+            }
+            Toast.makeText(this, freed > 0
+                            ? "源安装包已删除，释放 " + formatSize(freed)
+                            : "源包删不掉（可能被别的应用占用），请到文件管理器手动删",
+                    Toast.LENGTH_LONG).show();
+            refreshStorage();
+            return;
+        }
         java.util.List<TitleStore.Item> targets = new java.util.ArrayList<>();
         if (what == 3 || what == 4) targets.addAll(g.items);
         else if (what == 1) targets.add(g.update());
@@ -4824,6 +4869,38 @@ public class MainActivity extends Activity {
             if (withSave) n += i.saveBytes + i.extBytes;
         }
         return n;
+    }
+
+    /** 【1.0.6】这一组里任一项的源安装包记录（本体优先，其次更新 / DLC）。 */
+    private RomStore.SourceRec groupSource(TitleStore.Group g) {
+        for (TitleStore.Item it : g.items) {
+            RomStore.SourceRec r = RomStore.sourceFor(this, parseTid(it.titleId));
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    /** title id 是 16 位无符号十六进制，超过 Long.MAX 必须按无符号解析。 */
+    private static long parseTid(String hex16) {
+        try {
+            return Long.parseUnsignedLong(hex16, 16);
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    /** 【1.0.6】从 content 路径反推 title id（.../title/&lt;hi8&gt;/&lt;lo8&gt;/content/x.app）；不是返回 0。 */
+    private static long titleIdOfPath(String path) {
+        if (path == null) return 0;
+        int i = path.indexOf("/title/");
+        if (i < 0) return 0;
+        String[] seg = path.substring(i + 7).split("/");
+        if (seg.length < 2) return 0;
+        try {
+            return Long.parseUnsignedLong(seg[0] + seg[1], 16);
+        } catch (Throwable t) {
+            return 0L;
+        }
     }
 
     private void showSettings() {        if (homePage != null) homePage.setVisibility(android.view.View.GONE);
@@ -5814,7 +5891,10 @@ public class MainActivity extends Activity {
         } else if (requestCode == REQ_SEED_FILE) {
             importKeyFile(uri, false);
         } else if (requestCode == REQ_CIA_INSTALL) {
-            installCiaFromUri(uri);
+            // 【1.0.6】原来这里走的是 installCiaFromUri（拷进 cache 再装，装完不复核、
+            // 不清旧 content、不记源包）。统一到 prepare3dsCia → start3dsInstall 这条成熟链路，
+            // 才有装后复核、旧 content 清理和「源包可删」。
+            prepare3dsCia(uri, labelOfUri(uri), sizeOfUri(uri));
         } else if (requestCode == REQ_PS1_BIOS) {
             final String err = Ps1Bios.importFrom(getContentResolver(), uri);
             if (ps1BiosText != null) ps1BiosText.setText("PS1 BIOS：" + Ps1Bios.status());
@@ -5874,7 +5954,41 @@ public class MainActivity extends Activity {
      * 把选中的 CIA 拷进应用缓存，再交给内核安装。
      * SAF 给的是 content:// 流，而 InstallCIA 要真实路径，必须先落地一份。
      */
+    /** SAF uri 的文件大小；查不到返回 0，调用方当「未知」处理。 */
+    private long sizeOfUri(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getLong(0);
+        } catch (Throwable ignored) { }
+        return 0;
+    }
+
+    /**
+     * SAF uri 的「干净文件名」。某些 provider 的 display name 返回的是 docId
+     * （`primary:DualPane/roms/3ds/superland3d`），直接拿去当库内名字，
+     * 存储管理和库行里就会显示一长串内部路径。这里取末段并补扩展名。
+     */
+    private String labelOfUri(Uri uri) {
+        String n = displayName(uri);
+        if (n == null || n.trim().isEmpty()) return "game.cia";
+        int i = n.lastIndexOf('/');
+        if (i >= 0) n = n.substring(i + 1);
+        int j = n.lastIndexOf(':');
+        if (j >= 0) n = n.substring(j + 1);
+        n = n.trim();
+        if (n.isEmpty()) return "game.cia";
+        String low = n.toLowerCase();
+        if (!low.endsWith(".cia") && !low.endsWith(".cci") && !low.endsWith(".cxi")) n += ".cia";
+        return n;
+    }
+
+    /** 【1.0.6 起已不再从安装入口调用】保留仅为兼容旧调用点，实际统一走 prepare3dsCia。 */
     private void installCiaFromUri(Uri uri) {
+        prepare3dsCia(uri, labelOfUri(uri), sizeOfUri(uri));
+    }
+
+    /** 旧的「拷进 cache 再装」实现，暂留作参考，确认无引用后可整段删除。 */
+    private void installCiaFromUriLegacy(Uri uri) {
         final String name = displayName(uri);
 
         final android.widget.TextView msg = new android.widget.TextView(this);
@@ -7150,6 +7264,12 @@ public class MainActivity extends Activity {
                 return;
             }
 
+            // 【1.0.6】旧 content 清理：同一 title 装新版本时，旧版本 .app 的文件名（content ID）
+            // 与新的不同，会原地留在 content/ 里，用户看到的就是「装一次副本 +1」。
+            // 装前拍一份 mtime 快照，装成功后只删「装前就在、装后 mtime 没变」的 .app ——
+            // 本次写过的文件 mtime 一定变，不会误删；.tmd 一律不碰。
+            final File preContentDir = new File(pre.contentPath).getParentFile();
+            final Map<String, Long> preAppMtimes = snapshotAppMtimes(preContentDir);
             runOnUiThread(() -> msg.setText("正在写入虚拟 SD 卡（装成标题）…"));
             final long tInstall = System.currentTimeMillis();
             final int st = Emulator3DS.installCia(dst.getAbsolutePath(), (done, totalBytes) -> {
@@ -7180,6 +7300,23 @@ public class MainActivity extends Activity {
             final boolean baseInstall = ((fin.titleId >>> 32) & 0xFFFFFFFFL) == 0x00040000L;
             String deletedNote = "";
             if (okInstall) {
+                // 【1.0.6】清掉同一 title 下旧版本残留的 .app（只在装成功后做，失败一律不碰）
+                final File postDir = new File(fin.contentPath).getParentFile();
+                if (postDir != null && preContentDir != null
+                        && postDir.getAbsolutePath().equals(preContentDir.getAbsolutePath())) {
+                    final int stale = pruneStaleApps(postDir, preAppMtimes);
+                    if (stale > 0) {
+                        BootTrace.stage(this, "旧 content 清理：删掉 " + stale + " 个未被本次写入的 .app");
+                    }
+                } else if (postDir != null) {
+                    // DLC 的 .app 在 content/00000000/ 下，与装前预判目录不同：宁可不删
+                    BootTrace.stage(this, "旧 content 清理跳过（目录不一致）：预判 " + preContentDir
+                            + " 实际 " + postDir);
+                }
+                // 记源包：库内直读时源文件就是 dst；拷进 cache 的那种没有稳定路径，不记。
+                if (borrowed) {
+                    RomStore.saveSource(this, fin.titleId, dst.getAbsolutePath(), wantSize, label);
+                }
                 if (baseInstall) RomStore.saveTitleInstall(this, label, wantSize, fin.titleId, fin.contentPath);
                 // 之前按旧路线拷进内部 roms/ 的那份也清掉：装成标题后它只剩占地方。
                 File legacyDir = getExternalFilesDir("roms");
@@ -7201,15 +7338,17 @@ public class MainActivity extends Activity {
             }
 
             final String note = deletedNote;
+            final String srcNote = (okInstall && borrowed && !deleteSource)
+                    ? "\n源包 " + formatSize(wantSize) + " 没删，可在「设置 → 存储管理」删" : "";
             runOnUiThread(() -> {
                 try { dialog.dismiss(); } catch (Exception ignored) { }
                 if (okInstall && baseInstall) {
-                    Toast.makeText(this, "已装成标题，开始启动" + note, Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "已装成标题，开始启动" + srcNote + note, Toast.LENGTH_LONG).show();
                     pending3dsLabel = label;
                     loadRomFile(new File(fin.contentPath));
                 } else if (okInstall) {
                     Toast.makeText(this, "已装好更新包 / DLC（" + String.format("%016X", fin.titleId) + "）"
-                            + note + "\n回游戏库重新启动游戏即可生效。", Toast.LENGTH_LONG).show();
+                            + srcNote + note + "\n回游戏库重新启动游戏即可生效。", Toast.LENGTH_LONG).show();
                     refreshLibrary(true);
                 } else {
                     String text = Emulator3DS.installStatusText(st);
@@ -7285,6 +7424,33 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** 【1.0.6】装前快照：content 目录下每个 .app 的 mtime。目录不存在返回空表。 */
+    private static Map<String, Long> snapshotAppMtimes(File dir) {
+        Map<String, Long> m = new HashMap<>();
+        File[] kids = dir == null ? null : dir.listFiles();
+        if (kids == null) return m;
+        for (File k : kids) {
+            if (k.isFile() && k.getName().endsWith(".app")) m.put(k.getName(), k.lastModified());
+        }
+        return m;
+    }
+
+    /** 【1.0.6】装后清理：删「装前就在、装后 mtime 没变」的 .app，返回删掉的个数。 */
+    private static int pruneStaleApps(File dir, Map<String, Long> before) {
+        if (dir == null || before == null || before.isEmpty()) return 0;
+        File[] kids = dir.listFiles();
+        if (kids == null) return 0;
+        int n = 0;
+        for (File k : kids) {
+            if (!k.isFile() || !k.getName().endsWith(".app")) continue;
+            Long was = before.get(k.getName());
+            if (was == null) continue;                 // 本次新写的
+            if (k.lastModified() != was) continue;     // 本次覆盖过
+            if (k.delete()) n++;
+        }
+        return n;
+    }
+
     /** 从磁盘上的 .cia 直接装成标题（这个文件本身就是内核要的真实路径，省掉一次缓存拷贝）。 */
     private void start3dsInstallFromFile(File src, String label, boolean deleteSource) {
         final android.widget.TextView msg = new android.widget.TextView(this);
@@ -7325,6 +7491,9 @@ public class MainActivity extends Activity {
                 });
                 return;
             }
+            // 【1.0.6】同 start3dsInstall：装前拍快照，装成功后清旧 content
+            final File preContentDir = new File(pre.contentPath).getParentFile();
+            final Map<String, Long> preAppMtimes = snapshotAppMtimes(preContentDir);
             runOnUiThread(() -> msg.setText("正在写入虚拟 SD 卡（装成标题）…"));
             final long tFile = System.currentTimeMillis();
             final int st = Emulator3DS.installCia(src.getAbsolutePath(), (done, totalBytes) -> {
@@ -7332,16 +7501,36 @@ public class MainActivity extends Activity {
                 final int p = (int) (done * 1000 / totalBytes);
                 runOnUiThread(() -> bar.setProgress(p));
             });
+            // 【1.0.6】装完必须再查一次（补上 start3dsInstall 的同一处 P0）：装前解析时 tmd
+            // 还没落盘，content ID 只能取到 0，路径永远是 00000000.app；content ID 非 0 的
+            // CIA 在这条路线上同样会「进度条跑完却报失败」。以盘上事实为准。
+            final Emulator3DS.TitleInfo post = (st == 0)
+                    ? Emulator3DS.parseTitleInfo(Emulator3DS.installedContent(src.getAbsolutePath()))
+                    : null;
+            final Emulator3DS.TitleInfo fin = (post != null && post.contentPath != null
+                    && !post.contentPath.isEmpty()) ? post : pre;
             BootTrace.stage(this, "3ds-install(file) 返回 " + st + " 耗时 "
                     + (System.currentTimeMillis() - tFile) + "ms · "
-                    + Emulator3DS.installStatusText(st) + " · 目标 " + pre.contentPath
-                    + " · 落盘 " + new File(pre.contentPath).length() + "B");
-            final boolean ok = (st == 0) && new File(pre.contentPath).isFile();
+                    + Emulator3DS.installStatusText(st) + " · 目标 " + fin.contentPath
+                    + " · 落盘 " + new File(fin.contentPath).length() + "B");
+            final boolean ok = (st == 0) && new File(fin.contentPath).isFile();
             // 更新包 / DLC 不是游戏本体：不记成"上次"，也不自动启动，装完回库重启游戏生效
-            final boolean isBase = ((pre.titleId >>> 32) & 0xFFFFFFFFL) == 0x00040000L;
+            final boolean isBase = ((fin.titleId >>> 32) & 0xFFFFFFFFL) == 0x00040000L;
             String deletedNote = "";
             if (ok) {
-                if (isBase) RomStore.saveTitleInstall(this, label, src.length(), pre.titleId, pre.contentPath);
+                final File postDir = new File(fin.contentPath).getParentFile();
+                if (postDir != null && preContentDir != null
+                        && postDir.getAbsolutePath().equals(preContentDir.getAbsolutePath())) {
+                    final int stale = pruneStaleApps(postDir, preAppMtimes);
+                    if (stale > 0) {
+                        BootTrace.stage(this, "旧 content 清理：删掉 " + stale + " 个未被本次写入的 .app");
+                    }
+                } else if (postDir != null) {
+                    BootTrace.stage(this, "旧 content 清理跳过（目录不一致）：预判 " + preContentDir
+                            + " 实际 " + postDir);
+                }
+                RomStore.saveSource(this, fin.titleId, src.getAbsolutePath(), src.length(), label);
+                if (isBase) RomStore.saveTitleInstall(this, label, src.length(), fin.titleId, fin.contentPath);
                 if (deleteSource) {
                     boolean gone = false;
                     try {
@@ -7354,14 +7543,16 @@ public class MainActivity extends Activity {
                 }
             }
             final String note = deletedNote;
+            final String srcNote = (ok && !deleteSource)
+                    ? "\n源包 " + formatSize(src.length()) + " 没删，可在「设置 → 存储管理」删" : "";
             runOnUiThread(() -> {
                 try { dialog.dismiss(); } catch (Exception ignored) { }
                 if (ok && isBase) {
-                    Toast.makeText(this, "已装成标题，开始启动" + note, Toast.LENGTH_LONG).show();
-                    load3dsDirect(new File(pre.contentPath), label);
+                    Toast.makeText(this, "已装成标题，开始启动" + srcNote + note, Toast.LENGTH_LONG).show();
+                    load3dsDirect(new File(fin.contentPath), label);
                 } else if (ok) {
-                    Toast.makeText(this, "已装好更新包 / DLC（" + String.format("%016X", pre.titleId) + "）"
-                            + note + "\n回游戏库重新启动游戏即可生效。", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "已装好更新包 / DLC（" + String.format("%016X", fin.titleId) + "）"
+                            + srcNote + note + "\n回游戏库重新启动游戏即可生效。", Toast.LENGTH_LONG).show();
                     refreshLibrary(true);
                 } else {
                     String text = Emulator3DS.installStatusText(st);
