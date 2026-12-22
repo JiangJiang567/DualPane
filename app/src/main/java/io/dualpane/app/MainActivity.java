@@ -663,6 +663,15 @@ public class MainActivity extends Activity {
         row4.addView(button(R.drawable.ic_dp_key, "导入种子库", v -> pickSeedFile()));
         sec_adv.addView(row4);
 
+        // 【1.0.7 #221】这一行解释"为什么不内置"：新用户最容易问"你们是不是没带密钥所以跑不了"。
+        TextView keyHint = new TextView(this);
+        keyHint.setText("aes_keys.txt 由你自己主机的 boot9.bin 生成，程序不内置任何密钥；"
+                + "加密 .cia 需要它，未加密 .3ds / .cci / decrypted .cia 不需要。");
+        keyHint.setTextColor(UI_MUTED);
+        keyHint.setTextSize(11.5f);
+        keyHint.setPadding(dp(6), dp(4), dp(6), 0);
+        sec_adv.addView(keyHint);
+
         // 崩溃记录：Android 11 之后 Android/data 用文件管理器进不去，改成应用内导出到「下载」
         LinearLayout row5 = new LinearLayout(this);
         row5.setOrientation(LinearLayout.HORIZONTAL);
@@ -1054,6 +1063,15 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         box.addView(head);
 
+        // 【1.0.7 #221】密钥放在最上面：这条是"能不能跑起来"的前提，藏在底部要滚才看得到等于没说。
+        TextView keyTip = new TextView(this);
+        keyTip.setText("装加密 .cia / 跑加密游戏要密钥：设置页开「高级设置」→「导入密钥」，"
+                + "选自己主机的 aes_keys.txt。未加密 .3ds / .cci 不用管这条。");
+        keyTip.setTextColor(UI_ACCENT);
+        keyTip.setTextSize(12f);
+        keyTip.setPadding(0, dp(6), 0, 0);
+        box.addView(keyTip);
+
         // 2×2 平铺：横屏一屏看完，不用滚。
         box.addView(guideRow(
                 guideStep("1", "先放游戏",
@@ -1076,7 +1094,7 @@ public class MainActivity extends Activity {
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setGravity(Gravity.CENTER_VERTICAL);
-        bottom.setPadding(0, dp(10), 0, 0);
+        bottom.setPadding(dp(28), dp(10), dp(28), dp(12));
 
         final android.widget.CheckBox cb = new android.widget.CheckBox(this);
         cb.setText("下次不再提示");
@@ -1093,15 +1111,28 @@ public class MainActivity extends Activity {
             }
             dlg.dismiss();
         }));
-        box.addView(bottom);
+        // 【1.0.7 #221】加密钥说明后内容变高，横屏 360dp 装不下、底部「知道了」会被裁掉。
+        // 结构改成「可滚内容区 + 固定底部条」，窗口高度取屏高的 88%，按钮永远点得到。
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(UI_BG);
 
-        dlg.setContentView(box);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(box, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
+        root.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(bottom, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        dlg.setContentView(root);
         android.view.Window w = dlg.getWindow();
         if (w != null) {
             w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(UI_BG));
             android.view.WindowManager.LayoutParams lp = w.getAttributes();
             lp.width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.72f);
-            lp.height = android.view.WindowManager.LayoutParams.WRAP_CONTENT;
+            lp.height = Math.round(getResources().getDisplayMetrics().heightPixels * 0.94f);
             lp.gravity = Gravity.CENTER;
             w.setAttributes(lp);
         }
@@ -7084,8 +7115,8 @@ public class MainActivity extends Activity {
             if (secureMissing && noKeys) {
                 return "安装中断：这份 .cia 是零售加密版，内容需要 Secure1/Secure2 密钥才能解开，"
                         + "而本机还没导入密钥。\n\n"
-                        + "三条出路：① 换未加密（decrypted）的 .cia；② 点主页「导入密钥」选你自己主机的 "
-                        + "aes_keys.txt（boot9 生成），再装一次；③ 直接用 .3ds / .cci 镜像跑，这条路不需要密钥。";
+                        + "三条出路：① 换未加密（decrypted）的 .cia；② 设置页开「高级设置」→「高级」组里「导入密钥」"
+                        + "选你自己主机的 aes_keys.txt（boot9 生成），再装一次；③ 直接用 .3ds / .cci 镜像跑，这条路不需要密钥。";
             }
             java.util.regex.Matcher m = java.util.regex.Pattern
                     .compile("aborted with error code ([0-9a-fA-F]{8})").matcher(tail);
@@ -7101,7 +7132,8 @@ public class MainActivity extends Activity {
     private String missingKeysNote() {
         return aesKeysPresent() ? ""
                 : "\n\n提示：本机还没导入 3DS 密钥。加密的零售 .cia 缺密钥会装到一半失败——"
-                + "真要装，先在主页点「导入密钥」选自己的 aes_keys.txt；未加密（decrypted）的 .cia 不受影响。";
+                + "真要装，先在设置页开「高级设置」，到「高级」组里点「导入密钥」选自己的 aes_keys.txt；"
+                + "未加密（decrypted）的 .cia 不受影响。";
     }
 
     /**
