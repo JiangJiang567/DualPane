@@ -149,6 +149,8 @@ DualPane 原本只想解决双屏掌机分投。后来发现推流通道本身�
 
 **直接 clone 就 `assembleRelease` 会得到一个装上去就 `UnsatisfiedLinkError` 的包**——仓库里没有 `.so`，这是 1.0.2 起为瘦身刻意为之。完整四步和 9 个必需库名见 [docs/BUILD.md](docs/BUILD.md)。
 
+不想自己编 3DS 内核的，那两版 `.so`（`libdualpane3ds.so` / `libdualpane3ds_vk.so`）可从 [Releases](https://github.com/JiangJiang567/DualPane/releases) 的 `core-so.zip` 直接取，解压进 `app/src/main/jniLibs/arm64-v8a/`；其余 7 个库仍要按 BUILD.md 编。3DS 内核源码在 [azahar-dualpane](https://github.com/JiangJiang567/azahar-dualpane)（GPL-3.0），可自行改、自行编。
+
 环境：JDK 17、Android SDK 34、NDK `26.3.11579264`、CMake ≥ 3.25、Gradle 8.5。
 
 仓库不含任何 keystore。自建时在 `gradle.properties` 填自己的签名：
@@ -166,7 +168,7 @@ DUALPANE_KEY_PASSWORD=...
 
 - **ROM**：一个都没有。仓库不含任何游戏镜像。
 - **BIOS**：PS1 需要，放 `files/ps1`。
-- **3DS 密钥**：`boot9.bin` → `aes_keys.txt`，由你自己从自己的机器导出。
+- **3DS 密钥**：`boot9.bin` → `aes_keys.txt`，由你自己从自己的机器导出。内核按 `ENABLE_BUILTIN_KEYBLOB=OFF` 构建，**仓库和安装包里都不含任何密钥表**；没有这份文件，加密游戏与 CIA 安装会直接报缺密钥。
 - **NDS 金手指**：`usrcheat.dat` 自行放入。
 
 ## 已知限制
