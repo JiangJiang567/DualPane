@@ -4,7 +4,7 @@
 
 DualPane 不做"把两块屏塞进一块屏幕"的压缩，而是把两块屏真正分开摆：**上屏留在主机**（画面主体，本地出画、不走网络、没有延迟），**下屏推给身边第二台设备**（平板、旧手机、笔记本，浏览器打开一个地址就行）。画面、触摸、按键、存档都跟着走。
 
-**1.0.6** ｜ Android 7.0（API 24）及以上 ｜ 仅 `arm64-v8a` ｜ GPL-3.0
+**1.0.8** ｜ Android 7.0（API 24）及以上 ｜ 仅 `arm64-v8a` ｜ GPL-3.0
 
 <img src="docs/screenshots/nds-host-dual.png" width="880">
 
@@ -155,7 +155,7 @@ DualPane 原本只想解决双屏掌机分投。后来发现推流通道本身�
 
 ```powershell
 pwsh tools/fetch-core.ps1                 # 取最新版，已存在则跳过
-pwsh tools/fetch-core.ps1 -Tag v1.0.7 -Force
+pwsh tools/fetch-core.ps1 -Tag v1.0.8 -Force
 ```
 
 环境：JDK 17、Android SDK 34、NDK `26.3.11579264`、CMake ≥ 3.25、Gradle 8.5。
