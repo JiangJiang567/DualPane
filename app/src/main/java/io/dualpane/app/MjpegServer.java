@@ -92,6 +92,17 @@ public final class MjpegServer {
     private volatile int viewH;
     private volatile long viewAt;
     /**
+     * 【1.0.9 / #246】按副屏分别记视口：cid → {物理宽, 物理高, 更新秒}。
+     *
+     * 老写法只有一个全局 viewW，多台副屏尺寸不同时「最后上报者通吃」——1080 宽的手机后上报，
+     * 2560 宽的平板就跟着变糊。现在每台各记一份，编码时取「订阅这块屏的在线副屏里最大宽度」，
+     * 小屏不再把大屏拖下水。按 cid 记账而不是按连接：同一台副屏刷新页面后账还能接着用。
+     */
+    private final java.util.concurrent.ConcurrentHashMap<String, int[]> clientView
+            = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 记账表上限，防页面反复刷新把表撑大（超了按最久未更新淘汰）。 */
+    private static final int CLIENT_VIEW_MAX = 16;
+    /**
      * 【0.1.216】WiFi 下的放大像素上限收到 480k：400×240 最多放大到 2 倍（800×480）。
      *
      * 以前是 900k，也就是允许 3 倍（1200×720）。3DS 上屏 400×240 放大 3 倍后单帧要压
@@ -973,7 +984,7 @@ public final class MjpegServer {
                         diagSkip.incrementAndGet();
                         continue;
                     }
-                    latestBySid.put(sid, compressForStream(bmp));
+                    latestBySid.put(sid, compressForStream(bmp, sid));
                     diagFrameAt.put(sid, nowSid);
                     if (same) {
                         // keepAlive 重发：像素没变，prev 已经就是这帧，不用换缓冲
@@ -1056,7 +1067,7 @@ public final class MjpegServer {
     }
 
     /** MJPEG 专用：按副屏上报的像素宽选放大倍数，平滑放大后再压 JPEG。 */
-    private byte[] compressForStream(android.graphics.Bitmap bmp) {
+    private byte[] compressForStream(android.graphics.Bitmap bmp, String sid) {
         int w = bmp.getWidth();
         int h = bmp.getHeight();
         // T10-1：sendScale=1 时主机只发原生帧，放大交给副屏
@@ -1064,7 +1075,7 @@ public final class MjpegServer {
             lastScale = 1;   // 【0.1.217】perf 里要如实显示「没放大」，别留着上次的值误导排查
             return compress(bmp);
         }
-        int s = pickScale(w, h);
+        int s = pickScale(w, h, sid);
         lastScale = s;
         // 宽屏 3DS 的上屏是 800×240，本身已经够大，再放大只是白烧带宽
         if (s <= 1 || w > 640) return compress(bmp);
@@ -1088,7 +1099,15 @@ public final class MjpegServer {
      * 没上报（或上报过期）时退回默认 2 倍，保持 lib14 的表现。
      */
     private int pickScale(int w, int h) {
-        int tw = viewW;
+        return pickScale(w, h, null);
+    }
+
+    /**
+     * 【1.0.9 / #246】带 sid 的版本：按「订阅这块屏的副屏」里最大的目标宽度选倍数。
+     * sid 为 null（诊断/兼容路径）时仍按全局最近一次上报，行为与老版本一致。
+     */
+    private int pickScale(int w, int h, String sid) {
+        int tw = (sid == null) ? viewW : targetWidthFor(sid);
         // 上报只在打开/转屏/切模式时发生，不设过期——过期退回 2 倍会让大屏莫名其妙变糊
         if (tw <= 0) return MJPEG_UPSCALE;
         int s = (int) Math.ceil(tw / (double) w);
@@ -2050,15 +2069,70 @@ public final class MjpegServer {
             viewW = Math.min(w, 3840);
             viewH = Math.min(h, 2160);
             viewAt = System.currentTimeMillis();
+            // 【1.0.9 / #246】再按副屏记一份。cid 是副屏页面自己的标识（同 cid+sid 只留最新一条流），
+            // 老页面不带 cid 时退回用 sid 当键——总之不写进全局账就不算数。
+            String cid = queryParam(path, "cid");
+            if (cid == null || cid.isEmpty()) cid = queryParam(path, "sid");
+            if (cid != null && !cid.isEmpty()) {
+                int nowSec = (int) Math.min(Integer.MAX_VALUE / 2, SystemClock.elapsedRealtime() / 1000);
+                clientView.put(cid, new int[]{viewW, viewH, nowSec});
+                if (clientView.size() > CLIENT_VIEW_MAX) evictStaleView();
+            }
         } catch (NumberFormatException ignored) {
         }
     }
 
+    /** 记账表超限时按「最久没更新」淘汰一台，绝不整表清空（清空会让在线副屏一起退化）。 */
+    private void evictStaleView() {
+        String oldestKey = null;
+        int oldestAt = Integer.MAX_VALUE;
+        for (java.util.Map.Entry<String, int[]> e : clientView.entrySet()) {
+            int at = e.getValue()[2];
+            if (at < oldestAt) {
+                oldestAt = at;
+                oldestKey = e.getKey();
+            }
+        }
+        if (oldestKey != null) clientView.remove(oldestKey);
+    }
+
+    /**
+     * 【1.0.9 / #246】这块屏现在按多大编码：取「订阅它、且当前在线」的副屏里最大的目标宽度。
+     *
+     * 为什么取最大而不是最小：多出来的像素只是多一点带宽，副屏自己会按容器再缩；
+     * 反过来取最小，平板就得跟着手机一起变糊——那正是老写法的毛病。
+     * 没有在线副屏报过视口时退回全局最近一次上报（等于老行为，不会更差）。
+     */
+    private int targetWidthFor(String sid) {
+        int max = 0;
+        try {
+            for (Conn c : conns) {
+                if (c.cid == null || c.cid.isEmpty()) continue;
+                String cs = c.sid;
+                if (cs != null && !cs.isEmpty() && !"both".equals(cs)
+                        && sid != null && !sid.isEmpty() && !cs.equals(sid)) continue;
+                int[] v = clientView.get(c.cid);
+                if (v != null && v[0] > max) max = v[0];
+            }
+        } catch (Throwable ignored) {
+        }
+        return max > 0 ? max : viewW;
+    }
+
     private String viewportJson() {
+        // 【1.0.9 / #246】把每台副屏各自的视口一并回给页面，多屏联调时不用再猜「谁把倍数带跑了」
+        StringBuilder dv = new StringBuilder();
+        for (java.util.Map.Entry<String, int[]> e : clientView.entrySet()) {
+            if (dv.length() > 0) dv.append(',');
+            dv.append('"').append(e.getKey().replace("\"", "")).append("\":\"")
+                    .append(e.getValue()[0]).append('x').append(e.getValue()[1]).append('"');
+        }
         return "{\"ok\":true,\"viewW\":" + viewW + ",\"viewH\":" + viewH
                 + ",\"scale\":" + pickScale(400, 240)
                 + ",\"fps\":" + fps + ",\"q\":" + quality()
-                + ",\"wire\":" + wiredPeer + "}";
+                + ",\"wire\":" + wiredPeer
+                + ",\"clients\":" + clientView.size()
+                + ",\"views\":{" + dv + "}}";
     }
 
     /**
@@ -2904,7 +2978,7 @@ public final class MjpegServer {
         if (f == null && core != null && core.isReady()) {
             try {
                 android.graphics.Bitmap b = core.frame(sid);
-                if (b != null) f = compressForStream(b);
+                if (b != null) f = compressForStream(b, sid);
             } catch (Throwable ignored) {
             }
         }

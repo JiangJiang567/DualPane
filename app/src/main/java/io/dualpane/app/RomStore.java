@@ -405,6 +405,45 @@ final class RomStore {
         }
     }
 
+    // ---- 3DS 标题类型与「试过能跑」白名单 ----
+
+    /**
+     * title id 高位分类：0 = 本体或未知（放行）、1 = 更新包、2 = 追加内容（DLC）、3 = 系统标题。
+     *
+     * 判据只有一个：CIA 的 TMD 里那个 8 字节 title id。文件名、目录名都不算数——
+     * 汉化整合包常把本体内容重新打成 0004000E / 0004008C 的 id，光看名字必然误判。
+     */
+    static int titleKind(long tid) {
+        if (tid == 0) return 0;
+        int hi = (int) (tid >>> 32);
+        if (hi == 0x00040000) return 0;
+        if (hi == 0x0004000E) return 1;
+        if (hi == 0x0004008C) return 2;
+        return 3;
+    }
+
+    private static final String KEY_3DS_RUNNABLE = "3ds_runnable";
+
+    /**
+     * 白名单：表头判成补丁/DLC，但用户点「直接运行试试」确实载入成功过的那种。
+     *
+     * 这是「宁可放过」的兜底：静态判据永远猜不到汉化组怎么打包，
+     * 真跑起来一次就永久回到游戏列表，比任何启发式都硬。
+     */
+    static boolean isRunnableTitle(Context context, long tid) {
+        if (context == null || tid == 0) return false;
+        return prefs(context).getStringSet(KEY_3DS_RUNNABLE, java.util.Collections.emptySet())
+                .contains(String.format(java.util.Locale.ROOT, "%016x", tid));
+    }
+
+    static void markRunnableTitle(Context context, long tid) {
+        if (context == null || tid == 0) return;
+        java.util.Set<String> cur = new java.util.HashSet<>(
+                prefs(context).getStringSet(KEY_3DS_RUNNABLE, java.util.Collections.emptySet()));
+        if (!cur.add(String.format(java.util.Locale.ROOT, "%016x", tid))) return;
+        prefs(context).edit().putStringSet(KEY_3DS_RUNNABLE, cur).apply();
+    }
+
     private static long be32(byte[] b, int off) {
         return ((b[off] & 0xFFL) << 24) | ((b[off + 1] & 0xFFL) << 16)
                 | ((b[off + 2] & 0xFFL) << 8) | (b[off + 3] & 0xFFL);

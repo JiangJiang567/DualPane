@@ -20,6 +20,8 @@ final class RomEntry {
     long lastPlayed;     // 0 = 没玩过
     boolean favorite;
     boolean missing;     // 上次扫描还在，这次没找到
+    long titleId;        // 3DS .cia 解析出的 title id；0 = 没解析/不是 3DS
+    int titleKind;       // 0 本体或未知、1 更新包、2 DLC、3 系统标题（见 RomStore.titleKind）
 
     String key() {
         return path != null ? "p:" + path : "u:" + uri;

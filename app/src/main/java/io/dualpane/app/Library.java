@@ -35,6 +35,7 @@ final class Library {
     static final String DIR_NAME = "DualPane";
     private static final String PREFS = "dualpane_library";
     private static final String KEY_ROOT = "root_path";
+    private static final String KEY_SHOW_EXTRAS = "show_3ds_extras";
     private static final String JSON_NAME = "library.json";
     private static final int SCAN_MAX_DEPTH = 4;
     /** 超过这个大小不算 CRC（NDS/3DS 动辄几百 MB~几 GB，逐字节扫会卡死） */
@@ -68,6 +69,36 @@ final class Library {
      * 否则库里会一直挂着一条永远点不开的假条目。
      */
     private final java.util.Set<String> suppressedPaths = new java.util.HashSet<>();
+    /** 同 suppressedPaths，但针对 SAF 条目（uri 条目没有 path）。 */
+    private final java.util.Set<String> suppressedUris = new java.util.HashSet<>();
+
+    /**
+     * 【1.0.10】3DS .cia 里被判成补丁（0004000E）/ DLC（0004008C）/ 系统标题的条目。
+     *
+     * 不进主列表（它们不是能直接启动的游戏），但**不是删除**：库底部的
+     * 「已隐藏 N 个补丁 / DLC」点开还能看到、还能点（里面仍有「直接运行试试」）。
+     */
+    private final java.util.List<RomEntry> hiddenExtras = new java.util.ArrayList<>();
+    /** 本次扫描的「显示补丁 / DLC」开关快照。 */
+    private boolean showExtrasNow;
+
+    /** 「显示补丁与 DLC」开关：默认关 = 库里只列可运行的本体。 */
+    static boolean show3dsExtras(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SHOW_EXTRAS, false);
+    }
+
+    static void setShow3dsExtras(Context c, boolean on) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_SHOW_EXTRAS, on).apply();
+    }
+
+    /** 供 UI 取快照：扫描在后台线程写，别把内部 list 直接交出去（会踩并发修改）。 */
+    java.util.List<RomEntry> hiddenExtras() {
+        synchronized (hiddenExtras) {
+            return new java.util.ArrayList<>(hiddenExtras);
+        }
+    }
 
     void requestCancel() {
         cancelRequested = true;
@@ -174,6 +205,12 @@ final class Library {
         }
         LinkedHashMap<String, RomEntry> next = new LinkedHashMap<>();
         suppressedPaths.clear();
+        suppressedUris.clear();
+        synchronized (hiddenExtras) {
+            hiddenExtras.clear();
+        }
+        // 开关一次扫描只读一次：扫描里每个 .cia 都去读 prefs 没必要
+        showExtrasNow = show3dsExtras(app);
         lastScanHadAllFiles = hasAllFiles();
         // 【F1】没指定根 + 没权限 → root() 必然回落应用目录，这一趟扫描看不到 /sdcard/DualPane
         lastRootFallback = (rootPath == null || rootPath.isEmpty()) && !lastScanHadAllFiles;
@@ -200,6 +237,17 @@ final class Library {
                 if (d == null) continue;
                 r.system = d.id;
                 r.romId = fallbackId(r.name, r.size);
+                int ek = extraKindOf(r);
+                if (ek > 0) {
+                    r.titleKind = ek;
+                    if (!showExtrasNow) {
+                        synchronized (hiddenExtras) {
+                            hiddenExtras.add(r);
+                        }
+                        suppressedUris.add(r.uri);
+                        continue;
+                    }
+                }
                 next.put(r.key(), r);
             }
         }
@@ -220,6 +268,9 @@ final class Library {
                 continue;
             }
             if (!seenBase.add(t.titleId)) continue;
+            // 【1.0.10】装好的 content 已经不在了（清过缓存 / 装坏了）：这行进库只会是一句
+            // 「文件不见了」，点开什么都做不了。不进库，记录留给 pruneTitleRecords 收。
+            if (t.contentPath == null || !new File(t.contentPath).isFile()) continue;
             RomEntry r = new RomEntry();
             r.path = t.contentPath;
             r.name = t.name;
@@ -267,6 +318,13 @@ final class Library {
         for (RomEntry old : map.values()) {
             if (next.containsKey(old.key())) continue;
             if (old.path != null && suppressedPaths.contains(old.path)) continue; // 被 .cue 接管，直接丢
+            if (old.uri != null && suppressedUris.contains(old.uri)) continue;    // 被补丁/DLC 过滤，直接丢
+            // 【1.0.10】3DS .cia 源包丢了就直接丢条目：它只是安装介质，装好的那份在
+            // 「已装标题」那行走；没装的，文件都不在了留着也点不开，只会变成一条「文件不见了」。
+            if (SystemDef.MODE_3DS.equals(old.system) && old.name != null
+                    && old.name.toLowerCase(Locale.ROOT).endsWith(".cia")) {
+                continue;
+            }
             // 【F1】这一趟没扫到真正的受管根（缺权限回落了应用目录），
             // "上次有这次没有"是假象：条目原样留着、不标 missing，授权后重扫自愈。
             if (lastRootFallback) {
@@ -294,8 +352,34 @@ final class Library {
         return e.path.startsWith(r) || (!legacy.isEmpty() && e.path.startsWith(legacy));
     }
 
+    /**
+     * 【1.0.10】3DS .cia 是不是补丁 / DLC / 系统标题（返回 RomStore.titleKind 的 1/2/3）。
+     *
+     * 只判 .cia：补丁包只有 cia 形态，.3ds/.cci 本身是完整镜像，对它们做判定纯属增加误伤面。
+     * 解析失败、拿不到 title id、或用户之前试过确实能跑 → 返回 0（放行）。
+     */
+    private int extraKindOf(RomEntry e) {
+        if (e == null || !SystemDef.MODE_3DS.equals(e.system)) return 0;
+        String n = e.name == null ? "" : e.name.toLowerCase(Locale.ROOT);
+        if (!n.endsWith(".cia")) return 0;
+        long tid = 0;
+        try {
+            if (e.path != null) tid = RomStore.titleIdFromCia(new File(e.path));
+            else if (e.uri != null) tid = RomStore.titleIdFromCiaUri(app, Uri.parse(e.uri));
+        } catch (Throwable ignored) {
+            return 0;   // 读不动就当不认识，绝不吞条目
+        }
+        if (tid == 0) return 0;
+        e.titleId = tid;
+        int kind = RomStore.titleKind(tid);
+        if (kind == 0) return 0;
+        if (RomStore.isRunnableTitle(app, tid)) return 0;   // 用户试过能跑，别再藏
+        return kind;
+    }
+
     private void walk(File dir, LinkedHashMap<String, RomEntry> out, int depth) {
         if (depth > SCAN_MAX_DEPTH || dir == null || cancelRequested) return;
+
         File[] kids = dir.listFiles();
         if (kids == null) {
             // 【F1】目录存在却列不出来（属主不是当前 uid / FUSE 拒绝）。
@@ -335,6 +419,19 @@ final class Library {
             e.size = f.length();
             e.mtime = f.lastModified();
             e.system = d.id;
+            // 【1.0.10】3DS 的补丁 / DLC 源包不进主列表：判据是 CIA 自己的 title id。
+            // 拿不到 title id（解析不动 / 不是 .cia）一律放行，宁可多显示一个也不吞条目。
+            int extraKind = extraKindOf(e);
+            if (extraKind > 0) {
+                e.titleKind = extraKind;
+                if (!showExtrasNow) {
+                    synchronized (hiddenExtras) {
+                        hiddenExtras.add(e);
+                    }
+                    suppressedPaths.add(e.path);   // 别让下一轮把它当「文件不见了」
+                    continue;
+                }
+            }
             RomEntry old = map.get(e.key());
             if (old != null && old.size == e.size && old.mtime == e.mtime && old.romId != null) {
                 e.romId = old.romId;

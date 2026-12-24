@@ -327,6 +327,24 @@ public class MainActivity extends Activity {
         rowStore.addView(button(R.drawable.ic_dp_chip, "PS1 BIOS", v -> pickPs1Bios()));
         sec_game.addView(rowStore);
 
+        // 【1.0.10】3DS 补丁 / DLC 默认不进游戏列表（它们不是能直接启动的游戏）。
+        // 想全看见就打开这个开关，重扫一次即生效；关掉后折叠到 3DS 页底部那行入口。
+        LinearLayout rowExtras = new LinearLayout(this);
+        rowExtras.setOrientation(LinearLayout.HORIZONTAL);
+        rowExtras.setGravity(Gravity.CENTER);
+        rowExtras.setPadding(0, dp(10), 0, 0);
+        rowExtras.addView(button(R.drawable.ic_dp_chip, extrasBtnText(), v -> {
+            boolean on = !Library.show3dsExtras(this);
+            Library.setShow3dsExtras(this, on);
+            ((Button) v).setText(iconLabel(R.drawable.ic_dp_chip, extrasBtnText(), UI_ACCENT, 14));
+            Toast.makeText(this, on
+                            ? "补丁 / DLC 会直接列在游戏库里"
+                            : "补丁 / DLC 折叠到 3DS 页底部「已隐藏」那行",
+                    Toast.LENGTH_SHORT).show();
+            refreshLibrary(true);
+        }));
+        sec_game.addView(rowExtras);
+
         // 【0.1.305】PS1 BIOS 状态：没 BIOS 也照样能跑（HLE 兜底），但要让人知道现在走的是哪条
         ps1BiosText = new TextView(this);
         ps1BiosText.setTextColor(Color.parseColor("#8FA3B0"));
@@ -3630,6 +3648,12 @@ public class MainActivity extends Activity {
                 rendered = true;
             }
         }
+        // 【1.0.10】3DS 二级页：被折叠掉的补丁 / DLC 有多少，得让用户看得见、点得开。
+        // 静默隐藏是误杀——汉化整合包被打成更新包 id 的那种，用户连找都找不到。
+        if (rendered && libSystem != null && SystemDef.MODE_3DS.equals(libSystem)
+                && library != null && !library.hiddenExtras().isEmpty()) {
+            libraryList.addView(hiddenExtrasRow(library.hiddenExtras().size()));
+        }
         // 记住的机种在重扫后没了（ROM 被删/搬走）：退回顶层，别给一片空白
         if (!rendered && libSystem != null) {
             libSystem = null;
@@ -4149,7 +4173,12 @@ public class MainActivity extends Activity {
                     ? " · 已装 · 源包 " + formatSize(sr.size) + " 可删（存储管理）"
                     : " · 已装";
         }
-        info.setText((d == null ? "未分类" : d.tag) + " · " + formatSize(e.size)
+        // 【1.0.10】开关打开时补丁/DLC 也会列出来，必须在行上标明类型，
+        // 否则用户看到「某补丁.cia」和游戏并排，以为它也能直接启动。
+        String kindTag = e.titleKind == 1 ? "更新包（汉化/补丁） · "
+                : e.titleKind == 2 ? "DLC · "
+                : e.titleKind == 3 ? "系统标题 · " : "";
+        info.setText(kindTag + (d == null ? "未分类" : d.tag) + " · " + formatSize(e.size)
                 + " · " + (d == null ? "认不出机种" : d.modeText()) + instTag);
         info.setTextColor(Color.parseColor("#8AFFFFFF"));
         info.setTextSize(12f);
@@ -4162,6 +4191,63 @@ public class MainActivity extends Activity {
             return true;
         });
         return row;
+    }
+
+    /**
+     * 【1.0.10】折叠行：库里被滤掉的补丁 / DLC 有多少。
+     *
+     * 点开的是**同一批条目**（Library.hiddenExtras），不是另一套数据——
+     * 条目本身还在，只是不进主列表，所以「文件不见了」那种假象不会出现。
+     */
+    private android.view.View hiddenExtrasRow(final int n) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor("#141618"));
+        bg.setStroke(dp(1), Color.parseColor("#3A4652"));
+        bg.setCornerRadius(dp(8));
+        row.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(10), 0, dp(4));
+        row.setLayoutParams(lp);
+
+        TextView name = new TextView(this);
+        name.setText("已隐藏 " + n + " 个补丁 / DLC · 点开看");
+        name.setTextColor(Color.parseColor("#CCD9E6"));
+        name.setTextSize(15f);
+        row.addView(name);
+
+        TextView info = new TextView(this);
+        info.setText("不是游戏本体，装好后从本体启动生效");
+        info.setTextColor(Color.parseColor("#7F8A94"));
+        info.setTextSize(12f);
+        info.setPadding(0, dp(3), 0, 0);
+        row.addView(info);
+
+        row.setOnClickListener(v -> showHiddenExtrasDialog());
+        return row;
+    }
+
+    /** 【1.0.10】折叠区：每条都能点，点进去仍走原来的提示（里面还有「直接运行试试」）。 */
+    private void showHiddenExtrasDialog() {
+        if (library == null) return;
+        final java.util.List<RomEntry> list = new java.util.ArrayList<>(library.hiddenExtras());
+        if (list.isEmpty()) return;
+        final String[] labels = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            RomEntry e = list.get(i);
+            String kind = e.titleKind == 1 ? "更新包（汉化/补丁）"
+                    : e.titleKind == 2 ? "DLC" : "系统标题";
+            labels[i] = e.name + "\n" + kind + " · " + formatSize(e.size);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("补丁 / DLC（" + list.size() + "）· 点一条可安装或直跑")
+                .setItems(labels, (d, w) -> openEntry(list.get(w)))
+                .setPositiveButton("关", null)
+                .show();
     }
 
     /** 开一条库条目：能跑的按原路径载入，没接入的给明确提示，不静默失败。 */
@@ -4225,7 +4311,16 @@ public class MainActivity extends Activity {
 
     /** 主机 native 路径（0.1.230 起 NES / GBA / GB / GBC / SFC 共用）。 */
     private void proceedNative(RomEntry e, SystemDef d) {
-        library.markPlayed(e);
+        // 【1.0.10】先判 3DS 补丁 / DLC：点开它只会弹「不能单独运行」，
+        // 不能顺手记成「上次玩」——记了主页就顶着「继续：XX补丁」，一点只弹拦截。
+        // （折叠区让补丁变得容易点到，这个顺序问题必须提前解决）
+        boolean nonBaseCia = false;
+        if (e.path != null) {
+            File probe = new File(e.path);
+            String pn = probe.getName().toLowerCase(java.util.Locale.ROOT);
+            nonBaseCia = pn.endsWith(".cia") && classify3dsTitle(RomStore.titleIdFromCia(probe)) != 0;
+        }
+        if (!nonBaseCia) library.markPlayed(e);
         // 记住身份：存档槽按 (机种, romId) 分目录，和副屏走的是同一套
         curSys = d.id;
         curRomId = e.romId == null ? "" : e.romId;
@@ -4239,9 +4334,7 @@ public class MainActivity extends Activity {
             }
             // 【e11】装成标题的条目：文件是 content/00000000.app，名字得用游戏名，
             // 否则主页「上次」会变成「00000000.app」。
-            // 【0.1.273】补丁/DLC 不记「上次」：记了主页就顶着「继续：XX补丁…」，一点只弹拦截。
-            boolean nonBaseCia = f.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".cia")
-                    && classify3dsTitle(RomStore.titleIdFromCia(f)) != 0;
+            // 【0.1.273】补丁/DLC 不记「上次」（判据见上面 nonBaseCia）
             if (!nonBaseCia) RomStore.saveLocalRom(this, f, is3dsTitlePath(f) ? e.name : null);
             loadRomFile(f);
         } else if (e.uri != null) {
@@ -6763,12 +6856,18 @@ public class MainActivity extends Activity {
                             + " | 记录=" + RomStore.debugRecords(this));
                     if (classify3dsTitle(tidCard) != 0) {
                         int kindCard = classify3dsTitle(tidCard);
+                        final long tidRun = tidCard;
                         BootTrace.stage(this, "load:3ds 卡片是非本体（kind=" + kindCard + " "
                                 + String.format("%016X", tidCard) + "）" + file.getName() + " → 不直接运行");
                         handle3dsNonBaseEntry(kindCard, tidCard, file.getName(),
                                 RomStore.installedContentFor(this, file.getName(), file.length()),
                                 () -> ask3dsInstallModeForFile(file, file.getName()),
-                                () -> load3dsDirect(file, file.getName()));
+                                () -> {
+                                    // 【1.0.10】真跑起来了就洗白：表头判非本体，内容却能用。
+                                    if (load3dsDirect(file, file.getName())) {
+                                        RomStore.markRunnableTitle(this, tidRun);
+                                    }
+                                });
                         refreshRomText();
                         return true;
                     }
@@ -6994,13 +7093,14 @@ public class MainActivity extends Activity {
      *  其余（00040010 系统程序 / 0004001B 系统数据 / 00048005 TWL 等）也不是游戏
      * 返回 0 = 本体或未知（放行），1 = 更新包，2 = DLC，3 = 系统标题。
      */
+    /** 【1.0.10】设置页那颗「显示补丁 / DLC」按钮的文案（开关状态唯一真源是 Library 的 prefs）。 */
+    private String extrasBtnText() {
+        return Library.show3dsExtras(this) ? "显示补丁/DLC：开" : "显示补丁/DLC：关";
+    }
+
     private static int classify3dsTitle(long tid) {
-        if (tid == 0) return 0;
-        int hi = (int) (tid >>> 32);
-        if (hi == 0x00040000) return 0;
-        if (hi == 0x0004000E) return 1;
-        if (hi == 0x0004008C) return 2;
-        return 3;
+        // 【1.0.10】判据收进 RomStore，库扫描与点击判定共用同一份，避免两处逻辑漂移
+        return RomStore.titleKind(tid);
     }
 
     /**
@@ -7391,6 +7491,12 @@ public class MainActivity extends Activity {
             final String note = deletedNote;
             final String srcNote = (okInstall && borrowed && !deleteSource)
                     ? "\n源包 " + formatSize(wantSize) + " 没删，可在「设置 → 存储管理」删" : "";
+            // 【1.0.9】系统 Toast 只肯显示两行左右，补丁/DLC 那条要压成一行短尾，
+            // 否则「从本体启动即生效」这句正是用户最需要看的，反倒被截掉。
+            final String dlcTail = note.contains("删不掉")
+                    ? "｜源文件删不掉，请手动删"
+                    : (!note.isEmpty() ? "｜源文件已删"
+                    : (borrowed ? "｜源包没删，存储管理可删" : ""));
             runOnUiThread(() -> {
                 try { dialog.dismiss(); } catch (Exception ignored) { }
                 if (okInstall && baseInstall) {
@@ -7398,8 +7504,10 @@ public class MainActivity extends Activity {
                     pending3dsLabel = label;
                     loadRomFile(new File(fin.contentPath));
                 } else if (okInstall) {
-                    Toast.makeText(this, "已装好更新包 / DLC（" + String.format("%016X", fin.titleId) + "）"
-                            + srcNote + note + "\n回游戏库重新启动游戏即可生效。", Toast.LENGTH_LONG).show();
+                    // 【1.0.9】原来这里报的是 16 位 title id，普通用户看不懂，也看不出装的是哪个包。
+                    // 改成「包名 + 体积 + 怎么生效」，并压在两行内（Toast 再多就截）。
+                    Toast.makeText(this, "已装好补丁 / DLC：" + label + "（" + formatSize(wantSize) + "）"
+                            + "\n从本体启动即生效" + dlcTail, Toast.LENGTH_LONG).show();
                     refreshLibrary(true);
                 } else {
                     String text = Emulator3DS.installStatusText(st);
@@ -7441,11 +7549,17 @@ public class MainActivity extends Activity {
         if (classify3dsTitle(tid) != 0) {
             // 【0.1.272】非本体（补丁/DLC/系统标题）不给「直接按文件运行」这条路，也不当游戏启动
             int kindFile = classify3dsTitle(tid);
+            final long tidFileRun = tid;
             BootTrace.stage(this, "load:3ds 本地非本体（kind=" + kindFile + " "
                     + String.format("%016X", tid) + "）" + label + " → 不直接运行");
             handle3dsNonBaseEntry(kindFile, tid, label, RomStore.installedContentFor(this, label, src.length()),
                     () -> start3dsInstallFromFile(src, label, false),
-                    () -> load3dsDirect(src, label));
+                    () -> {
+                        // 【1.0.10】同上面那条路径：跑成功才洗白
+                        if (load3dsDirect(src, label)) {
+                            RomStore.markRunnableTitle(this, tidFileRun);
+                        }
+                    });
             refreshRomText();
             return;
         }
@@ -7596,14 +7710,19 @@ public class MainActivity extends Activity {
             final String note = deletedNote;
             final String srcNote = (ok && !deleteSource)
                     ? "\n源包 " + formatSize(src.length()) + " 没删，可在「设置 → 存储管理」删" : "";
+            // 【1.0.9】同 start3dsInstall：Toast 两行封顶，补丁/DLC 用短尾
+            final String dlcTail = note.contains("删不掉")
+                    ? "｜源文件删不掉，请手动删"
+                    : (!note.isEmpty() ? "｜源文件已删" : "｜源包没删，存储管理可删");
             runOnUiThread(() -> {
                 try { dialog.dismiss(); } catch (Exception ignored) { }
                 if (ok && isBase) {
                     Toast.makeText(this, "已装成标题，开始启动" + srcNote + note, Toast.LENGTH_LONG).show();
                     load3dsDirect(new File(fin.contentPath), label);
                 } else if (ok) {
-                    Toast.makeText(this, "已装好更新包 / DLC（" + String.format("%016X", fin.titleId) + "）"
-                            + srcNote + note + "\n回游戏库重新启动游戏即可生效。", Toast.LENGTH_LONG).show();
+                    // 【1.0.9】同 start3dsInstall：不再甩 16 位 title id，改成包名 + 体积 + 生效方式（两行内）
+                    Toast.makeText(this, "已装好补丁 / DLC：" + label + "（" + formatSize(src.length()) + "）"
+                            + "\n从本体启动即生效" + dlcTail, Toast.LENGTH_LONG).show();
                     refreshLibrary(true);
                 } else {
                     String text = Emulator3DS.installStatusText(st);
