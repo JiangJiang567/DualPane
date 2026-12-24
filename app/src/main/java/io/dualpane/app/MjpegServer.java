@@ -62,7 +62,11 @@ public final class MjpegServer {
         apkCode = code;
     }
 
-    private final AssetManager assets;
+    /**
+     * 【1.0.8】主界面被系统重建时服务实例要复用（见 start() 注释），复用就得能换掉 assets
+     * —— 旧 Activity 的 AssetManager 一直攥着不放会把整个 Activity 拖住不回收。
+     */
+    private volatile AssetManager assets;
     private final TestPattern pattern = new TestPattern();
     /** 被编码线程和主线程同时读写：volatile 保证可见性，读的地方都先取局部快照 */
     private volatile CoreSource core;
@@ -268,6 +272,10 @@ public final class MjpegServer {
         MjpegServer s = instance;
         sb.append("端口=").append(PORT).append("  上限=").append(MAX_STREAM_CLIENTS)
                 .append("  运行=").append(s != null && s.running)
+                // 【1.0.8】监听状态单独报一行：以前「运行=true」就算健康，
+                // 实际可能是另一个实例握着端口、这个只顶着 instance 名字（真机上就这么骗过人）
+                .append("  监听=").append(s == null ? "无实例"
+                        : (s.serverSocket != null ? "ok" : "失败(" + s.bindErrorText() + ")"))
                 .append("  主机界面前台=").append(diagUiForeground).append('\n');
         long tick = s == null ? 0 : now - s.lastTickAt;
         sb.append("模拟时钟：累计跳数=").append(diagTicks.get())
@@ -517,17 +525,81 @@ public final class MjpegServer {
     }
 
     private volatile boolean running = true;
-    private ServerSocket serverSocket;
+    private volatile boolean started;
+    private volatile ServerSocket serverSocket;
 
     public MjpegServer(AssetManager assets) {
         this.assets = assets;
+    }
+
+    /** 【1.0.8】复用已有实例时把 assets 换成新 Activity 的，避免旧 Activity 被静态单例钉住。 */
+    public void rebindAssets(AssetManager a) {
+        if (a != null) this.assets = a;
+    }
+
+    /**
+     * 【1.0.8】取一个用来跑服务的实例：已经有在跑的就复用它，没有才新建。
+     *
+     * 主界面重建时（旋转、深色模式、系统回收后重开）如果每次 new 一个新的，同进程就会出现
+     * 两个 MjpegServer：新的一个 attachEmulator 挂内核，应答 HTTP 的却是另一个，副屏永远
+     * 拿不到画面。所以一律先问 static 单例。
+     */
+    public static MjpegServer obtain(AssetManager assets) {
+        MjpegServer s = instance;
+        if (s != null && s.isServing()) {
+            s.rebindAssets(assets);
+            return s;
+        }
+        return new MjpegServer(assets);
+    }
+
+    /** 这个实例是不是真的在监听（running 只说明「没被叫停」，不代表端口还在手上）。 */
+    private boolean isServing() {
+        ServerSocket ss = serverSocket;
+        return running && ss != null && !ss.isClosed();
     }
 
     public void attachEmulator(CoreSource core) {
         this.core = core;
     }
 
+    /**
+     * 【1.0.8】退出游戏时先打一声招呼：主线程要停帧/存档/拆内核，正在执行的那一拍 stepFrame
+     * 会被打断（真机实测返回耗时 1.7–2.6 秒），不该算成 emu-slow。
+     * 用「时间窗」而不是一次性标志：拆除流程会先后经过 holdFrames、audio.stop、native release
+     * 几个阶段，哪一拍被打断都要覆盖住，窗口结束后再恢复正常判据。
+     */
+    private volatile long releasingUntil;
+
+    public void markCoreReleasing() {
+        releasingUntil = SystemClock.elapsedRealtime() + 3000;
+    }
+
+    /**
+     * 【1.0.8】先抢端口，抢到了才认领单例，再起线程。
+     *
+     * 旧写法是无条件 {@code instance = this} 然后由 acceptLoop 去 bind。真机上撞出过这样一幕：
+     * 主界面被系统重建一次，同进程就多出一个 MjpegServer（第二个），它把静态 instance 抢走、
+     * 端口却 bind 不上（EADDRINUSE，acceptLoop 每 300ms 刷一篇现场记录）。结果是——
+     * 第一个实例握着端口、握着内核、在推真帧，但所有 HTTP handler 读的都是第二个实例的字段：
+     * /api/state 报 kernel=""，/stream 现场画一张 TestPattern。副屏永远是那张测试图，杀进程才能好。
+     *
+     * 所以顺序改成 bind → 认领 → 起线程；抢不到端口就整体不起，静态引用留给真正在服务的那个实例。
+     */
     public void start() {
+        // 【1.0.8】同一实例只起一次：主界面重建时会拿 obtain() 复用实例再调一次 start()，
+        // 不挡的话第二次 bind 必然撞自己的端口，白白打一条「启动跳过」。
+        synchronized (this) {
+            if (started) return;
+            started = true;
+        }
+        if (!bindSocket()) {
+            diag("启动跳过：端口 " + PORT + " 已占用（同进程已有服务实例，本实例只做内核不再监听）");
+            synchronized (this) {
+                started = false;   // 抢占失败不算起过，留给下一次
+            }
+            return;
+        }
         instance = this;
         RemoteAudio.ensureAttached();   // 0.1.137：接上远端音频分发口（不占资源，没客户端就空转）
         Thermo.listenStatus();          // 0.1.145+lib27：热状态一变就落一条日志（最早的降频信号）
@@ -547,6 +619,27 @@ public final class MjpegServer {
         Thread reaper = new Thread(this::reapConns, "conn-reaper");
         reaper.setDaemon(true);
         reaper.start();
+    }
+
+    /** 只负责把监听 socket 建起来；端口被占返回 false，并把原因留在 lastBindError 里。 */
+    private boolean bindSocket() {
+        try {
+            serverSocket = new ServerSocket(PORT);
+            lastBindError = null;
+            return true;
+        } catch (IOException e) {
+            serverSocket = null;
+            lastBindError = e;
+            return false;
+        }
+    }
+
+    /** 【1.0.8】最近一次 bind 失败的原因（没失败过就是 null）。诊断页用来解释「服务为什么没起来」。 */
+    private volatile IOException lastBindError;
+
+    public String bindErrorText() {
+        IOException e = lastBindError;
+        return e == null ? "" : String.valueOf(e.getMessage());
     }
 
     private volatile long lastTickAt = SystemClock.elapsedRealtime();
@@ -658,6 +751,18 @@ public final class MjpegServer {
             long t1 = SystemClock.elapsedRealtime();
             lastTickAt = t1;
             long cost = t1 - t0;
+            // 【1.0.8】退出游戏那一拍不算慢帧：releaseEmulator() 可能在 stepFrame() 执行途中
+            // 把内核摘掉，native 侧被打断后 step 返回能到 2.6 秒，旧逻辑会把它当成 emu-slow
+            // 现场记一笔（真机 logcat 里误导过一次，误以为内核卡死）。内核换了/服务停了就直接下一轮。
+            if (!running || core != c) {
+                next = SystemClock.elapsedRealtimeNanos();
+                continue;
+            }
+            // 【1.0.8】主线程这一段正在停帧/存档/拆内核（退出游戏）：step 被打断的耗时不是卡顿。
+            if (SystemClock.elapsedRealtime() < releasingUntil) {
+                next = SystemClock.elapsedRealtimeNanos();
+                continue;
+            }
             // 【0.1.134+lib4】每 5 秒往阶段日志落一行性能快照。崩溃包只收集 boot-trace /
             // 内核阶段日志，logcat 拿不到，所以「越玩越卡」以前只能靠猜。
             long nowMs = System.currentTimeMillis();
@@ -720,6 +825,8 @@ public final class MjpegServer {
             if (serverSocket != null) serverSocket.close();
         } catch (IOException ignored) {
         }
+        // 【1.0.8】停了就不再是「当前服务实例」，免得 obtain() 复用一个已经关掉端口的空壳
+        if (instance == this) instance = null;
     }
 
     public boolean isRunning() { return running; }
@@ -1039,13 +1146,31 @@ public final class MjpegServer {
     }
 
     private void acceptLoop() {
-        // 外面套一层：改端口时只是 close 掉旧 socket，这里会用新端口重新 bind，
-        // 不重启服务、不打断正在跑的模拟器和已经连着的老连接。
+        // 【1.0.8】首次监听已在 start() 里 bind 好了（见那里的注释），这里只管 accept。
+        // 只有「改端口」这条正常路径会让 socket 变成 null —— setPort() 主动 close 掉旧 socket，
+        // 这里捕获 IOException 后用新端口重绑。
+        int failStreak = 0;
         while (running) {
-            ServerSocket ss = null;
+            ServerSocket ss = serverSocket;
+            if (ss == null) {
+                if (!bindSocket()) {
+                    failStreak++;
+                    // 旧写法每 300ms 打一整篇现场记录，真机上把日志刷爆过；这里只在第一次说一句
+                    if (failStreak == 1) {
+                        diag("监听失败：端口 " + PORT + " 被占用，稍后重试（原因：" + bindErrorText() + "）");
+                        CrashLog.note("http-acceptor", lastBindError);
+                    }
+                    try {
+                        Thread.sleep(1000);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    continue;
+                }
+                failStreak = 0;
+                continue;
+            }
             try {
-                ss = new ServerSocket(PORT);
-                serverSocket = ss;
                 while (running) {
                     Socket socket = ss.accept();
                     Thread t = new Thread(() -> handle(socket), "conn");
@@ -1053,12 +1178,12 @@ public final class MjpegServer {
                     t.start();
                 }
             } catch (IOException e) {
-                // 端口被占用 / 被主动关掉（改端口）——下轮重试，别把监视线程弄死
+                // 端口被主动关掉（改端口）——下轮用新端口重绑，别把监视线程弄死
                 if (!running) break;
-                CrashLog.note("http-acceptor", e);
+                diag("监听重开：端口=" + PORT);
             } finally {
                 try {
-                    if (ss != null) ss.close();
+                    ss.close();
                 } catch (IOException ignored) {
                 }
                 if (serverSocket == ss) serverSocket = null;
@@ -1370,6 +1495,10 @@ public final class MjpegServer {
                 // 【#174】老浏览器副屏客户端：纯 ES5 + MJPEG，给 Wii U 浏览器 / 旧 iPad / 老安卓平板兜底。
                 // 与 / 的 rtc.html 并列，不替换任何现有页面；参数见页面顶部注释（layout / pad / fps）。
                 serveHtml(out, "web/pad-legacy.html");
+            } else if (path.equals("/diag") || path.startsWith("/diag?") || path.startsWith("/diag/")) {
+                // 【1.0.8】/diag 以前没路由，一路落到 pick.html 兜底（"选一个页面"），
+                // 真机上想手敲地址看现场就永远看不到。这里直出纯文本诊断，和 /api/diag 同源。
+                respond(out, "text/plain; charset=utf-8", diagText().getBytes(StandardCharsets.UTF_8));
             } else if (path.startsWith("/api/pad")) {
                 // 0.1.207：中枢模式下给"本地跑游戏的那台机器"推按键（SSE，长连接）
                 servePadEvents(out);

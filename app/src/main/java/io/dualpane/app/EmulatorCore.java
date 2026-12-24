@@ -690,6 +690,11 @@ public final class EmulatorCore implements CoreSource {
      */
     static void stageNote(String line) {
         if (line == null || line.isEmpty()) return;
+        // 【1.0.8】复古内核（Snes9x / Genesis Plus GX / mGBA / FCEUmm / PCSX）跑的时候
+        // libdualpane 根本没载，调下去 ART 会打一行
+        // "No implementation found for ...nativeStageNote" 的 E 日志（虽然被 catch 住
+        // 不崩），每换一次布局刷一行，现场很吵。库没就绪就直接跳过。
+        if (!libReady) return;
         try {
             nativeStageNote(line);
         } catch (Throwable ignored) {

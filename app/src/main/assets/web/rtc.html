@@ -96,7 +96,9 @@
 
   /* 【0.1.252】HUD 回到左上角第一行；L/R 挪到它下面一行，两者不再互相压。
      HUD 只显示协议/布局/帧率，短，占不满第一行；菜单球跟着回到右上角第一行。 */
-  #hud { position: absolute; left: 10.4vmin; top: calc(1.4vmin + 0.6vmin); z-index: 9; color: #7CFF9B;
+  /* 【1.0.8】两处都补 px 下限：车机/电视盒这类「宽但不高」的屏 vmin 很小，
+     纯 vmin 算出来的 top 会让 HUD 与肩键贴在一起（用户 2026-12-23 现场照片）。 */
+  #hud { position: absolute; left: max(36px, 10.4vmin); top: max(6px, calc(1.4vmin + 0.6vmin)); z-index: 9; color: #7CFF9B;
     font: 11px/1.5 monospace; opacity: .58; pointer-events: none; max-width: 46vmin;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* 复古内核那层自带 HUD / 返回键 / 菜单，副屏这套先收起来，别两套 UI 抢同一块像素 */
@@ -133,7 +135,9 @@
         原来只差 0.4vmin（≈4px），R2/ZR 与菜单球几乎相切，横屏握持时拇指上探容易带开抽屉；
      ② 组内间距 1.6vmin → 2.6vmin（与 Select/Start 一致）—— PS1 那排 L/L2/L3 三颗并排时，
         1.6vmin 在实际宽屏上只有十几像素，食指侧滑会一次按下两颗。 */
-  #pad #shoulders { position: absolute; top: calc(1.6vmin + 11vmin); left: 0; right: 0;
+  /* 【1.0.8】肩键行 top 补 px 下限（≥34px），保证永远落在 HUD 那一行下面；
+     键集不全（未知机种）时也只占一行，不会再折到 HUD 上。 */
+  #pad #shoulders { position: absolute; top: max(34px, calc(1.6vmin + 11vmin)); left: 0; right: 0;
     padding: 0 2.2vmin; display: flex; flex-wrap: wrap; row-gap: 1.2vmin;
     justify-content: space-between; align-items: center; pointer-events: auto; }
   #pad #shoulders div { display: flex; gap: 2.6vmin; flex: 0 0 auto; }
@@ -433,11 +437,12 @@
       const res = await fetch('/api/screens');
       const data = await res.json();
       const list = (data && data.screens) || [];
-      if (!list.length) return;
+      if (!list.length) { applyKeySet(); return; }
       // 【0.1.213】占位屏不是真清单：主机还没载 ROM 时回的是 test 屏，
       // 以前把它当成「一台单屏机」，于是先开副屏、后载 ROM 就永远只能看到"主机只有一块屏"。
       if (data.stub || (list.length === 1 && list[0].sid === 'test')) {
         SCREEN_COUNT = 0;
+        applyKeySet();               // 【1.0.8】机种未知时也要把专属键收掉
         return;
       }
       SCREEN_COUNT = list.length;
@@ -452,16 +457,30 @@
       // 【0.1.307】PS1 单屏：sid 形如 ps1.screen。下屏那套按键按「双摇杆 + L2/R2/L3/R3」给，
       // 和 3DS 的 ZL/ZR 用同一片掩码位号（14/15），但只有当前机种那几颗会显示出来。
       isPs1 = /^ps1\./.test(TOP_SID);
-      document.querySelectorAll('[data-only]').forEach(function (el) {
-        const tok = el.getAttribute('data-only');
-        const on = tok === '3ds' ? is3ds
-          : tok === 'ps1' ? isPs1
-          : tok === 'analog' ? (is3ds || isPs1)   // 左摇杆：两家都用
-          : true;
-        el.style.display = on ? '' : 'none';
-      });
+      applyKeySet();
       paintQuick();
-    } catch (_) {}
+    } catch (_) {
+      applyKeySet();               // 【1.0.8】拿不到屏幕清单也不能把专属键全露出来
+    }
+  }
+
+  /**
+   * 【1.0.8】按键集显隐：3DS 的 ZL/ZR、PS1 的 L2/R2/L3/R3、摇杆，按当前机种收放。
+   *
+   * 以前这段直接写在 loadScreens() 中间，而 loadScreens() 有三处提前 return
+   * （清单为空 / 主机还没载 ROM 回 test 占位屏 / 请求异常），那些路径一次都不处理，
+   * 副屏就按「全键集」画出 8 颗肩键：L L2 L3 ZL / ZR R3 R2 R，窄屏折行后正好压住左上角 HUD
+   * ——用户 2026-12-23 拍到的那团重叠就是这么来的。抽成函数后每条出口都收一遍。
+   */
+  function applyKeySet() {
+    document.querySelectorAll('[data-only]').forEach(function (el) {
+      const tok = el.getAttribute('data-only');
+      const on = tok === '3ds' ? is3ds
+        : tok === 'ps1' ? isPs1
+        : tok === 'analog' ? (is3ds || isPs1)   // 左摇杆：两家都用
+        : true;
+      el.style.display = on ? '' : 'none';
+    });
   }
 
   // ---------- 状态 ----------
@@ -2013,6 +2032,7 @@
    */
   async function bootWelcome() {
     showWelcome();
+    applyKeySet();     // 【1.0.8】先把专属键按「未知机种」收掉，等 loadScreens 认出机种再放出来
     await loadScreens();
     paintQuick();
     resize();          // 先把画布尺寸/位置按当前旋屏算好，热切上屏时 rect 才正确
@@ -2244,6 +2264,8 @@
 
   async function boot() {
     applyRot();          // 先按记下的角度把整页摆好，再拉画面
+    applyKeySet();       // 【1.0.8】机种未知前先按默认（NDS 双屏）收键，不露 8 颗肩键
+
     // 【0.1.204】开机先问主机有没有载 ROM：没有就停在本地小游戏（默认态）
     const first = await readState();
     romLoaded = !!(first && first.rom);

@@ -3500,6 +3500,10 @@ public class EmulatorActivity extends Activity {
      * 页面先退掉，主页那边存不上会弹确认框；用户点「取消」时主页会重新拉起这个页面。
      */
     private void requestCloseGame() {
+        // 【1.0.8】点 ✕ 的第一现场就打标记：接下来这一拍 stepFrame 会被停帧/存档/拆内核
+        // 打断 2 秒左右，别让它进 emu-slow 现场记录（真机 logcat 里被误读过）。
+        MjpegServer s = MjpegServer.current();
+        if (s != null) s.markCoreReleasing();
         Intent i = new Intent(this, MainActivity.class);
         i.putExtra("dp_close_core", true);
         i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);

@@ -151,6 +151,13 @@ DualPane 原本只想解决双屏掌机分投。后来发现推流通道本身�
 
 不想自己编 3DS 内核的，那两版 `.so`（`libdualpane3ds.so` / `libdualpane3ds_vk.so`）可从 [Releases](https://github.com/JiangJiang567/DualPane/releases) 的 `core-so.zip` 直接取，解压进 `app/src/main/jniLibs/arm64-v8a/`；其余 7 个库仍要按 BUILD.md 编。3DS 内核源码在 [azahar-dualpane](https://github.com/JiangJiang567/azahar-dualpane)（GPL-3.0），可自行改、自行编。
 
+要一行命令搞定（自动走国内镜像，失败再直连 GitHub）：
+
+```powershell
+pwsh tools/fetch-core.ps1                 # 取最新版，已存在则跳过
+pwsh tools/fetch-core.ps1 -Tag v1.0.7 -Force
+```
+
 环境：JDK 17、Android SDK 34、NDK `26.3.11579264`、CMake ≥ 3.25、Gradle 8.5。
 
 仓库不含任何 keystore。自建时在 `gradle.properties` 填自己的签名：

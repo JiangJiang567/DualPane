@@ -527,7 +527,9 @@ public class MainActivity extends Activity {
         rowQ3.addView(vkBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         sec_video.addView(rowQ3);
-        dbgAdd(rowQ3);   // 渲染后端 GLES/Vulkan 属调试向，普通玩家不加这一行
+        // 【1.0.8】改为常显，不再 dbgAdd：Vulkan 已是默认后端，GL 是花屏/黑屏时唯一的后路，
+        // 藏在开发者菜单后面等于没给退路（实测用户找不到这颗按钮）。
+        // 误切有兜底：确认弹窗写清了代价，切完自动重启，随时能再切回来。
         updateVkBtn();
 
         // 【0.1.272】着色器缓存手动清理。Android 16 上 adb 已经删不了 ext_data_rw
@@ -749,7 +751,9 @@ public class MainActivity extends Activity {
         // 服务端要先建起来：后面的推流参数回填、密钥状态都挂在它身上
         //（原代码在这里用了还没 new 的 server，一启动就空指针）
         try {
-            server = new MjpegServer(getAssets());
+            // 【1.0.8】复用已有服务实例：主界面重建时不能每次 new 一个，
+            // 否则新实例挂着内核、旧实例握着端口，副屏只会拿到测试图案。
+            server = MjpegServer.obtain(getAssets());
 
             // 端口：上次改过就用上次的（1024~65535，非法值忽略）
             int savedPort = getSharedPreferences("dp_pref", MODE_PRIVATE)
@@ -6822,9 +6826,24 @@ public class MainActivity extends Activity {
     private void attach(CoreSource core, String name) {        emulator = core;
         // 【0.1.272】别再写「软渲染」：3DS 走的是 GPU 后端（GL/Vulkan 两版 so 之一），
         // 这个字符串只是主界面副标题，写错会让人以为性能全在 CPU 上。
-        kernelLabel = core instanceof Emulator3DS
-                ? "Azahar（3DS · GPU 后端 · 音频待接）"
-                : "melonDS（软渲染 · 存档自动回写）";
+        // 【1.0.8】复古内核不再一律写成 melonDS：Snes9x / Genesis Plus GX / mGBA / FCEUmm
+        // 各写各的，否则主界面副标题和 /api/state 的 kernel 字段全是错的（真机上看过
+        // 「SFC 游戏跑着但写着 melonDS」）。
+        if (core instanceof Emulator3DS) {
+            kernelLabel = "Azahar（3DS · GPU 后端 · 音频待接）";
+        } else if (core instanceof SnesCore) {
+            kernelLabel = "Snes9x（SFC · 软渲染 · 存档自动回写）";
+        } else if (core instanceof MdCore) {
+            kernelLabel = "Genesis Plus GX（MD · 软渲染 · 存档自动回写）";
+        } else if (core instanceof GbaCore) {
+            kernelLabel = "mGBA（GBA · 软渲染 · 存档自动回写）";
+        } else if (core instanceof NesCore) {
+            kernelLabel = "FCEUmm（FC · 软渲染 · 存档自动回写）";
+        } else if (core instanceof Ps1Core) {
+            kernelLabel = "PCSX-ReARMed（PS1 · 软渲染 · 存档自动回写）";
+        } else {
+            kernelLabel = "melonDS（NDS · 软渲染 · 存档自动回写）";
+        }
         audio.start(core);
         EmulatorCoreHolder.set(core);
         server.attachEmulator(core);
@@ -7789,6 +7808,7 @@ public class MainActivity extends Activity {
         if (core != null && romLoaded && autoResumeEnabled()) {
             try {
                 // 【0.1.250-e2】先急停再存档（同 ✕ 退出），否则存档期间会冻住一帧。
+                if (server != null) server.markCoreReleasing();   // 【1.0.8】这一拍不算慢帧
                 core.holdFrames(true);
                 if (saveAutoStateNow(core)) {
                     BootTrace.stage(this, "auto-save: 切换前已保存进度");
@@ -7941,6 +7961,9 @@ public class MainActivity extends Activity {
         // 【0.1.250-e2】先急停再存档：存档要拿内核锁，之前帧线程还在跑，
         // 一帧就被冻住 ~800ms（就是「824ms 单帧」），而且人已经回到主页、游戏还在后台推进。
         // 停帧后存档立刻拿到锁，画面定格、声音停，后台不再空转。
+        // 【1.0.8】停帧/存档这一拍不是卡顿：emu-clock 正卡在 holdFrames 里等的这次 step
+        // 会返回 1.7–2.2 秒，以前会被记成 emu-slow 现场。先打招呼，让它别报。
+        if (server != null) server.markCoreReleasing();
         core.holdFrames(true);
         new Thread(() -> {
             boolean ok = false;
@@ -8035,6 +8058,8 @@ public class MainActivity extends Activity {
         // 推流线程和游戏画面仍然持有旧内核的引用，拿到的是已经释放的 native 指针。
         audio.stop();                       // 内部会 join 音频线程（不再只置标志）
         if (server != null) {
+            // 【1.0.8】先打招呼再拆：这一拍 stepFrame 会被打断，不该记成 emu-slow
+            server.markCoreReleasing();
             server.attachEmulator(null);
         }
         EmulatorCoreHolder.set(null);
