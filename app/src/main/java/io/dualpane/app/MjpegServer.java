@@ -210,6 +210,8 @@ public final class MjpegServer {
         volatile int framesSent;
         /** 【0.1.213】读探测连续异常次数；连续 2 次且期间没有成功写出才判死 */
         volatile int probeFails;
+        /** 【0.1.325】这条连接原生的读超时，reaper 探完要按它恢复（以前固定复原成 0） */
+        final int readTimeoutMs;
 
         Conn(Socket s, InputStream i, String c, String sd, int gap) {
             socket = s;
@@ -218,6 +220,12 @@ public final class MjpegServer {
             sid = sd == null ? "" : sd;
             minGapMs = gap;
             lastWriteAt = 0;
+            int to = 0;
+            try {
+                to = s.getSoTimeout();
+            } catch (Throwable ignored) {
+            }
+            readTimeoutMs = to;
         }
     }
 
@@ -232,6 +240,21 @@ public final class MjpegServer {
     private static final int MAX_STREAM_CLIENTS = 12;
     /** 一次 write+flush 卡超过这么久 = 对端已经死了（半开连接），关掉它 */
     private static final long STUCK_WRITE_MS = 8000;
+    /**
+     * 【0.1.325】请求阶段的读超时。
+     *
+     * 症状：app 跑久了，PC/浏览器再连 8080 全部超时，`force-stop` 重开就好。
+     * 根因之一是每条连接 `handle()` 里 `readLine`/`readBody` 都是**无限阻塞读**：
+     * 页面被强杀、网络半开、fetch 上传体没发完，这条 conn 线程就永远挂着，
+     * 线程与 fd 只增不减，最后 accept 跟不上、新连接卡在 SYN_SENT。
+     * 这里给「读请求头 + 读请求体」一个上限，超时走 catch 关 socket。
+     * **长连接（/stream、/ws、/ws-audio）在进入分支前会把它重置成 0**，
+     * 否则副屏静置 15 秒不按键就会被自己掐断。
+     */
+    private static final int REQ_READ_TIMEOUT_MS = 15_000;
+    /** 【0.1.325】并发连接硬上限：不为每条连接留线程而无限膨胀，超了快速 503。 */
+    private static final int MAX_CONNS = 160;
+    private final AtomicInteger connCount = new AtomicInteger();
     /**
      * 【0.1.319】对等广播协议版本。/api/peer 的 proto 字段就是它。
      * 2 = 带 id/name/port/lib 的完整身份；1 时代只有 /api/time 的裸 200（现在退化成 legacy）。
@@ -664,7 +687,10 @@ public final class MjpegServer {
     /** 只负责把监听 socket 建起来；端口被占返回 false，并把原因留在 lastBindError 里。 */
     private boolean bindSocket() {
         try {
-            serverSocket = new ServerSocket(PORT);
+            serverSocket = new ServerSocket(PORT, 128);
+            // 【0.1.325】backlog 从默认 50 提到 128：页面一次加载会并发拉
+            // html/js/css/webm/若干 api，50 的队列在慢机器上会被打满，
+            // 表现就是「新标签页转圈十几秒才出来」。
             lastBindError = null;
             return true;
         } catch (IOException e) {
@@ -687,6 +713,8 @@ public final class MjpegServer {
     private volatile long lastPerfStage = 0;
     /** 【0.1.218】副屏端 clientlog 回传限速 */
     private volatile long lastClientLogAt = 0;
+    /** 【0.1.325】/api/key 诊断限速 */
+    private volatile long lastKeyLogAt = 0;
 
     /** 最近一次跑完一帧的时刻（elapsedRealtime）。界面用它判断内核是否已经卡死。 */
     public long lastTickAt() {
@@ -1221,14 +1249,50 @@ public final class MjpegServer {
             try {
                 while (running) {
                     Socket socket = ss.accept();
+                    // 【0.1.325】并发上限：每条连接一个线程，攒到上千条就会把线程/内存吃光，
+                    // 到那时候连 accept 都排不上。超限的连接立刻回 503 关掉，不占线程。
+                    if (connCount.incrementAndGet() > MAX_CONNS) {
+                        connCount.decrementAndGet();
+                        try {
+                            OutputStream o = socket.getOutputStream();
+                            o.write(("HTTP/1.1 503 Service Unavailable\r\n"
+                                    + "Content-Length: 4\r\nConnection: close\r\n\r\nbusy")
+                                    .getBytes(StandardCharsets.UTF_8));
+                            o.flush();
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                            socket.close();
+                        } catch (Throwable ignored) {
+                        }
+                        diag("并发满 拒连 当前=" + connCount.get() + "/" + MAX_CONNS);
+                        continue;
+                    }
                     Thread t = new Thread(() -> handle(socket), "conn");
                     t.setDaemon(true);
-                    t.start();
+                    try {
+                        t.start();
+                    } catch (Throwable e) {
+                        // 线程起不来（OOM）也要把计数减回去，否则配额会被「假连接」吃满
+                        connCount.decrementAndGet();
+                        try {
+                            socket.close();
+                        } catch (Throwable ignored) {
+                        }
+                        diag("conn 线程起不来：" + e);
+                    }
                 }
-            } catch (IOException e) {
-                // 端口被主动关掉（改端口）——下轮用新端口重绑，别把监视线程弄死
+            } catch (Throwable e) {
+                // 【0.1.325】这里以前只 catch IOException。若 accept 之后 new Thread/start 抛出
+                // Error（线程耗尽/OOM），Error 会直接冲出整个 acceptLoop，**acceptor 线程就此死掉**，
+                // 监听 socket 还开着但再也没人 accept —— 现象正是「PC/浏览器连 8080 一律超时、
+                // 只有 force-stop 重开才好」。现在一律兜住，打一条诊断，外层 while 会重开监听。
                 if (!running) break;
-                diag("监听重开：端口=" + PORT);
+                diag("监听重开：端口=" + PORT + "（" + e + "）");
+                try {
+                    CrashLog.note("http-acceptor", e);
+                } catch (Throwable ignored) {
+                }
             } finally {
                 try {
                     ss.close();
@@ -1262,6 +1326,12 @@ public final class MjpegServer {
     private void handle(Socket socket) {
         try {
             socket.setTcpNoDelay(true);
+            // 【0.1.325】请求头/请求体读一个上限，慢速或半开连接不许永久占线程。
+            // /stream、/ws* 这些长连接在进分支前会重置成 0（见下方）。
+            try {
+                socket.setSoTimeout(REQ_READ_TIMEOUT_MS);
+            } catch (Throwable ignored) {
+            }
             InputStream in = socket.getInputStream();
             String requestLine = readLine(in);
             if (requestLine == null) { socket.close(); return; }
@@ -1313,10 +1383,13 @@ public final class MjpegServer {
             }
 
             if (path.startsWith("/ws-audio") && WsStreamer.isWebSocket(upgrade) && wsKey != null) {
+                // 【0.1.325】长连接：把请求期的读超时撤掉，否则副屏静置一会儿就会被自己掐断
+                try { socket.setSoTimeout(0); } catch (Throwable ignored) {}
                 // 0.1.137：副屏声音。裸 PCM 二进制帧，先发一条 JSON 头说明采样率/声道。
                 WsStreamer.handshake(out, wsKey);
                 RemoteAudio.get().accept(out);
             } else if (path.startsWith("/ws") && WsStreamer.isWebSocket(upgrade) && wsKey != null) {
+                try { socket.setSoTimeout(0); } catch (Throwable ignored) {}
                 WsStreamer.handshake(out, wsKey);
                 WsStreamer.pump(out, this, resolveSid(path), in);
             } else if (path.startsWith("/pick")) {
@@ -1425,6 +1498,9 @@ public final class MjpegServer {
                 // 页面每 N 毫秒换一次 src 就成了「幻灯片」看画面，任何浏览器都能显示。
                 handleSnap(out, path);
             } else if (path.startsWith("/stream")) {
+                // 【0.1.325】MJPEG 是长连接（服务端只写不读，断连靠 conn-reaper 探测），
+                // 必须撤掉请求期的读超时，否则每 15 秒会被自己掐一次。
+                try { socket.setSoTimeout(0); } catch (Throwable ignored) {}
                 // 连流时顺手带上副屏的像素宽高（/stream?sid=..&w=..&h=..），出第一帧就是对的分辨率；
                 // 0.1.192 起还带 cid，服务端据此把同一台副屏的旧流顶掉
                 noteViewport(path);
@@ -1578,6 +1654,13 @@ public final class MjpegServer {
                 servePadEvents(out);
             } else if (path.startsWith("/api/key")) {
                 byte[] body = readBody(in, contentLength);
+                // 【0.1.325】按键链路诊断：副屏「点了没反应」时，先分清是页面没发（事件没到元素）
+                // 还是服务端收了没送进内核。400ms 限速，别把 diag 环刷满。
+                long kn = System.currentTimeMillis();
+                if (kn - lastKeyLogAt > 400) {
+                    lastKeyLogAt = kn;
+                    diag("key " + new String(body, StandardCharsets.UTF_8));
+                }
                 handleKey(out, body);
             } else if (path.startsWith("/api/screens")) {
                 respond(out, "application/json", screensJson().getBytes(StandardCharsets.UTF_8));
@@ -1725,9 +1808,14 @@ public final class MjpegServer {
                     }
                 }
             }
+        } catch (java.net.SocketTimeoutException te) {
+            // 【0.1.325】请求期读超时：半开/慢速连接被主动断开，留一条现场记录便于以后取证
+            diag("请求读超时 " + REQ_READ_TIMEOUT_MS + "ms，断开这条连接");
         } catch (Exception ignored) {
         } finally {
             try { socket.close(); } catch (IOException ignored) {}
+            // 【0.1.325】与 accept 侧的 connCount.incrementAndGet() 配对
+            try { connCount.decrementAndGet(); } catch (Throwable ignored) {}
         }
     }
 
@@ -1784,7 +1872,8 @@ public final class MjpegServer {
                 } catch (Throwable ignored) {
                 } finally {
                     // 探测完把超时复原，别把 1ms 留在 socket 上污染别的读操作
-                    try { c.socket.setSoTimeout(0); } catch (Throwable ignored) {}
+                    // 【0.1.325】复原成这条连接自己的值（以前写死 0，会把请求期的 15 秒保护一起抹掉）
+                    try { c.socket.setSoTimeout(c.readTimeoutMs); } catch (Throwable ignored) {}
                 }
             }
         }
