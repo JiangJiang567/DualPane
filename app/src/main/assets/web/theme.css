@@ -21,18 +21,31 @@
 
 /* ---------- 按下：手柄档、清单页点按、页内 .on 全部同一套绿 ---------- */
 .btn.pressed,
+.btn.locked,
 .btn:active,
 .kbtn.pressed,
+.kbtn.locked,
 .kbtn:active,
 #padlayer .pb.on,
+#padlayer .pb.locked,
 #padlayer .pb:active,
 .b:active,
-.b.on {
+.b.on,
+.b.locked {
   background: #1C3A28;
   border-color: #7CFF9B;
   color: #CFFFE0;
   -webkit-box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 1px 0 #0B0E12;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 1px 0 #0B0E12;
+}
+
+/* 【0.1.323】双击锁定按住：底子同按下绿，另加一圈亮边表示「现在是锁定的」 */
+.btn.locked,
+.kbtn.locked,
+#padlayer .pb.locked,
+.b.locked {
+  outline: 2px solid rgba(124,255,155,.9);
+  outline-offset: -3px;
 }
 
 /* ---------- 菜单档：只推主机界面焦点、不进内核，用琥珀色和「真按键」区分 ---------- */

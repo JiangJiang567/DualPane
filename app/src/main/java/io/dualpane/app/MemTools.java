@@ -32,7 +32,54 @@ final class MemTools {
 
     private static final List<Frozen> FROZEN = new ArrayList<>();
 
+    // ---- 扫描会话（0.1.321）----
+    //
+    // 候选表本身在内核里（首扫建立、再扫收窄），面板只是视图。但「做过首扫没有」
+    // 「首扫用的是几字节宽度」过去只存在 showMemory 里的局部变量，一关面板就丢：
+    // 重开点「再扫」会被拦下「请先做一次首扫」，或者拿默认宽度去比造成结果错乱。
+    // 会话必须活到内核实例换掉为止，所以状态挪到这里。
+    //
+    // 作废时机：载入新 ROM（MainActivity.attach 调 clearSession）、面板打开时发现
+    // 内核实例变了（bind）、用户点重置、切宽度。
+
+    /** 会话所属内核实例的 identityHashCode；0 = 还没有会话。 */
+    private static int SESSION_OWNER = 0;
+    private static boolean SESSION_STARTED = false;
+    /** 首扫时的读取宽度（1/2/4 字节）；0 = 未定。 */
+    private static int SESSION_WIDTH = 0;
+
     private MemTools() {
+    }
+
+    /** 面板打开时调一次：内核换了实例（重载 ROM / 退出再进）就作废旧会话。 */
+    static synchronized void bind(CoreSource core) {
+        int id = core == null ? 0 : System.identityHashCode(core);
+        if (id != SESSION_OWNER) {
+            SESSION_OWNER = id;
+            SESSION_STARTED = false;
+            SESSION_WIDTH = 0;
+        }
+    }
+
+    static synchronized boolean sessionStarted() {
+        return SESSION_STARTED;
+    }
+
+    /** 首扫时用的宽度；没有会话时返回 fallback（3DS 默认 4，其余 2）。 */
+    static synchronized int sessionWidth(int fallback) {
+        return SESSION_WIDTH == 1 || SESSION_WIDTH == 2 || SESSION_WIDTH == 4
+                ? SESSION_WIDTH : fallback;
+    }
+
+    /** 首扫成功（含未知初值）才调；失败的首扫不建会话。 */
+    static synchronized void startSession(int width) {
+        SESSION_STARTED = true;
+        SESSION_WIDTH = width;
+    }
+
+    /** 会话作废，但保留宽度选择（宽度是工具设置，不是会话内容）。 */
+    static synchronized void clearSession() {
+        SESSION_STARTED = false;
     }
 
     static synchronized List<Frozen> frozenList() {

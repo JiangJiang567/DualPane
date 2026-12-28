@@ -91,20 +91,31 @@ final class ToolPanels {
 
     static void showCheats(Activity a, CoreSource core) {
         final boolean is3ds = core instanceof Emulator3DS;
+        final String plat = RetroTools.platOf(core);
+        final boolean retro = plat != null;
         final List<CheatEntry> list = core.loadCheats();
         final AlertDialog[] holder = new AlertDialog[1];
 
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.addView(body(a, is3ds
+        // 横屏对话框内容区只有 ~590px：原来「码型说明 3 行大字 + 独立说明行 + 两个整宽按钮」
+        // 会把条目列表挤得只剩一条露头（第二条被「关闭」压住，真机实测）。这里压成
+        // 11 号说明（最多 3 行）+ 目录与操作提示合一行 + 按钮并成一行小按钮，列表优先占位。
+        TextView hintTv = body(a, retro
+                ? RetroTools.hint(plat)
+                : is3ds
                 ? "放文件：cheats/3ds/〈游戏ID 16 位〉.txt —— Gateway 格式，[名字] 一行标题，下面每行 8+8。"
-                : "放文件：cheats/nds/〈ROM 名〉.txt 或 usrcheat.dat —— AR 码，每行 8+8 十六进制。", false));
+                : "放文件：cheats/nds/〈ROM 名〉.txt 或 usrcheat.dat —— AR 码，每行 8+8 十六进制。", false);
+        hintTv.setTextSize(11f);
+        hintTv.setMaxLines(3);
+        hintTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        box.addView(hintTv);
         // 【0.1.267】把「该往哪儿放」直接写在面板上：找不到目录是这套功能唯一的学习成本
-        TextView dirText = body(a, "目录：" + CheatImporter.dirHint(is3ds), true);
+        TextView dirText = body(a, "目录：" + CheatImporter.dirHint(retro ? plat : (is3ds ? "3ds" : "nds"))
+                + "\n点一行勾选/取消（立刻生效）；长按看代码或删除。", true);
         dirText.setTextSize(10f);
         dirText.setTextColor(Color.parseColor("#8FA0B4"));
         box.addView(dirText);
-        box.addView(body(a, "点一行 = 勾选/取消（立刻生效，并记在这台机器上）；长按看代码或删掉自己加的。", false));
 
         final LinearLayout rows = new LinearLayout(a);
         rows.setOrientation(LinearLayout.VERTICAL);
@@ -136,10 +147,10 @@ final class ToolPanels {
                     if (!inGroup) continue;
                     TextView row = body(a, (e.enabled ? "✓ " : "✗ ") + e.name
                             + "（" + e.lineCount() + " 行）", false);
-                    row.setTextSize(13f);
+                    row.setTextSize(12f);
                     row.setTextColor(e.enabled ? Color.parseColor("#9CFFC4")
                             : Color.parseColor("#9AA6B2"));
-                    row.setPadding(dp(a, 6), dp(a, 9), dp(a, 6), dp(a, 9));
+                    row.setPadding(dp(a, 6), dp(a, 5), dp(a, 6), dp(a, 5));
                     row.setOnClickListener(v -> {
                         e.enabled = !e.enabled;
                         core.applyCheats(list);
@@ -156,30 +167,32 @@ final class ToolPanels {
         rebuild[0].run();
 
         // 【0.1.267】手动重扫：用户刚把文件推进去又不想退出游戏时用
-        Button rescan = new Button(a);
-        rescan.setText("重扫目录");
-        rescan.setAllCaps(false);
+        // 两个按钮并成一行 30dp 小按钮：原来各占一整行，把列表压得只剩一条露头。
+        LinearLayout tools = new LinearLayout(a);
+        tools.setOrientation(LinearLayout.HORIZONTAL);
+        Button rescan = smallButton(a, "重扫目录");
         rescan.setOnClickListener(v -> {
             int added = core.importCheats();
             list.clear();
             list.addAll(core.loadCheats());
             rebuild[0].run();
-            dirText.setText("目录：" + CheatImporter.dirHint(is3ds));
+            dirText.setText("目录：" + CheatImporter.dirHint(retro ? plat : (is3ds ? "3ds" : "nds"))
+                    + "\n点一行勾选/取消（立刻生效）；长按看代码或删除。");
             Toast.makeText(a, added > 0 ? ("新导入 " + added + " 条") : "目录里没有新条目",
                     Toast.LENGTH_SHORT).show();
         });
-        box.addView(rescan);
+        tools.addView(rescan, weight1());
+        box.addView(tools);
 
-        Button add = new Button(a);
-        add.setText("新增");
-        add.setAllCaps(false);
+        Button add = smallButton(a, "新增");
         add.setOnClickListener(v -> {
             LinearLayout form = new LinearLayout(a);
             form.setOrientation(LinearLayout.VERTICAL);
             form.setPadding(dp(a, 18), dp(a, 6), dp(a, 18), dp(a, 6));
             EditText name = input(a, "名称（可随便写）", "", InputType.TYPE_CLASS_TEXT);
-            EditText code = input(a, is3ds ? "代码，一行一条，如\nD3000000 30000000" :
-                    "代码，一行一条，如\n02000000 00000063", "",
+            EditText code = input(a, "代码，一行一条，如\n" + (retro
+                            ? RetroTools.sampleCode(plat)
+                            : (is3ds ? "D3000000 30000000" : "02000000 00000063")), "",
                     InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
             code.setSingleLine(false);
             code.setMinLines(4);
@@ -205,10 +218,10 @@ final class ToolPanels {
                     .setNegativeButton("取消", null)
                     .show();
         });
-        box.addView(add);
+        tools.addView(add, weight1());
 
         holder[0] = new AlertDialog.Builder(a)
-                .setTitle("金手指" + (is3ds ? "（3DS）" : "（NDS）"))
+                .setTitle("金手指（" + (retro ? RetroTools.platLabel(plat) : (is3ds ? "3DS" : "NDS")) + "）")
                 .setView(scrollWrap(a, box))
                 .setPositiveButton("关闭", null)
                 .create();
@@ -252,9 +265,13 @@ final class ToolPanels {
      */
     static void showMemory(Activity a, CoreSource core) {
         final boolean is3ds = core instanceof Emulator3DS;
-        final int[] width = {is3ds ? 4 : 2};
+        final String plat = RetroTools.platOf(core);
+        final boolean retro = plat != null;
+        // 【0.1.321】换过内核实例（重载 ROM / 退出再进）先作废旧会话，再按会话恢复宽度：
+        // 宽度跟首扫绑定，重开面板回到默认宽度会让「再扫」拿错粒度去比。
+        MemTools.bind(core);
+        final int[] width = {MemTools.sessionWidth(is3ds ? 4 : 2)};
         final int[][] rows = {new int[0]};
-        final boolean[] session = {false};
         final List<Button> buttons = new ArrayList<>();
         final Runnable[] refresh = new Runnable[1];
 
@@ -278,13 +295,13 @@ final class ToolPanels {
                 "读取宽度：" + (width[0] * 8) + " 位（点这里切换 8/16/32）");
         refreshWidth[0].run();
         widthLabel.setTextSize(13f);
-        widthLabel.setPadding(dp(a, 6), dp(a, 8), dp(a, 6), dp(a, 8));
+        widthLabel.setPadding(dp(a, 6), dp(a, 2), dp(a, 6), dp(a, 2));
         widthLabel.setOnClickListener(v -> {
             width[0] = width[0] == 1 ? 2 : width[0] == 2 ? 4 : 1;
             refreshWidth[0].run();
             // 换宽度后候选表不再有效（对齐粒度变了），必须从头扫
             core.scanReset();
-            session[0] = false;
+            MemTools.clearSession();
             rows[0] = new int[0];
             rowsBox.removeAllViews();
             status.setText("宽度已改为 " + (width[0] * 8) + " 位，请重新首扫");
@@ -297,18 +314,25 @@ final class ToolPanels {
         LinearLayout row3 = new LinearLayout(a);
         row3.setOrientation(LinearLayout.HORIZONTAL);
 
-        box.addView(title(a, "数值"));
+        // 横屏对话框内容区只有 ~590px：标题行能省就省（EditText 的 hint 已经说明要填什么），
+        // 输入框与按钮一律压到最小高度，否则第二排「变大/变小/未变/已变」会被裁出可视区。
+        value.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 38)));
         box.addView(value);
         box.addView(widthLabel);
+        // 手动入口提到扫描按钮之上：这一行是「找不到就直接按地址改」的兜底，一屏内必须点得到
+        box.addView(row3);
         box.addView(row1);
         box.addView(row2);
-        box.addView(row3);
-        box.addView(body(a, (is3ds
+        // 顺序要点：按钮（含「按地址读写」）与 status 必须在说明文字之前。
+        // 说明文字再长也只是把结果列表往下推，不会把可点的按钮挤出可视区。
+        box.addView(status);
+        box.addView(body(a, (retro
+                ? "扫 " + rampNote(plat) + "，地址是 RAM 段内偏移（从 0 起）。"
+                : is3ds
                 ? "扫已映射的可写段（.data / 堆 / 线性堆）。"
                 : "扫主内存 0x02000000~0x02400000（4MB）。")
-                + "用法：填当前值 → 首次扫描 → 回游戏让数值变化 → 再扫，直到剩几条。"
-                + "不知道初值时用「未知初值」，之后按 变大/变小/未变 收敛。", false));
-        box.addView(status);
+                + "填当前值→首扫→回游戏让值变化→再扫。", false));
         box.addView(rowsBox);
 
         final java.util.function.BiConsumer<String, java.util.function.IntSupplier> runScan =
@@ -387,6 +411,13 @@ final class ToolPanels {
             }
         };
 
+        // 【0.1.321】上次会话的候选表还活着：直接把结果刷出来。
+        // 以前关一次面板再开就是空列表，用户会以为首扫结果被清掉了（其实内核里还在）。
+        if (MemTools.sessionStarted()) {
+            refresh[0].run();
+            status.setText(status.getText() + "（上次会话，接着再扫就行）");
+        }
+
         // ---- 第一排：首扫 / 再扫 / 未知初值 / 重置 ----
 
         Button first = smallButton(a, "首次扫描");
@@ -396,15 +427,19 @@ final class ToolPanels {
                 status.setText("数值格式不对");
                 return;
             }
-            session[0] = true;
-            runScan.accept("首次扫描", () -> core.scanFirstExact(val, width[0]));
+            runScan.accept("首次扫描", () -> {
+                int r = core.scanFirstExact(val, width[0]);
+                // 只有真的建起候选表才算会话开始（失败的首扫会让再扫报「没候选」）
+                if (r >= 0) MemTools.startSession(width[0]);
+                return r;
+            });
         });
         buttons.add(first);
         row1.addView(first, weight1());
 
         Button next = smallButton(a, "再扫");
         next.setOnClickListener(v -> {
-            if (!session[0]) {
+            if (!MemTools.sessionStarted()) {
                 status.setText("请先做一次首扫");
                 return;
             }
@@ -420,8 +455,11 @@ final class ToolPanels {
 
         Button unknown = smallButton(a, "未知初值");
         unknown.setOnClickListener(v -> {
-            session[0] = true;
-            runScan.accept("未知初值首扫", () -> core.scanFirstUnknown(width[0]));
+            runScan.accept("未知初值首扫", () -> {
+                int r = core.scanFirstUnknown(width[0]);
+                if (r >= 0) MemTools.startSession(width[0]);
+                return r;
+            });
         });
         buttons.add(unknown);
         row1.addView(unknown, weight1());
@@ -429,7 +467,7 @@ final class ToolPanels {
         Button reset = smallButton(a, "重置");
         reset.setOnClickListener(v -> {
             core.scanReset();
-            session[0] = false;
+            MemTools.clearSession();
             rows[0] = new int[0];
             rowsBox.removeAllViews();
             status.setText("已重置，请重新首扫");
@@ -444,7 +482,7 @@ final class ToolPanels {
             final String name = opNames[i];
             Button b = smallButton(a, name);
             b.setOnClickListener(v -> {
-                if (!session[0]) {
+                if (!MemTools.sessionStarted()) {
                     status.setText("请先做一次首扫（含「未知初值」）");
                     return;
                 }
@@ -468,10 +506,21 @@ final class ToolPanels {
         row3.addView(unfreeze, weight1());
 
         new AlertDialog.Builder(a)
-                .setTitle("内存修改" + (is3ds ? "（3DS）" : "（NDS）"))
+                .setTitle("内存修改（" + (retro ? RetroTools.platLabel(plat) : (is3ds ? "3DS" : "NDS")) + "）")
                 .setView(scrollWrap(a, box))
                 .setPositiveButton("关闭", null)
                 .show();
+    }
+
+    /** 各机种 RAM 段大小/边界，一句话说清"搜不到不算 bug"。 */
+    private static String rampNote(String plat) {
+        switch (plat) {
+            case "gba": return "仅 WRAM 256KB，不含 IWRAM 32KB";
+            case "sfc": return "128KB 主 RAM，SA-1/SuperFX 卡带的内存不在内";
+            case "ps1": return "2MB 主内存，scratchpad（0x1F800000）不在内";
+            case "md": return "64KB 工作 RAM";
+            default: return "2KB 内部 RAM";
+        }
     }
 
     private static Button smallButton(Context c, String text) {
@@ -480,6 +529,8 @@ final class ToolPanels {
         b.setAllCaps(false);
         b.setTextSize(12f);
         b.setPadding(0, 0, 0, 0);
+        b.setMinHeight(dp(c, 30));
+        b.setMinimumHeight(dp(c, 30));
         return b;
     }
 
@@ -523,20 +574,26 @@ final class ToolPanels {
 
     static void showMemManual(Activity a, CoreSource core) {
         final boolean is3ds = core instanceof Emulator3DS;
+        final String plat = RetroTools.platOf(core);
+        final boolean retro = plat != null;
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.addView(body(a, is3ds
-                ? "虚拟地址，写错地址会被忽略。3DS：镜像 0x00100000 / 堆 0x08000000 / 线性堆 0x14000000。"
+        box.addView(body(a, retro
+                ? "地址＝内核 RAM 段内偏移（0 起，如 0x100），越界写入忽略。"
+                : is3ds
+                ? "虚拟地址，写错会被忽略。3DS：镜像 0x00100000 / 堆 0x08000000 / 线性堆 0x14000000。"
                 : "ARM9 地址：主内存 0x02000000 / VRAM 0x06000000 / IO 0x04000000。", false));
 
         EditText addr = input(a, "地址（十六进制，可带 0x）",
-                is3ds ? "08000000" : "02000000", InputType.TYPE_CLASS_TEXT);
-        box.addView(title(a, "地址"));
+                retro ? "100" : is3ds ? "08000000" : "02000000", InputType.TYPE_CLASS_TEXT);
+        addr.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 38)));
         box.addView(addr);
 
         EditText value = input(a, "数值（十进制或 0x 开头的十六进制）", "0",
                 InputType.TYPE_CLASS_TEXT);
-        box.addView(title(a, "数值"));
+        value.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 38)));
         box.addView(value);
 
         final int[] width = {is3ds ? 4 : 2};
@@ -546,7 +603,7 @@ final class ToolPanels {
                 + (width[0] == 1 ? "（0~255）" : width[0] == 2 ? "（0~65535）" : "（0~4294967295）"));
         refreshLabel[0].run();
         widthLabel.setTextSize(13f);
-        widthLabel.setPadding(dp(a, 6), dp(a, 10), dp(a, 6), dp(a, 10));
+        widthLabel.setPadding(dp(a, 6), dp(a, 2), dp(a, 6), dp(a, 2));
         widthLabel.setOnClickListener(v -> {
             width[0] = width[0] == 1 ? 2 : width[0] == 2 ? 4 : 1;
             refreshLabel[0].run();
@@ -558,7 +615,7 @@ final class ToolPanels {
 
         LinearLayout btns = new LinearLayout(a);
         btns.setOrientation(LinearLayout.HORIZONTAL);
-        Button read = new Button(a);
+        Button read = smallButton(a, "读取");
         read.setText("读取");
         read.setAllCaps(false);
         read.setOnClickListener(v -> {
@@ -571,7 +628,7 @@ final class ToolPanels {
             result.setText(String.format(Locale.US, "0x%08X = %d  (0x%X)",
                     ad, cur & 0xFFFFFFFFL, cur & 0xFFFFFFFFL));
         });
-        Button write = new Button(a);
+        Button write = smallButton(a, "写入");
         write.setText("写入");
         write.setAllCaps(false);
         write.setOnClickListener(v -> {
@@ -592,7 +649,7 @@ final class ToolPanels {
         box.addView(btns);
 
         new AlertDialog.Builder(a)
-                .setTitle("内存修改" + (is3ds ? "（3DS）" : "（NDS）"))
+                .setTitle("内存修改（" + (retro ? RetroTools.platLabel(plat) : (is3ds ? "3DS" : "NDS")) + "）")
                 .setView(scrollWrap(a, box))
                 .setPositiveButton("关闭", null)
                 .show();
@@ -690,7 +747,9 @@ final class ToolPanels {
         rebuild[0].run();
 
         holder[0] = new AlertDialog.Builder(a)
-                .setTitle("即时存档" + (core instanceof Emulator3DS ? "（3DS）" : "（NDS）"))
+                .setTitle("即时存档（" + (RetroTools.platOf(core) != null
+                        ? RetroTools.platLabel(RetroTools.platOf(core))
+                        : core instanceof Emulator3DS ? "3DS" : "NDS") + "）")
                 .setView(scrollWrap(a, box))
                 .setPositiveButton("关闭", null)
                 .create();

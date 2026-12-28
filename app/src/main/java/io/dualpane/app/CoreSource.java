@@ -75,6 +75,11 @@ public interface CoreSource {
         return 0;
     }
 
+    /** 【0.1.317】可扫描的 RAM 字节数（面板上显示范围用）；0 = 不支持。 */
+    default int memSize() {
+        return 0;
+    }
+
     /** 内存写：width 1/2/4 字节。 */
     default boolean writeMem(int addr, int width, int value) {
         return false;

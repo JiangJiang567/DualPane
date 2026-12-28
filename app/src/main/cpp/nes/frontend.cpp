@@ -22,6 +22,10 @@
 #include <vector>
 
 #include "libretro.h"
+// 【0.1.317】金手指（Game Genie / PAR / 原始 1 字节码）/ 内存扫描 / 冻结：
+// FCEUmm 自带完整实现（retro_cheat_set → FCEUI_AddCheat，ROM 读替换就是 Game Genie 的本体），
+// 所以和复古四家共用同一份工具层，不需要自研 ROM 补丁。
+#include "../retro/retro_tools.h"
 
 #define LOG_TAG "DpNes"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -257,6 +261,7 @@ Java_io_dualpane_app_NesCore_nativeLoad(JNIEnv* env, jclass, jstring path, jstri
 JNIEXPORT void JNICALL
 Java_io_dualpane_app_NesCore_nativeRun(JNIEnv*, jclass) {
     if (!g_loaded) return;
+    dp_tools::applyFrozen();   // 冻结值必须在 retro_run 之前写回，否则本帧用旧值算完
     retro_run();
     g_frames++;
 }
@@ -359,6 +364,10 @@ Java_io_dualpane_app_NesCore_nativeLoadState(JNIEnv* env, jclass, jstring path) 
 
 JNIEXPORT void JNICALL
 Java_io_dualpane_app_NesCore_nativeRelease(JNIEnv*, jclass) {
+    // 卸载前先把工具层状态清干净：壳侧数据（候选表/冻结表）不能跨游戏残留
+    dp_tools::cheatReset();
+    dp_tools::scanReset();
+    dp_tools::setFrozen(nullptr, nullptr, nullptr, 0);
     if (g_loaded) {
         retro_unload_game();
         g_loaded = false;
@@ -370,3 +379,6 @@ Java_io_dualpane_app_NesCore_nativeRelease(JNIEnv*, jclass) {
 }
 
 }  // extern "C"
+
+// 金手指 / 内存扫描 / 冻结（0.1.317）：与复古四家共用同一份 JNI 宏，类名 NesCore
+DP_DECL_RETRO_TOOLS_JNI(NesCore)

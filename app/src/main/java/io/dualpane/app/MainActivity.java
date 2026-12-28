@@ -63,6 +63,9 @@ public class MainActivity extends Activity {
     private MjpegServer server;
     private Throwable bootError;
     private Button autoLoadBtn;
+    /** 【0.1.319】设置页「局域网可见」开关与状态行 */
+    private Button peerVisibleBtn;
+    private TextView peerStatTv;
     /** 【0.1.305】设置页「PS1 BIOS：xxx / 未检测到」状态行 */
     private TextView ps1BiosText;
     private Button qualityBtn;
@@ -214,6 +217,16 @@ public class MainActivity extends Activity {
         library.load();
         // B 通道 /rom 需要按 romId 反查文件
         MjpegServer.setLibrary(library);
+
+        // 【0.1.319】上次开了「局域网可见」就接着常驻，不用每次进来手动点一遍
+        if (PeerService.enabled(this)) {
+            try {
+                PeerService.start(this);
+            } catch (Throwable ignored) {
+            }
+        }
+        // 【0.1.319】已配对设备可以请求把本机当主机：接到界面里，先问一句再动手
+        installRemoteHostHook();
 
         // 横屏下竖向堆一列会被切掉（二维码只剩上半截），改成左右两栏：
         // 左边按钮列（可滚动），右边二维码单独一栏。
@@ -425,6 +438,30 @@ public class MainActivity extends Activity {
         rowGuide.addView(button("使用引导", v -> showGuide()));
         sec_remote.addView(rowGuide);
 
+        // 【0.1.319】局域网可见：不开副屏也能被对面扫到（前台服务常驻，代价是通知栏一条）
+        LinearLayout rowPeer = new LinearLayout(this);
+        rowPeer.setOrientation(LinearLayout.HORIZONTAL);
+        peerVisibleBtn = button("", v -> togglePeerVisible());
+        peerVisibleBtn.setText(PeerService.enabled(this) ? "局域网可见：开" : "局域网可见：关");
+        rowPeer.addView(peerVisibleBtn, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        sec_remote.addView(rowPeer);
+
+        peerStatTv = new TextView(this);
+        peerStatTv.setTextSize(12f);
+        peerStatTv.setTextColor(UI_MUTED);
+        peerStatTv.setPadding(dp(2), dp(2), 0, dp(2));
+        peerStatTv.setText(peerStat());
+        sec_remote.addView(peerStatTv);
+
+        // 【0.1.319】看另一台的库：扫同网段 → 挑一台 → 列它的 ROM（可拉过来 / 或让对方当主机）
+        LinearLayout rowPeerLib = new LinearLayout(this);
+        rowPeerLib.setOrientation(LinearLayout.HORIZONTAL);
+        rowPeerLib.setGravity(Gravity.CENTER);
+        rowPeerLib.setPadding(0, dp(4), 0, 0);
+        rowPeerLib.addView(button("看另一台的游戏库", v -> openPeerLib()));
+        sec_remote.addView(rowPeerLib);
+
         // 全局上/下屏切换：原来只有按键层里那颗「切屏」，按键层一藏就没有入口了 —— 属显示，回填到上面的组
         LinearLayout rowShow = new LinearLayout(this);
         rowShow.setOrientation(LinearLayout.HORIZONTAL);
@@ -444,11 +481,12 @@ public class MainActivity extends Activity {
         sec_remote.addView(rowHub);
 
         // 【0.1.209】纯手柄：本机不跑内核，直接当另一台主机的虚拟手柄
+        // 【1.1.1】副屏画面改走原生渲染，不经过 WebView——车机/电视的老内核也能正常显示
         LinearLayout rowPadClient = new LinearLayout(this);
         rowPadClient.setOrientation(LinearLayout.HORIZONTAL);
         rowPadClient.setGravity(Gravity.CENTER);
         rowPadClient.setPadding(0, dp(4), 0, 0);
-        padClientBtn = button(R.drawable.ic_dp_gamepad, "纯手柄（本机当手柄）", v -> connectAsPad());
+        padClientBtn = button(R.drawable.ic_dp_gamepad, "原生副屏（画面 + 按键）", v -> connectAsPad());
         rowPadClient.addView(padClientBtn);
         sec_remote.addView(rowPadClient);
 
@@ -715,7 +753,7 @@ public class MainActivity extends Activity {
                     .putBoolean("debugItems", on).apply();
             applyDebugUi();
             Toast.makeText(this, on
-                            ? "开发者菜单已开：游戏库 ⋮ 里出现体检项，设置页出现调试项"
+                            ? "开发者菜单已开：设置页出现调试项"
                             : "开发者菜单已关",
                     Toast.LENGTH_SHORT).show();
         });
@@ -1260,18 +1298,18 @@ public class MainActivity extends Activity {
     private void scanClients() {
         Toast.makeText(this, "正在扫描局域网…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
-            final java.util.List<String> hits = ClientActivity.scanHosts();
+            final java.util.List<ClientActivity.Peer> hits = ClientActivity.scanHosts();
             runOnUiThread(() -> {
                 if (hits.isEmpty()) {
                     Toast.makeText(this,
-                            "没扫到主机：确认主机开着「串流副屏」、两台设备连同一个 Wi-Fi",
+                            "没扫到设备：确认对方装着 DualPane、两台设备连同一个 Wi-Fi",
                             Toast.LENGTH_LONG).show();
                     return;
                 }
                 new AlertDialog.Builder(this)
-                        .setTitle("找到 " + hits.size() + " 台主机")
-                        .setItems(hits.toArray(new String[0]), (d, i) -> {
-                            String host = hits.get(i);
+                        .setTitle("找到 " + hits.size() + " 台设备")
+                        .setItems(ClientActivity.labels(hits), (d, i) -> {
+                            String host = hits.get(i).host();
                             ClientActivity.setHost(this, host);
                             Intent it = new Intent(this, ClientActivity.class);
                             it.putExtra(ClientActivity.EXTRA_URL, ClientActivity.buildUrl(host));
@@ -1300,8 +1338,9 @@ public class MainActivity extends Activity {
         input.setHint("主机地址，如 192.168.1.8:8080");
 
         new AlertDialog.Builder(this)
-                .setTitle("纯手柄：连哪台主机")
-                .setMessage("本机只发按键、不跑内核；主机地址默认填本机地址，自己测时可直接用。")
+                .setTitle("原生副屏：连哪台主机")
+                .setMessage("本机只拉画面 + 发按键、不跑内核。连上后顶栏可切上屏/下屏/双屏，"
+                        + "长按「屏」那颗切 30/60fps。画面走原生渲染，跟系统 WebView 版本无关。")
                 .setView(input)
                 .setPositiveButton("开始", (d, w) -> {
                     String host = input.getText().toString().trim();
@@ -1369,7 +1408,12 @@ public class MainActivity extends Activity {
         sld.addState(new int[]{android.R.attr.state_focused}, cardBg("#3E3618", "#2F2910"));
         sld.addState(new int[]{}, cardBg("#1C2128", "#161B22"));
         b.setBackground(sld);
-        b.setOnFocusChangeListener((v, has) -> { if (has) scrollIntoView(v); });
+        // 【0.1.319】只在「非触摸」入射时滚到可见：手指点按钮也会顺带拿到焦点，
+        // 若这时去滚 ScrollView，父容器会把这次点击判成滑动并取消 —— 表现就是
+        // 按钮只亮一下、onClick 不触发（设置页所有按钮都点不动的成因）。
+        b.setOnFocusChangeListener((v, has) -> {
+            if (has && !v.isInTouchMode()) scrollIntoView(v);
+        });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(5), dp(3), dp(5), dp(3));
@@ -2293,18 +2337,15 @@ public class MainActivity extends Activity {
     private void showLibraryMore() {
         if (libMoreAnchor == null) return;
         android.widget.PopupMenu pm = new android.widget.PopupMenu(this, libMoreAnchor);
-        // 【F2】10 项砍到 5 项：日常要用的留下，三件整理动作收进「整理…」，
-        // 体检三项继续跟着开发者菜单走，不占常显位置。
+        // 【F2】10 项砍到 5 项：日常要用的留下，三件整理动作收进「整理…」。
+        // 【0.1.315】体检三项（ROM 体检 / 3DS 批量体检 / 3DS 单款深挖）不再挂在这里：
+        // 开发者菜单开着的时候它们会混进日常菜单，看着像入口膨胀。统一只从设置页的
+        // 开发者菜单进，这个 ⋮ 永远只有下面 5 项。
         pm.getMenu().add(0, 1, 0, "扫描");
         pm.getMenu().add(0, 2, 1, "换 ROM 目录");
         pm.getMenu().add(0, 3, 2, "整理…");
         pm.getMenu().add(0, 4, 3, "副屏地址");
         pm.getMenu().add(0, 5, 4, "库信息");
-        if (debugItemsOn()) {
-            pm.getMenu().add(0, 7, 5, "ROM 体检（NDS）");
-            pm.getMenu().add(0, 9, 6, "3DS 批量体检");
-            pm.getMenu().add(0, 10, 7, "3DS 单款深挖");
-        }
         pm.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: refreshLibrary(true); return true;
@@ -4178,7 +4219,7 @@ public class MainActivity extends Activity {
         String kindTag = e.titleKind == 1 ? "更新包（汉化/补丁） · "
                 : e.titleKind == 2 ? "DLC · "
                 : e.titleKind == 3 ? "系统标题 · " : "";
-        info.setText(kindTag + (d == null ? "未分类" : d.tag) + " · " + formatSize(e.size)
+        info.setText(kindTag + (d == null ? "未分类" : d.tag) + " · " + formatSize(displayBytes(e))
                 + " · " + (d == null ? "认不出机种" : d.modeText()) + instTag);
         info.setTextColor(Color.parseColor("#8AFFFFFF"));
         info.setTextSize(12f);
@@ -4241,7 +4282,7 @@ public class MainActivity extends Activity {
             RomEntry e = list.get(i);
             String kind = e.titleKind == 1 ? "更新包（汉化/补丁）"
                     : e.titleKind == 2 ? "DLC" : "系统标题";
-            labels[i] = e.name + "\n" + kind + " · " + formatSize(e.size);
+            labels[i] = e.name + "\n" + kind + " · " + formatSize(displayBytes(e));
         }
         new AlertDialog.Builder(this)
                 .setTitle("补丁 / DLC（" + list.size() + "）· 点一条可安装或直跑")
@@ -4350,7 +4391,7 @@ public class MainActivity extends Activity {
         String where = e.path != null ? e.path : (e.uri != null ? e.uri : "（没有位置信息）");
         // 【1.0.1】详情压到 4 行：长按弹窗首要目标是「能做什么」，长路径 + 散文会把
         // 操作项顶到屏幕外（真机实测要滚动才看到第一个操作）。完整路径去「库信息」看。
-        String text = (d == null ? "未分类" : d.label) + " · " + formatSize(e.size)
+        String text = (d == null ? "未分类" : d.label) + " · " + formatSize(displayBytes(e))
                 + " · " + tailPath(where, 2);
 
         // 【1.0.1】从三按钮弹窗改成列表：渲染方式是「这款 ROM 自己的事」，放在这里比塞进
@@ -4533,6 +4574,39 @@ public class MainActivity extends Activity {
         if (bytes < 1024L * 1024L * 1024L) return String.format(java.util.Locale.US,
                 "%.1f MB", bytes / 1024.0 / 1024.0);
         return String.format(java.util.Locale.US, "%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0);
+    }
+
+    /**
+     * 【0.1.315】PS1 的库条目是 .cue（几十字节的索引），镜像 .bin 走 cue 指路、不入库。
+     * 直接拿 .size 显示就变成「0 KB」，看着像文件坏了。这里按 cue 里的 FILE "xxx.bin"
+     * 把镜像体积补算出来，只影响显示，不动 RomEntry.size（那是 romId 与去重的依据）。
+     */
+    private static long displayBytes(RomEntry e) {
+        if (e == null) return 0;
+        if (e.path == null || !e.path.toLowerCase(java.util.Locale.ROOT).endsWith(".cue")) return e.size;
+        long img = cueImageBytes(new java.io.File(e.path));
+        return img > 0 ? img : e.size;
+    }
+
+    /** 累加 cue 里所有 FILE 行的镜像体积；坏行/找不到就当 0，让调用方退回原值。 */
+    private static long cueImageBytes(java.io.File cue) {
+        long total = 0;
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new java.io.FileInputStream(cue), java.nio.charset.StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                String t = line.trim();
+                if (!t.regionMatches(true, 0, "FILE", 0, 4)) continue;
+                int a = t.indexOf('"'), b = a < 0 ? -1 : t.indexOf('"', a + 1);
+                if (a < 0 || b <= a) continue;
+                // cue 里可能是 Windows 绝对路径，只取 basename 再拼 cue 所在目录
+                String name = new java.io.File(t.substring(a + 1, b)).getName();
+                java.io.File img = new java.io.File(cue.getParentFile(), name);
+                if (img.isFile()) total += img.length();
+            }
+        } catch (Throwable ignored) {
+        }
+        return total;
     }
 
     // ---------- 【0.1.267】金手指投放目录说明 ----------
@@ -6271,6 +6345,130 @@ public class MainActivity extends Activity {
                 Toast.LENGTH_SHORT).show();
     }
 
+    /** 【0.1.319】局域网可见：开了才起前台服务常驻，通知栏留一条「副屏待命」。 */
+    private void togglePeerVisible() {
+        boolean on = !PeerService.enabled(this);
+        android.util.Log.i(PeerService.TAG, "togglePeerVisible 点击 → on=" + on);
+        PeerService.setEnabled(this, on);
+        if (peerVisibleBtn != null) {
+            peerVisibleBtn.setText(on ? "局域网可见：开" : "局域网可见：关");
+        }
+        if (peerStatTv != null) peerStatTv.setText(peerStat());
+        Toast.makeText(this, on
+                        ? "已开：通知栏会留一条「副屏待命」，对方随时能发现这台"
+                        : "已关：只有 App 活着时才能被扫到",
+                Toast.LENGTH_LONG).show();
+    }
+
+    /** 状态行：本机叫什么、哪个地址、端口、已配对几台。 */
+    private String peerStat() {
+        return "本机：" + PeerId.name() + " · " + localIp() + ":" + MjpegServer.PORT
+                + " · 配对码 " + PeerAuth.code(this)
+                + " · 已配对 " + PeerAuth.count(this) + " 台"
+                + (PeerService.enabled(this) ? "" : "（未开可见）");
+    }
+
+    /** 【0.1.319】对等双机：扫一遍同网段，挑一台看它的库。 */
+    private void openPeerLib() {
+        Toast.makeText(this, "正在扫同网段…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            final java.util.List<ClientActivity.Peer> hits = ClientActivity.scanHosts();
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (hits.isEmpty()) {
+                    Toast.makeText(this,
+                            "没扫到设备：确认对方装着 DualPane、两台设备连同一个 Wi-Fi",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("找到 " + hits.size() + " 台设备")
+                        .setItems(ClientActivity.labels(hits), (d, which) -> {
+                            ClientActivity.Peer p = hits.get(which);
+                            Intent it = new Intent(this, RemoteLibActivity.class);
+                            it.putExtra(RemoteLibActivity.EXTRA_IP, p.ip);
+                            it.putExtra(RemoteLibActivity.EXTRA_PORT, p.port);
+                            it.putExtra(RemoteLibActivity.EXTRA_NAME, p.name);
+                            startActivity(it);
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+            });
+        }, "dp-peer-scan").start();
+    }
+
+    /**
+     * 【0.1.319】远端请求「用这台跑某个 ROM」：先在界面上问一句再动手。
+     * 白名单只说明设备可信，不代表可以不经确认就把正在玩的东西换掉。
+     */
+    private void installRemoteHostHook() {
+        HostCommand.setHook(romId -> {
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            final String[] res = new String[1];
+            handler.post(() -> {
+                try {
+                    if (isFinishing() || isDestroyed()) {
+                        res[0] = "{\"ok\":false,\"err\":\"主机界面已关闭\"}";
+                        return;
+                    }
+                    final RomEntry target = findRomById(romId);
+                    if (target == null) {
+                        res[0] = "{\"ok\":false,\"err\":\"本机库里没有这个 ROM\"}";
+                        return;
+                    }
+                    new AlertDialog.Builder(this)
+                            .setTitle("另一台想用这台跑游戏")
+                            .setMessage("请求载入：" + target.name + "\n\n允许后这台开始跑，对方切到副屏看下屏。")
+                            .setPositiveButton("允许", (d, w) -> {
+                                try {
+                                    if (target.uri != null && !target.uri.isEmpty()) {
+                                        loadRomUri(Uri.parse(target.uri), target.name);
+                                    } else if (target.path != null) {
+                                        loadRomFile(new File(target.path));
+                                    }
+                                    res[0] = "{\"ok\":true,\"padUrl\":\"http://" + localIp() + ":"
+                                            + MjpegServer.PORT + "/\"}";
+                                } catch (Throwable e) {
+                                    res[0] = "{\"ok\":false,\"err\":\"" + String.valueOf(e).replace('"', '\'')
+                                            + "\"}";
+                                }
+                                // 一定要在这里放行：上面 finally 早跑完了，点了按钮才是真结果
+                                latch.countDown();
+                            })
+                            .setNegativeButton("拒绝", (d, w) -> {
+                                res[0] = "{\"ok\":false,\"err\":\"对方被拒绝\"}";
+                                latch.countDown();
+                            })
+                            .setOnCancelListener(d2 -> {
+                                res[0] = "{\"ok\":false,\"err\":\"对方被拒绝\"}";
+                                latch.countDown();
+                            })
+                            .show();
+                } catch (Throwable e) {
+                    res[0] = "{\"ok\":false,\"err\":\"" + String.valueOf(e).replace('"', '\'') + "\"}";
+                } finally {
+                    if (res[0] != null) latch.countDown();
+                }
+            });
+            // 等用户点按钮；超时就当拒绝，别让远端干等
+            try {
+                if (!latch.await(25, java.util.concurrent.TimeUnit.SECONDS)) {
+                    return "{\"ok\":false,\"err\":\"主机端没响应（25 秒）\"}";
+                }
+            } catch (InterruptedException ignored) {
+            }
+            return res[0] == null ? "{\"ok\":false,\"err\":\"主机端没响应\"}" : res[0];
+        });
+    }
+
+    private RomEntry findRomById(String romId) {
+        if (romId == null || romId.isEmpty() || library == null) return null;
+        for (RomEntry e : library.all()) {
+            if (romId.equals(e.romId)) return e;
+        }
+        return null;
+    }
+
     /**
      * 3DS 画质：1=原生 400×240（最近邻，最锐、最省电）；2=2x 超采样，抓帧 800×480。
      * 0.1.236：档位收敛为 1x/2x —— 3x/4x 只是更多超采样，肉眼相对 2x 几乎无差别，
@@ -6759,6 +6957,23 @@ public class MainActivity extends Activity {
         }, sysId + "-copy").start();
     }
 
+    /**
+     * 【0.1.315】PS1 记忆卡目录 = files/ps1/saves/&lt;游戏基名&gt;。
+     * 内核的 memcard1 用 "shared" 模式，会在这目录里建 pcsx-card1.mcd，
+     * 每个游戏一份卡，互不覆盖。基名留空或过长时兜一下，别把路径撑爆内核的 Config.Mcd1。
+     */
+    private File ps1CardDir(File sysDir, File rom) {
+        String stem = rom.getName();
+        int dot = stem.lastIndexOf('.');
+        if (dot > 0) stem = stem.substring(0, dot);
+        stem = stem.trim();
+        if (stem.isEmpty()) stem = "default";
+        if (stem.length() > 60) stem = stem.substring(0, 60);
+        File d = new File(new File(sysDir, "saves"), stem);
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
     private boolean loadRomFile(File file) {
         // 【0.1.156】上一个游戏的内核卡死时，native 的 gNdsLock 被跑帧线程占着，
         // 这里再载入新 ROM 只会一起卡死在 nativeInit，UI 直接冻住 → 必须先请用户结束应用。
@@ -6811,7 +7026,10 @@ public class MainActivity extends Activity {
                     // 【0.1.303】PS1：saveDir 就是 files/ps1，内核在其中直接找 scph*.bin 与记忆卡
                     // 【0.1.305】没有 BIOS 时先提示一次：HLE 能进游戏，但部分盘会黑屏/卡开头
                     Ps1Bios.hintOnce(this);
-                    rc = new Ps1Core(file.getAbsolutePath(), saveDir.getAbsolutePath());
+                    // 【0.1.315】记忆卡与 BIOS 分家：卡落在 files/ps1/saves/<游戏基名>，
+                    // 内核 memcard1 = "shared" 在那里建 pcsx-card1.mcd，一游戏一份。
+                    rc = new Ps1Core(file.getAbsolutePath(), saveDir.getAbsolutePath(),
+                            ps1CardDir(saveDir, file).getAbsolutePath());
                     dpTag = "Ps1";
                 } else {
                     rc = new GbaCore(file.getAbsolutePath(), saveDir.getAbsolutePath());
@@ -6923,6 +7141,9 @@ public class MainActivity extends Activity {
     }
 
     private void attach(CoreSource core, String name) {        emulator = core;
+        // 【0.1.321】载入新游戏＝新内存会话：上一个游戏的首扫候选表对这里没有意义，
+        // 不清的话面板重开会对着新内核的旧地址列表做「再扫」。
+        MemTools.clearSession();
         // 【0.1.272】别再写「软渲染」：3DS 走的是 GPU 后端（GL/Vulkan 两版 so 之一），
         // 这个字符串只是主界面副标题，写错会让人以为性能全在 CPU 上。
         // 【1.0.8】复古内核不再一律写成 melonDS：Snes9x / Genesis Plus GX / mGBA / FCEUmm
@@ -8515,6 +8736,8 @@ public class MainActivity extends Activity {
         WebRtcBridge.closeAll();
         audio.stop();
         releaseEmulator();
+        // 【0.1.319】界面没了就别再对外接遥控请求，省得远端以为主机还在
+        HostCommand.setHook(null);
         super.onDestroy();
     }
 }

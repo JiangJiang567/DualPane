@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "libretro.h"
+#include "retro_tools.h"   // 金手指 / 内存扫描 / 冻结（四机型共用）
 
 #define LOG_TAG "DpGba"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -257,6 +258,7 @@ Java_io_dualpane_app_GbaCore_nativeLoad(JNIEnv* env, jclass, jstring path, jstri
 JNIEXPORT void JNICALL
 Java_io_dualpane_app_GbaCore_nativeRun(JNIEnv*, jclass) {
     if (!g_loaded) return;
+    dp_tools::applyFrozen();   // 冻结值在跑帧前写回：游戏本帧才会用到改后的值
     retro_run();
     g_frames++;
 }
@@ -359,6 +361,10 @@ Java_io_dualpane_app_GbaCore_nativeLoadState(JNIEnv* env, jclass, jstring path) 
 
 JNIEXPORT void JNICALL
 Java_io_dualpane_app_GbaCore_nativeRelease(JNIEnv*, jclass) {
+    // 换 ROM / 退出时把金手指、候选表、冻结表一起清掉：三样都绑着上一份内容
+    dp_tools::cheatReset();
+    dp_tools::scanReset();
+    dp_tools::setFrozen(nullptr, nullptr, nullptr, 0);
     if (g_loaded) {
         retro_unload_game();
         g_loaded = false;
@@ -368,6 +374,9 @@ Java_io_dualpane_app_GbaCore_nativeRelease(JNIEnv*, jclass) {
         g_inited = false;
     }
 }
+
+// 金手指 / 内存读写 / CE 式扫描 / 冻结（签名与 Java 侧 GbaCore 一一对应）
+DP_DECL_RETRO_TOOLS_JNI(GbaCore)
 
 }  // extern "C"
 

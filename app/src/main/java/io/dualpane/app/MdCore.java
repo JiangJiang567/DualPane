@@ -26,6 +26,7 @@ final class MdCore implements CoreSource {
 
     private final String romPath;
     private boolean ready;
+    private int speed = 1;
     private int width = 256, height = 240;
     private Bitmap bmp;
     private short[] pixels;
@@ -40,11 +41,18 @@ final class MdCore implements CoreSource {
 
     @Override public int stepFrame() {
         if (!ready) return -1;
-        nativeRun();
-        frames++;
+        // 【0.1.317】加速档：复古内核在 Java 侧连跑 N 帧（NDS/3DS 是内核里连推）
+        for (int i = 0; i < speed; i++) {
+            nativeRun();
+            frames++;
+        }
         syncFrame();
         return frames;
     }
+
+    @Override public void setSpeed(int s) { speed = Math.max(1, Math.min(4, s)); }
+
+    @Override public int speed() { return speed; }
 
     /** 内核每帧把画面写进内部 RGB565 缓冲，这里搬进同一张 Bitmap 复用，避免每帧新建。 */
     private void syncFrame() {
@@ -124,8 +132,66 @@ final class MdCore implements CoreSource {
         return d;
     }
 
-    /** 金手指/内存扫描还没接，先别在界面上给入口（否则点了是空壳） */
-    @Override public boolean toolsSupported() { return false; }
+    /** 金手指/内存扫描工具已接（0.1.317），界面上会露出「金手指 / 内存修改」两件 */
+    @Override public boolean toolsSupported() { return ready; }
+
+    // ---- 金手指 / 内存（0.1.317，逻辑在 RetroTools，这里只做转发） ----
+
+    private final RetroTools.RetroBridge bridge = new RetroTools.RetroBridge() {
+        @Override public String plat() { return "md"; }
+
+        @Override public java.io.File saveDir() { return statesDir(); }
+
+        @Override public String romKey() { return MdCore.this.romKey(); }
+
+        @Override public void cheatReset() { nativeCheatReset(); }
+
+        @Override public void cheatSet(int index, boolean enabled, String code) {
+            nativeCheatSet(index, enabled, code);
+        }
+    };
+
+    @Override public java.util.List<CheatEntry> loadCheats() { return RetroTools.loadCheats(bridge); }
+
+    @Override public int importCheats() { return RetroTools.importCheats(bridge); }
+
+    @Override public void applyCheats(java.util.List<CheatEntry> list) {
+        RetroTools.applyCheats(bridge, list);
+    }
+
+    @Override public int memSize() { return ready ? nativeMemSize() : 0; }
+
+    @Override public int readMem(int addr, int width) {
+        return ready ? nativeReadMem(addr, width) : 0;
+    }
+
+    @Override public boolean writeMem(int addr, int width, int value) {
+        return ready && nativeWriteMem(addr, width, value);
+    }
+
+    @Override public int scanFirstExact(int value, int width) {
+        return ready ? nativeScanFirstExact(value, width) : 0;
+    }
+
+    @Override public int scanNextExact(int value) { return ready ? nativeScanNextExact(value) : 0; }
+
+    @Override public int scanFirstUnknown(int width) { return ready ? nativeScanFirstUnknown(width) : 0; }
+
+    @Override public int scanFilter(int op) { return ready ? nativeScanFilter(op) : 0; }
+
+    @Override public int scanCount() { return ready ? nativeScanCount() : 0; }
+
+    @Override public int[] scanResults(int offset, int limit) {
+        if (!ready) return new int[0];
+        int[] r = nativeScanResults(offset, limit);
+        return r == null ? new int[0] : r;
+    }
+
+    @Override public void scanReset() { if (ready) nativeScanReset(); }
+
+    @Override public void setFrozen(int[] addrs, int[] values, int[] widths) {
+        if (ready) nativeSetFrozen(addrs, values, widths);
+    }
 
     @Override public boolean saveState(String path) { return nativeSaveState(path); }
 
@@ -145,5 +211,20 @@ final class MdCore implements CoreSource {
     private static native boolean nativeSaveState(String path);
     private static native boolean nativeLoadState(String path);
     private static native void nativeRelease();
+
+    // 金手指 / 内存（0.1.317）：实现全在 native/retro_tools.h，四机型同构
+    private static native void nativeCheatReset();
+    private static native void nativeCheatSet(int index, boolean enabled, String code);
+    private static native int nativeMemSize();
+    private static native int nativeReadMem(int addr, int width);
+    private static native boolean nativeWriteMem(int addr, int width, int value);
+    private static native int nativeScanFirstExact(int value, int width);
+    private static native int nativeScanNextExact(int value);
+    private static native int nativeScanFirstUnknown(int width);
+    private static native int nativeScanFilter(int op);
+    private static native int nativeScanCount();
+    private static native int[] nativeScanResults(int offset, int limit);
+    private static native void nativeScanReset();
+    private static native void nativeSetFrozen(int[] addrs, int[] values, int[] widths);
 }
 

@@ -232,6 +232,11 @@ public final class MjpegServer {
     private static final int MAX_STREAM_CLIENTS = 12;
     /** 一次 write+flush 卡超过这么久 = 对端已经死了（半开连接），关掉它 */
     private static final long STUCK_WRITE_MS = 8000;
+    /**
+     * 【0.1.319】对等广播协议版本。/api/peer 的 proto 字段就是它。
+     * 2 = 带 id/name/port/lib 的完整身份；1 时代只有 /api/time 的裸 200（现在退化成 legacy）。
+     */
+    static final int PEER_PROTO = 2;
 
     // ============================ 【0.1.194 诊断探针】 ============================
     // 「连不上 / 连上没画面 / 时不时断」这几类问题，光看界面分不出是
@@ -271,6 +276,25 @@ public final class MjpegServer {
                 if (diagLog.size() >= DIAG_MAX) diagLog.removeFirst();
                 diagLog.addLast(line);
             }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 【1.1.1】把连上来的客户端 UA 记一条到 /diag 事件里。
+     *
+     * 为什么要它：车机 / 电视盒 / 老平板这类远端我们手上没有，判断「该给现代页还是兼容版」
+     * 只能靠它自己连上来留个指纹。以前只按 UA 关键词粗判，错了没有任何现场证据。
+     * 同一个 UA 只记一次，不进每帧路径，不刷屏。
+     */
+    private static volatile String diagLastUa = "";
+
+    static void noteClientUa(String ua, String pick) {
+        try {
+            String u = ua == null ? "" : ua.trim();
+            if (u.isEmpty() || u.equals(diagLastUa)) return;
+            diagLastUa = u;
+            diag("页面给「" + pick + "」  UA=" + (u.length() > 160 ? u.substring(0, 160) + "…" : u));
         } catch (Throwable ignored) {
         }
     }
@@ -349,6 +373,11 @@ public final class MjpegServer {
     static void setLibrary(Library lib) {
         library = lib;
         saveStore = lib == null ? null : new SaveStore(lib);
+    }
+
+    /** 【0.1.319】对等模块下载完 ROM 要立刻重扫库，需要一个只读入口。 */
+    static Library lib() {
+        return library;
     }
 
     /** 存档真源（T4-1），跟着库一起建。 */
@@ -1243,6 +1272,8 @@ public final class MjpegServer {
             String rangeHeader = null;
             String uaHdr = null;
             String cookieHdr = null;
+            /** 【0.1.319】对等请求带过来的设备 ID（受控接口用它查白名单） */
+            String peerHdr = null;
             while (true) {
                 String header = readLine(in);
                 if (header == null || header.isEmpty()) break;
@@ -1259,6 +1290,8 @@ public final class MjpegServer {
                     wsKey = header.substring(18);
                 } else if (lower.startsWith("range:")) {
                     rangeHeader = header.substring(6).trim();
+                } else if (lower.startsWith("x-dp-peer:")) {
+                    peerHdr = header.substring(10).trim();
                 }
             }
 
@@ -1375,6 +1408,10 @@ public final class MjpegServer {
                     String ct = name.endsWith(".js")
                             ? "application/javascript; charset=utf-8"
                             : (name.endsWith(".css") ? "text/css; charset=utf-8"
+                            // 【0.1.322】屏幕常亮的兜底视频：给对 type，某些浏览器拿
+                            // application/octet-stream 会拒绝播放
+                            : name.endsWith(".webm") ? "video/webm"
+                            : name.endsWith(".mp4") ? "video/mp4"
                             : "application/octet-stream");
                     respond(out, ct, data);
                 }
@@ -1467,6 +1504,24 @@ public final class MjpegServer {
             } else if (path.startsWith("/api/rom/upload")) {
                 // 【0.1.211】ROM 推送入库（手机/电视 → 主机），写完直接扫一次库
                 handleRomUpload(out, path, in, contentLength);
+            } else if (path.startsWith("/api/peer/pair")) {
+                // 【0.1.319】配对：POST {"id","code"}，码对就记进白名单
+                handlePeerPair(out, in, contentLength);
+            } else if (path.startsWith("/api/peer/roms")) {
+                // 【0.1.319】远端库清单：只有配对过的设备才给
+                handlePeerRoms(out, peerHdr);
+            } else if (path.startsWith("/api/peer/unpair")) {
+                // 【0.1.319】解绑：换机、卖机、误配对时的出口
+                handlePeerUnpair(out, in, contentLength);
+            } else if (path.startsWith("/api/peer")) {
+                // 【0.1.319】对等身份探针：扫描端靠它认设备名、按 id 去重，不再按 IP 列一堆
+                respond(out, "application/json; charset=utf-8",
+                        peerJson().getBytes(StandardCharsets.UTF_8));
+            } else if (path.startsWith("/api/host/start")) {
+                // 【0.1.319】遥控起主机：已配对设备请求「用这台跑某个 ROM」
+                handleHostStart(out, in, contentLength, peerHdr);
+            } else if (path.startsWith("/api/host/stop")) {
+                handleHostStop(out, peerHdr);
             } else if (path.startsWith("/rom-send")) {
                 serveHtml(out, "web/send.html");
             } else if (path.startsWith("/api/save/export")) {
@@ -1655,10 +1710,13 @@ public final class MjpegServer {
                 // 【0.1.296】两头都认不出（老 Chromium 电视浏览器、PSV、杂牌机顶盒……）时不再赌一把，
                 // 给 /pick 导航页让用户自己点：点一次记进 cookie，下次直接进，不会每次都问。
                 if (isLegacyBrowser(uaHdr)) {
+                    noteClientUa(uaHdr, "兼容版");
                     serveHtml(out, "web/pad-legacy.html");
                 } else if (isModernBrowser(uaHdr)) {
+                    noteClientUa(uaHdr, "现代版");
                     serveHtml(out, "web/rtc.html");
                 } else {
+                    noteClientUa(uaHdr, "导航页");
                     String last = pickTarget(cookieValue(cookieHdr, "dp_last"));
                     if (last != null) {
                         respondRedirect(out, last, null);
@@ -2416,8 +2474,11 @@ public final class MjpegServer {
         respond(out, "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** 【0.1.211】ROM 推送上传上限：单屏机种够用；NDS/3DS 大 ROM 走文件放置，不走这条 */
-    private static final long ROM_UPLOAD_MAX = 64L * 1024 * 1024;
+    /**
+     * 【0.1.211 / 0.1.319】ROM 推送上传的**硬上限**（防呆），真正的门是「剩余空间」——
+     * 以前死卡 64MB 把 CIA/NDS 全挡在外面，现在按 `dir.getUsableSpace()` 判，这里只兜极端值。
+     */
+    private static final long ROM_UPLOAD_MAX = 16L * 1024 * 1024 * 1024;
 
     /**
      * 【0.1.211】`/api/rom/upload?name=` —— 对方把 ROM 推到主机库。
@@ -2447,8 +2508,8 @@ public final class MjpegServer {
         }
         if (len > ROM_UPLOAD_MAX) {
             respond(out, "application/json; charset=utf-8",
-                    ("{\"ok\":false,\"err\":\"超过 " + (ROM_UPLOAD_MAX / 1024 / 1024) + "MB 上限\"}")
-                            .getBytes(StandardCharsets.UTF_8));
+                    ("{\"ok\":false,\"err\":\"超过 " + (ROM_UPLOAD_MAX / 1024 / 1024 / 1024)
+                            + "GB 上限\"}").getBytes(StandardCharsets.UTF_8));
             return;
         }
         Library lib = library;
@@ -2463,26 +2524,65 @@ public final class MjpegServer {
                     "{\"ok\":false,\"err\":\"建不了目录\"}".getBytes(StandardCharsets.UTF_8));
             return;
         }
+
+        // 同名同大小 = 这一份已经传过：直接回成功，别再造「副本+1」白吃一倍空间
+        java.io.File same = new java.io.File(dir, name);
+        if (same.isFile() && same.length() == len) {
+            respond(out, "application/json; charset=utf-8",
+                    ("{\"ok\":true,\"skipped\":true,\"sys\":\"" + sys + "\",\"name\":\""
+                            + jsonEscape(same.getName()) + "\",\"bytes\":" + len + "}")
+                            .getBytes(StandardCharsets.UTF_8));
+            diag("ROM 已在库中，跳过接收 " + same.getName() + " " + len + "B");
+            return;
+        }
+
+        long usable = dir.getUsableSpace();
+        if (usable > 0 && len + 64L * 1024 * 1024 > usable) {
+            respond(out, "application/json; charset=utf-8",
+                    ("{\"ok\":false,\"err\":\"空间不足：需要 " + ((len + 1048575) / 1048576)
+                            + "MB，可用 " + (usable / 1048576) + "MB\"}")
+                            .getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
         java.io.File f = uniqueFile(dir, name);
+        // 先写 .part 再改名：直写目标名时断线会留半截文件，lib.scan() 会把它当 ROM 扫进库
+        java.io.File part = new java.io.File(dir, f.getName() + ".part");
         long got = 0;
-        try (java.io.FileOutputStream fo = new java.io.FileOutputStream(f)) {
-            byte[] buf = new byte[16384];
+        try (java.io.FileOutputStream fo = new java.io.FileOutputStream(part)) {
+            byte[] buf = new byte[65536];
             long left = len;
+            long markAt = SystemClock.elapsedRealtime();
             while (left > 0) {
                 int r = in.read(buf, 0, (int) Math.min(buf.length, left));
                 if (r <= 0) break;
                 fo.write(buf, 0, r);
                 left -= r;
                 got += r;
+                long now = SystemClock.elapsedRealtime();
+                if (now - markAt >= 5000) {
+                    diag("接收 " + f.getName() + " " + (got / 1048576) + "/"
+                            + ((len + 1048575) / 1048576) + "MB");
+                    markAt = now;
+                }
             }
+            fo.getFD().sync();
         } catch (IOException e) {
-            f.delete();
+            part.delete();
             throw e;
         }
-        if (got <= 0) {
-            f.delete();
+        if (got < len) {
+            part.delete();
+            diag("ROM 接收不完整，丢弃 " + part.getName() + " " + got + "/" + len);
             respond(out, "application/json; charset=utf-8",
-                    "{\"ok\":false,\"err\":\"没收到数据\"}".getBytes(StandardCharsets.UTF_8));
+                    ("{\"ok\":false,\"err\":\"只收到 " + got + " / " + len + " 字节，残包已丢弃\"}")
+                            .getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if (!part.renameTo(f)) {
+            part.delete();
+            respond(out, "application/json; charset=utf-8",
+                    "{\"ok\":false,\"err\":\"改名失败，残包已丢弃\"}".getBytes(StandardCharsets.UTF_8));
             return;
         }
         try {
@@ -2516,7 +2616,11 @@ public final class MjpegServer {
         switch (ext) {
             case "nes": return SystemDef.NES.id;
             case "nds": return SystemDef.NDS.id;
-            case "3ds": return SystemDef.S3DS.id;
+            case "3ds":
+            // 【0.1.319】CIA 属 3DS 安装包：以前这里没有它，GB 级的包会被当「不支持扩展名」直接拒
+            case "cia":
+            case "cci":
+                return SystemDef.S3DS.id;
             case "gba": return SystemDef.GBA.id;
             case "gb": return SystemDef.GB.id;
             case "gbc": return SystemDef.GBC.id;
@@ -2891,7 +2995,9 @@ public final class MjpegServer {
      * 【0.1.296】现代内核白名单：能跑 rtc.html 的那一类。
      *
      * 只看「有没有 chrome/」不够——老的 Chromium 电视浏览器、安卓 4 上的 Chrome 2x 也有这个词，
-     * 但 ES6 缺得厉害。所以按主版本号卡：Chrome/Chromium 系 >= 51、Firefox >= 45、Safari >= 9。
+     * 但 ES6 缺得厉害。所以按主版本号卡：Chrome/Chromium 系 >= 88、Firefox >= 90、Safari >= 15。
+     * 【1.1.1】阈值从 51/45/9 提到 88/90/15：rtc.html 的布局靠 inset / flex gap / clamp / min / max，
+     * 版本不够时不是白屏而是**布局错位**（按键挤一团压住 HUD），比白屏更难判断，索性统一交给兼容版。
      * 卡不进来的既不判老也不判新，交给 `/pick` 让用户自己选（多点一下，不会白屏）。
      */
     private static boolean isModernBrowser(String ua) {
@@ -2901,7 +3007,7 @@ public final class MjpegServer {
                 java.util.regex.Pattern.compile("(chrome|crios|edg|opr|samsungbrowser)/(\\d+)").matcher(u);
         if (m.find()) {
             try {
-                return Integer.parseInt(m.group(2)) >= 51;
+                return Integer.parseInt(m.group(2)) >= 88;
             } catch (NumberFormatException ignored) {
                 return false;
             }
@@ -2909,7 +3015,7 @@ public final class MjpegServer {
         m = java.util.regex.Pattern.compile("(firefox|fxios)/(\\d+)").matcher(u);
         if (m.find()) {
             try {
-                return Integer.parseInt(m.group(2)) >= 45;
+                return Integer.parseInt(m.group(2)) >= 90;
             } catch (NumberFormatException ignored) {
                 return false;
             }
@@ -2918,7 +3024,7 @@ public final class MjpegServer {
             m = java.util.regex.Pattern.compile("version/(\\d+)").matcher(u);
             if (m.find()) {
                 try {
-                    return Integer.parseInt(m.group(1)) >= 9;
+                    return Integer.parseInt(m.group(1)) >= 15;
                 } catch (NumberFormatException ignored) {
                     return false;
                 }
@@ -2943,6 +3049,18 @@ public final class MjpegServer {
         if (u.contains("edge/")) return true;          // EdgeHTML（WP10 移动版也在内）
         if (u.contains("windows phone")) return true;
         if (u.contains("android 4.")) return true;
+        // 【1.1.1】Chromium 系再按主版本卡 CSS 能力，不只看「有没有 Chrome」。
+        // rtc.html 用了 inset(87) / flex gap(84) / clamp·min·max(79)，低于 88 的内核这些声明
+        // 是整条失效、页面**不白屏**——表现是按键挤成一团压住左上 HUD（用户车机现场照）。
+        // 车机、电视盒正好落在这个区间（Chrome/6x~8x），UA 里带 Chrome 就被上面当成现代页放进去了。
+        java.util.regex.Matcher chr =
+                java.util.regex.Pattern.compile("(chrome|crios|edg|opr|samsungbrowser)/(\\d+)").matcher(u);
+        if (chr.find()) {
+            try {
+                if (Integer.parseInt(chr.group(2)) < 88) return true;
+            } catch (NumberFormatException ignored) {
+            }
+        }
         // 【0.1.301】Switch 上的 chromium-nx 是**完整 Chromium**，它的 UA 里既有 `Nintendo` 也有
         // `Chrome/1xx`。以前一行 `contains("nintendo")` 把它和 Wii U / 3DS 的 NintendoBrowser
         // 一起打进了兼容版，等于「Switch 一进根地址就只配拿到 pad-legacy」——P0-6 W1 卡在这。
@@ -3484,6 +3602,128 @@ public final class MjpegServer {
             }
         }
         return "{\"items\":" + arr.toString() + "}";
+    }
+
+    /**
+     * 【0.1.319】`GET /api/peer` —— 对等身份，扫描端靠它认出「谁是谁」。
+     *
+     * id 用来去重（同一台设备两个网卡地址只留一条），name 直接给人看，
+     * port 报实际监听端口（PORT 运行时可改，写死会让改过端口的机器连不上）。
+     * 老版本没有这个接口，扫描端退回 /api/time 200 并标「旧版」。
+     */
+    private String peerJson() {
+        org.json.JSONObject o = new org.json.JSONObject();
+        try {
+            android.content.Context ctx = DualPaneApp.context();
+            o.put("ok", true);
+            o.put("proto", PEER_PROTO);
+            o.put("id", PeerId.get(ctx));
+            o.put("name", PeerId.name());
+            o.put("ver", PeerId.versionName(ctx));
+            o.put("vc", PeerId.versionCode(ctx));
+            o.put("port", PORT);
+            Library lib = library;
+            o.put("lib", lib == null ? 0 : lib.all().size());
+            o.put("streaming", clients.get() > 0);
+        } catch (Throwable ignored) {
+            // 身份接口挂了不该影响推流：宁可变空对象，也不抛
+        }
+        return o.toString();
+    }
+
+    private void respondJson(OutputStream out, String json) throws IOException {
+        respond(out, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 没配对时的统一应答：只报「我是谁」，配对码不出门 —— 出了等于没锁。 */
+    private void needPair(OutputStream out) throws IOException {
+        respondJson(out, "{\"ok\":false,\"needPair\":true,\"name\":\"" + jsonEscape(PeerId.name())
+                + "\",\"id\":\"" + PeerId.get(DualPaneApp.context()) + "\",\"port\":" + PORT + "}");
+    }
+
+    /** 【0.1.319】配对：POST {"id","code"}，码对就记进白名单。 */
+    private void handlePeerPair(OutputStream out, InputStream in, int len) throws IOException {
+        String body = len > 0 ? new String(readBody(in, len), StandardCharsets.UTF_8) : "";
+        String id = "";
+        String code = "";
+        try {
+            org.json.JSONObject o = new org.json.JSONObject(body);
+            id = o.optString("id", "");
+            code = o.optString("code", "");
+        } catch (Throwable ignored) {
+        }
+        android.content.Context ctx = DualPaneApp.context();
+        if (id == null || id.trim().isEmpty()) {
+            respondJson(out, "{\"ok\":false,\"err\":\"缺少设备 ID\"}");
+            return;
+        }
+        if (!PeerAuth.code(ctx).equals(code == null ? "" : code.trim())) {
+            diag("配对被拒：码不对 " + id);
+            respondJson(out, "{\"ok\":false,\"err\":\"配对码不对\"}");
+            return;
+        }
+        PeerAuth.pair(ctx, id.trim());
+        diag("已配对 " + id.trim());
+        respondJson(out, "{\"ok\":true,\"paired\":" + PeerAuth.count(ctx) + "}");
+    }
+
+    /** 【0.1.319】远端库清单：已配对设备才给，结构沿用 /api/emu/roms 便于复用解析。 */
+    private void handlePeerRoms(OutputStream out, String peerHdr) throws IOException {
+        android.content.Context ctx = DualPaneApp.context();
+        if (!PeerAuth.isPaired(ctx, peerHdr)) {
+            needPair(out);
+            return;
+        }
+        respondJson(out, "{\"ok\":true,\"name\":\"" + jsonEscape(PeerId.name())
+                + "\",\"port\":" + PORT + ",\"roms\":" + romsJson() + "}");
+    }
+
+    /** 【0.1.319】遥控起主机：交给前台界面确认后载入 + 起副屏，回带 padUrl 的 JSON。 */
+    private void handleHostStart(OutputStream out, InputStream in, int len, String peerHdr) throws IOException {
+        android.content.Context ctx = DualPaneApp.context();
+        if (!PeerAuth.isPaired(ctx, peerHdr)) {
+            needPair(out);
+            return;
+        }
+        String body = len > 0 ? new String(readBody(in, len), StandardCharsets.UTF_8) : "";
+        String romId = "";
+        try {
+            romId = new org.json.JSONObject(body).optString("romId", "");
+        } catch (Throwable ignored) {
+        }
+        if (romId == null || romId.trim().isEmpty()) {
+            respondJson(out, "{\"ok\":false,\"err\":\"缺少 romId\"}");
+            return;
+        }
+        diag("远端请求起主机 romId=" + romId);
+        respondJson(out, HostCommand.start(romId.trim()));
+    }
+
+    private void handleHostStop(OutputStream out, String peerHdr) throws IOException {
+        android.content.Context ctx = DualPaneApp.context();
+        if (!PeerAuth.isPaired(ctx, peerHdr)) {
+            needPair(out);
+            return;
+        }
+        // 不因远端一句请求就杀游戏：远端掉线不该掀掉主机玩家正在玩的进度。
+        respondJson(out, "{\"ok\":true,\"note\":\"主机不会因远端请求退出游戏\"}");
+    }
+
+    /** 【0.1.319】解绑：POST {"id"}；不带 id 就是全部解绑（换机、卖机的出口）。 */
+    private void handlePeerUnpair(OutputStream out, InputStream in, int len) throws IOException {
+        String body = len > 0 ? new String(readBody(in, len), StandardCharsets.UTF_8) : "";
+        String id = "";
+        try {
+            id = new org.json.JSONObject(body).optString("id", "");
+        } catch (Throwable ignored) {
+        }
+        android.content.Context ctx = DualPaneApp.context();
+        if (id == null || id.trim().isEmpty()) {
+            for (String s : PeerAuth.paired(ctx)) PeerAuth.unpair(ctx, s);
+        } else {
+            PeerAuth.unpair(ctx, id.trim());
+        }
+        respondJson(out, "{\"ok\":true,\"paired\":" + PeerAuth.count(ctx) + "}");
     }
 
     private static String mimeOf(String name) {

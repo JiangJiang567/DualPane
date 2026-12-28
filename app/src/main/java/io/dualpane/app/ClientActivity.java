@@ -133,6 +133,44 @@ public class ClientActivity extends Activity {
         load(url);
     }
 
+    // ------------------------------------------------------- 内核能力 → 页面档
+
+    /** 本机 WebView 的 Chromium 主版本；老 WebView（Version/4.0 那种）或提取不到返回 -1。 */
+    private int webViewChromeMajor() {
+        try {
+            String ua = web.getSettings().getUserAgentString();
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(?:chrome|crios)/(\\d+)")
+                    .matcher(ua == null ? "" : ua.toLowerCase(java.util.Locale.US));
+            if (m.find()) return Integer.parseInt(m.group(1));
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+    /**
+     * 【1.1.1】按本机 WebView 的内核能力挑页面档。
+     *
+     * 为什么需要：车机上的「app 自带副屏」= 这台车的系统 WebView，版本常常停在 Chrome/6x~8x；
+     * 同一台车上用**浏览器**打开却是好的，因为浏览器是另一套更晚的内核。
+     * rtc.html 的布局靠 inset(87) / flex gap(84) / clamp·min·max(79)，版本不够时这些声明
+     * 整条失效 —— 页面不白屏，而是按钮挤成一团压住左上 HUD（用户车机现场照）。
+     *
+     * 判不出来（-1）也按老内核走：宁可少几个功能，也不要给用户一片叠在一起的按钮。
+     */
+    private String normalizeForEngine(String url) {
+        if (url == null || url.isEmpty()) return url;
+        int major = webViewChromeMajor();
+        if (major >= 88) return url;
+        String low = url.toLowerCase(java.util.Locale.US);
+        if (low.contains("/pad-legacy")) return url;      // 已经是兼容版
+        if (low.contains("/rtc-page")) return url;        // 显式点名新页，尊重
+        int from = url.indexOf("://");
+        int slash = from > 0 ? url.indexOf('/', from + 3) : -1;
+        String root = slash > 0 ? url.substring(0, slash) : url;
+        return root + "/pad-legacy";
+    }
+
     // ------------------------------------------------------------------ 兜底层
 
     private void buildCover() {
@@ -234,6 +272,9 @@ public class ClientActivity extends Activity {
     // ------------------------------------------------------------------ 加载
 
     private void load(String url) {
+        // 【1.1.1】统一在这里换档：重连、扫描命中、deep link 三条入口都过这里，
+        // 老 WebView 一律落到 /pad-legacy（画面 + 手柄），不靠服务端按 UA 猜。
+        url = normalizeForEngine(url);
         curUrl = url;
         pageShown = false;
         errored = false;
@@ -283,20 +324,20 @@ public class ClientActivity extends Activity {
     }
 
     private void scanAndPick() {
-        showCover("正在扫描局域网…", "同一网络里开着副屏服务的主机会被找出来，几秒就好。", false);
+        showCover("正在扫描局域网…", "同一网络里装着 DualPane 的设备会被找出来，直接认设备名，不用猜 IP。", false);
         new Thread(() -> {
-            final List<String> hits = scanHosts();
+            final List<Peer> hits = scanHosts();
             ui.post(() -> {
                 if (hits.isEmpty()) {
-                    fail("没扫到主机", "确认主机上「串流副屏」已经打开、两台设备连的是同一个 Wi-Fi。也可以手动填地址。");
+                    fail("没扫到主机", "确认对方装着 DualPane、两台设备连的是同一个 Wi-Fi，且对方 app 还活着。也可以手动填地址。");
                     return;
                 }
                 hideCover();
                 new AlertDialog.Builder(this)
-                        .setTitle("找到 " + hits.size() + " 台主机")
-                        .setItems(hits.toArray(new String[0]), (d, i) -> {
-                            setHost(this, hits.get(i));
-                            load(buildUrl(hits.get(i)));
+                        .setTitle("找到 " + hits.size() + " 台设备")
+                        .setItems(labels(hits), (d, i) -> {
+                            setHost(this, hits.get(i).host());
+                            load(buildUrl(hits.get(i).host()));
                         })
                         .setNegativeButton("取消", (d, w) -> hideCover())
                         .show();
@@ -304,30 +345,122 @@ public class ClientActivity extends Activity {
         }, "dp-scan").start();
     }
 
-    /**
-     * 旁路判定：/api/time 从 0.1.138 起就有，返回一串纯数字，
-     * 拿它当握手标记，老版本主机也能被认出来（新加接口的话旧机器就扫不到了）。
-     */
-    private static boolean probe(String ip) {
+    /** 【0.1.319】扫描命中的一台设备。/api/peer 答得上来的带 id 和名字，只答 /api/time 的标 legacy。 */
+    static final class Peer {
+        String id = "";
+        String name = "";
+        String ip = "";
+        int port = MjpegServer.PORT;
+        int lib = 0;
+        boolean legacy = false;
+
+        String host() { return ip + ":" + port; }
+
+        String label() {
+            String n = (name == null || name.isEmpty())
+                    ? (legacy ? "旧版本主机" : "未命名设备") : name;
+            return n + "  ·  " + host() + (legacy ? "  ·  旧版" : "");
+        }
+
+        @Override
+        public String toString() { return label(); }
+    }
+
+    static String[] labels(List<Peer> peers) {
+        String[] a = new String[peers.size()];
+        for (int i = 0; i < a.length; i++) a[i] = peers.get(i).label();
+        return a;
+    }
+
+    /** 一次轻量 GET，拿响应体；非 200、连不上、超时都给 null。 */
+    private static String httpGet(String ip, int port, String path, int readTimeout) {
         try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(ip, MjpegServer.PORT), 320);
-            s.setSoTimeout(500);
-            String req = "GET /api/time HTTP/1.0\r\nHost: " + ip + "\r\nConnection: close\r\n\r\n";
+            s.connect(new InetSocketAddress(ip, port), 320);
+            s.setSoTimeout(readTimeout);
+            String req = "GET " + path + " HTTP/1.0\r\nHost: " + ip + "\r\nConnection: close\r\n\r\n";
             s.getOutputStream().write(req.getBytes("UTF-8"));
             s.getOutputStream().flush();
-            byte[] buf = new byte[512];
-            int n = s.getInputStream().read(buf);
-            if (n <= 0) return false;
-            String r = new String(buf, 0, n, "UTF-8");
-            return r.startsWith("HTTP/1.") && r.contains(" 200");
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = s.getInputStream().read(buf)) >= 0) {
+                bo.write(buf, 0, n);
+                if (bo.size() > 8192) break;
+            }
+            String r = new String(bo.toByteArray(), "UTF-8");
+            if (!r.startsWith("HTTP/1.") || !r.contains(" 200")) return null;
+            int sep = r.indexOf("\r\n\r\n");
+            return sep >= 0 ? r.substring(sep + 4) : "";
         } catch (Exception e) {
-            return false;
+            return null;
         }
     }
 
-    /** 扫本机所在的所有 /24 网段（手机常见是 192.168.3.x 这类） */
-    static List<String> scanHosts() {
-        final List<String> hits = Collections.synchronizedList(new ArrayList<String>());
+    /**
+     * 旁路判定：/api/time 从 0.1.138 起就有，返回一串纯数字。
+     * 新版本先用 /api/peer 拿身份，取不到再走这里 —— 旧主机仍能被找到，只是标「旧版」。
+     */
+    private static boolean probe(String ip) {
+        String body = httpGet(ip, MjpegServer.PORT, "/api/time", 500);
+        return body != null && !body.trim().isEmpty();
+    }
+
+    /** 探一台设备：优先 /api/peer（认名字/id/端口），退回 /api/time。 */
+    private static Peer probePeer(String ip) {
+        String body = httpGet(ip, MjpegServer.PORT, "/api/peer", 700);
+        if (body != null) {
+            try {
+                int b = body.indexOf('{');
+                if (b >= 0) {
+                    org.json.JSONObject o = new org.json.JSONObject(body.substring(b));
+                    Peer p = new Peer();
+                    p.ip = ip;
+                    p.id = o.optString("id", "");
+                    p.name = o.optString("name", "");
+                    p.port = o.optInt("port", MjpegServer.PORT);
+                    p.lib = o.optInt("lib", 0);
+                    if (o.optBoolean("ok", false) && p.port > 0) return p;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (probe(ip)) {
+            Peer p = new Peer();
+            p.ip = ip;
+            p.port = MjpegServer.PORT;
+            p.legacy = true;
+            return p;
+        }
+        return null;
+    }
+
+    /** 本机所有非回环 IPv4：扫描时要把自己剔掉，否则「自己」也会进候选。 */
+    private static java.util.Set<String> localAddrs() {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp()) continue;
+                for (InetAddress a : Collections.list(ni.getInetAddresses())) {
+                    if (a instanceof Inet4Address && !a.isLoopbackAddress()) {
+                        out.add(a.getHostAddress());
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /**
+     * 【0.1.319】扫本机所在的所有 /24 网段，**认设备而不是认 IP**。
+     *
+     * 针对「一台设备列出好几个 IP、不知道选哪个」修三点：
+     *  1. 本机地址一律剔掉 —— 副屏机视角下自己永远不该是候选；
+     *  2. 按 /api/peer 的 id 去重，同一台机器两个网段都答也只留一条；
+     *  3. 列表带设备名，不用再拿 IP 反推是谁。
+     */
+    static List<Peer> scanHosts() {
+        final List<Peer> hits = Collections.synchronizedList(new ArrayList<Peer>());
         LinkedHashSet<String> bases = new LinkedHashSet<>();
         try {
             for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
@@ -343,12 +476,15 @@ public class ClientActivity extends Activity {
         }
         if (bases.isEmpty()) return hits;
 
+        final java.util.Set<String> self = localAddrs();
         ExecutorService pool = Executors.newFixedThreadPool(24);
         for (final String base : bases) {
             for (int i = 1; i <= 254; i++) {
                 final String ip = base + i;
+                if (self.contains(ip)) continue;
                 pool.submit(() -> {
-                    if (probe(ip)) hits.add(ip + ":" + MjpegServer.PORT);
+                    Peer p = probePeer(ip);
+                    if (p != null) hits.add(p);
                 });
             }
         }
@@ -357,8 +493,17 @@ public class ClientActivity extends Activity {
             pool.awaitTermination(7, TimeUnit.SECONDS);
         } catch (InterruptedException ignored) {
         }
-        Collections.sort(hits);
-        return hits;
+
+        java.util.Map<String, Peer> uniq = new java.util.LinkedHashMap<>();
+        for (Peer p : hits) {
+            if (p == null) continue;
+            String key = (p.id == null || p.id.isEmpty()) ? "ip:" + p.ip : "id:" + p.id;
+            Peer old = uniq.get(key);
+            if (old == null || (old.legacy && !p.legacy)) uniq.put(key, p);
+        }
+        List<Peer> out = new ArrayList<>(uniq.values());
+        Collections.sort(out, (x, y) -> x.label().compareTo(y.label()));
+        return out;
     }
 
     // ------------------------------------------------------------------ WebView 回调

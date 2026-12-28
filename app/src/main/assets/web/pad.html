@@ -8,6 +8,9 @@
 <style>
   html, body { margin: 0; height: 100%; background: #08090B; overflow: hidden;
     -webkit-user-select: none; user-select: none; touch-action: none;
+    /* 【0.1.322】长按方向键会弹「复制/粘贴」菜单（安卓把 ▲◀▶▼ 当成可选中文本）：
+       touch-callout 关长按菜单，tap-highlight 去灰块，selectstart 在脚本里再拦一道 */
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
     font: 14px/1.4 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
   #hud { position: fixed; left: 10px; top: 10px; color: #7CFF9B; font: 12px monospace; opacity: .8;
     max-width: 30vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -21,7 +24,9 @@
   .btn { display: flex; align-items: center; justify-content: center; touch-action: none;
     transition: transform .06s linear; }
   /* 【1.0.2】按下态对齐 UI规范 §6：亮边（theme.css 管）+ 缩放 0.96，不再用位移 */
-  .btn.pressed { transform: scale(.96); }
+  /* 【0.1.323】pressed=单击自动按住期间，locked=双击锁定按住 */
+  .btn.pressed, .btn.locked { transform: scale(.96); }
+  .btn.locked { outline: 2px solid rgba(124,255,155,.95); outline-offset: -3px; }
   /* 实体手柄/键盘按下时也点亮，和手指按同一个反馈 */
   .btn.gp { transform: scale(.96); }
   /* 【1.0.2】按键自检浮层：默认关闭，顶部「自检」开。只为看清 keyCode / 手柄序号 / 轴值 */
@@ -96,6 +101,14 @@
 </style>
 </head>
 <body>
+<script>
+/* 【0.1.322】长按虚拟键不弹「复制/粘贴」：CSS 的 touch-callout 只管选区，
+   菜单本身要在这里把 contextmenu / selectstart 两个默认行为拦掉。 */
+document.addEventListener('contextmenu', function (e) { e.preventDefault(); }, false);
+document.addEventListener('selectstart', function (e) { e.preventDefault(); }, false);
+</script>
+<script src="/asset/keepawake.js"></script>
+<script src="/asset/taphold.js"></script>
 <div id="hud">虚拟手柄 · 连接中…</div>
 <div id="slot">
   <button id="probeBtn" title="按键自检：显示 keyCode / 手柄序号 / 轴值">自检</button>
@@ -254,40 +267,27 @@
     }).catch(() => {});
   }
 
+  /* 【0.1.323】按键改成「点按」交互（见 taphold.js）：单击=自动按住 320ms，
+     同键双击=锁定按住，再点一下松开。不再依赖长按，浏览器抢走长按也不影响操作。 */
   document.querySelectorAll('[data-bit]').forEach(el => {
     const bit = parseInt(el.dataset.bit, 10);
     const navKey = NAV_BIT[bit];
-    let holdTimer = 0, holdRepeat = 0, holding = false;
 
-    const down = ev => {
-      ev.preventDefault(); ev.stopPropagation();
-      el.classList.add('pressed');
-      if (menuMode && navKey) {
-        // 菜单模式：只推界面焦点，不进内核；方向按住连发，OK/返回只发一次
-        holding = true;
-        navSend(navKey);
-        if (navKey !== 'ok' && navKey !== 'back') {
-          holdTimer = setTimeout(() => {
-            holdRepeat = setInterval(() => { if (holding) navSend(navKey); }, 160);
-          }, 380);
-        }
-        return;
-      }
-      keyMask |= bit; push();
-    };
-    const up = ev => {
-      ev.preventDefault(); ev.stopPropagation();
-      el.classList.remove('pressed');
-      holding = false;
-      clearTimeout(holdTimer); clearInterval(holdRepeat);
-      holdTimer = 0; holdRepeat = 0;
-      if (menuMode && navKey) return;   // 菜单模式下这一发根本没进内核，不要多发一次松开
-      keyMask &= ~bit; push();
-    };
-    el.addEventListener('pointerdown', down);
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
-    el.addEventListener('pointerleave', up);
+    DPTapHold.bind(el, {
+      down: () => {
+        if (menuMode && navKey) { navSend(navKey); return; }   // 菜单模式：只推界面焦点，不进内核
+        keyMask |= bit; push();
+      },
+      up: () => {
+        if (menuMode && navKey) return;   // 菜单模式这一发根本没进内核，不要多发一次松开
+        keyMask &= ~bit; push();
+      },
+      // 锁定后方向键连发（菜单长列表不用一格格点），OK/返回不连发
+      repeat: () => {
+        if (menuMode && navKey && navKey !== 'ok' && navKey !== 'back') navSend(navKey);
+      },
+      repeatMs: 160
+    });
   });
 
   // ---- 实体手柄 / 键盘（1.0.2）----
@@ -524,6 +524,7 @@
   applyMenuMode();     // 恢复上次的菜单/手柄档位，同时把摇杆该露就露出来
   hello();
   setInterval(hello, 5000);
+  if (window.DPTapHold) DPTapHold.hint();   // 【0.1.323】可疑浏览器首次提示换 Chrome
 
   // 页面被切后台/关闭时把按键全松开，避免主机卡键
   window.addEventListener('pagehide', () => {

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "libretro.h"
+#include "retro_tools.h"   // 金手指 / 内存扫描 / 冻结（四机型共用）
 
 #define LOG_TAG "DpPs1"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -30,6 +31,11 @@
 // ---- 内核状态 ----
 static bool g_loaded = false;
 static bool g_inited = false;
+// 【0.1.315】system 与 save 必须分开：
+//   system = files/ps1（BIOS scph*.bin 在根上找）
+//   save   = files/ps1/saves/<rom>（记忆卡 pcsx-card1.mcd，一游戏一份）
+// 之前两者都指 files/ps1，共用一张卡，且见下面 GET_VARIABLE 的说明。
+static std::string g_sys_dir;
 static std::string g_save_dir;
 
 // 画面（RGB565）
@@ -97,7 +103,11 @@ static bool environment_cb(unsigned cmd, void* data) {
             }
             return false;
         }
-        case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+        case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: {
+            if (!data) return false;
+            *static_cast<const char**>(data) = g_sys_dir.c_str();
+            return true;
+        }
         case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: {
             if (!data) return false;
             *static_cast<const char**>(data) = g_save_dir.c_str();
@@ -123,8 +133,29 @@ static bool environment_cb(unsigned cmd, void* data) {
             cb->log = core_log;
             return true;
         }
-        case RETRO_ENVIRONMENT_GET_VARIABLE:
-        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+        case RETRO_ENVIRONMENT_GET_VARIABLE: {
+            auto* var = static_cast<struct retro_variable*>(data);
+            if (!var || !var->key) return false;
+            // 【0.1.315】记忆卡这两个 key 必须给具体值，不能靠「返回 false 让内核用默认」。
+            // PCSX-ReARMed 的 load_memcards()（frontend/libretro.c:4002）在 GET_VARIABLE
+            // 失败时走的是 continue，而不是套默认值 —— 后面的 LoadMcd(c, path) 一起被跳过，
+            // Config.Mcd1 就停在 init_memcards() 里设的 "none"。内核于是认定槽 1 没插卡，
+            // 游戏一查记忆卡就报「记忆卡没准备好」（大航海外传开场必查，所以最容易被抓到）。
+            //
+            // 为什么不选 "libretro"：那个模式把卡数据放在内核内存里，靠前端实现
+            // RETRO_MEMORY_SAVE_RAM 的读写来落盘，本前端没做 → 重启丢档。
+            // 为什么不选 "serial"：它要求 CdromId 非空，读不到序列号时内核会退化成
+            // NONE，比现在还糟。所以用 "shared"，配合下面按游戏分的 save 目录，
+            // 每个游戏自然各拿到一份 pcsx-card1.mcd。
+            if (!strcmp(var->key, "pcsx_rearmed_memcard1")) { var->value = "shared"; return true; }
+            if (!strcmp(var->key, "pcsx_rearmed_memcard2")) { var->value = "shared"; return true; }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: {
+            if (!data) return false;
+            *static_cast<bool*>(data) = false;   // 选项没变过
+            return true;
+        }
         case RETRO_ENVIRONMENT_GET_VFS_INTERFACE:
         case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
         case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL:
@@ -224,12 +255,16 @@ static void attach_callbacks() {
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
-Java_io_dualpane_app_Ps1Core_nativeLoad(JNIEnv* env, jclass, jstring path, jstring saveDir) {
+Java_io_dualpane_app_Ps1Core_nativeLoad(JNIEnv* env, jclass, jstring path, jstring sysDir,
+                                        jstring saveDir) {
     const char* cpath = env->GetStringUTFChars(path, nullptr);
+    const char* csys = env->GetStringUTFChars(sysDir, nullptr);
     const char* cdir = env->GetStringUTFChars(saveDir, nullptr);
+    g_sys_dir = csys ? csys : "";
     g_save_dir = cdir ? cdir : "";
     std::string romPath = cpath ? cpath : "";
     env->ReleaseStringUTFChars(path, cpath);
+    env->ReleaseStringUTFChars(sysDir, csys);
     env->ReleaseStringUTFChars(saveDir, cdir);
 
     if (g_loaded) {
@@ -286,6 +321,7 @@ Java_io_dualpane_app_Ps1Core_nativeLoad(JNIEnv* env, jclass, jstring path, jstri
 JNIEXPORT void JNICALL
 Java_io_dualpane_app_Ps1Core_nativeRun(JNIEnv*, jclass) {
     if (!g_loaded) return;
+    dp_tools::applyFrozen();   // 冻结值在跑帧前写回：游戏本帧才会用到改后的值
     retro_run();
     g_frames++;
 }
@@ -401,6 +437,10 @@ Java_io_dualpane_app_Ps1Core_nativeLoadState(JNIEnv* env, jclass, jstring path) 
 
 JNIEXPORT void JNICALL
 Java_io_dualpane_app_Ps1Core_nativeRelease(JNIEnv*, jclass) {
+    // 换 ROM / 退出时把金手指、候选表、冻结表一起清掉：三样都绑着上一份内容
+    dp_tools::cheatReset();
+    dp_tools::scanReset();
+    dp_tools::setFrozen(nullptr, nullptr, nullptr, 0);
     if (g_loaded) {
         retro_unload_game();
         g_loaded = false;
@@ -410,6 +450,9 @@ Java_io_dualpane_app_Ps1Core_nativeRelease(JNIEnv*, jclass) {
         g_inited = false;
     }
 }
+
+// 金手指 / 内存读写 / CE 式扫描 / 冻结（签名与 Java 侧 Ps1Core 一一对应）
+DP_DECL_RETRO_TOOLS_JNI(Ps1Core)
 
 }  // extern "C"
 

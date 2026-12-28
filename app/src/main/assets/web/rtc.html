@@ -7,7 +7,11 @@
 <style>
   :root { --safeB: 0px; }
   *, *::before, *::after { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; background: #000; height: 100%; overflow: hidden; }
+  html, body { margin: 0; padding: 0; background: #000; height: 100%; overflow: hidden;
+    /* 【0.1.322】虚拟键长按会被浏览器当成「选字」→ 弹复制/粘贴菜单，把游戏打断。
+       touch-callout 是这套里最关键的一条（老 WebView 认它），tap-highlight 去掉长按的灰块。 */
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
   /* 整页容器：手动旋转就整层转，画面 / 四颗按钮 / 抽屉 / 手柄一起走 */
   #screen { position: fixed; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden;
     transform-origin: 0 0; background: #000; }
@@ -123,7 +127,9 @@
   #pad button { width: var(--k); height: var(--k); border-radius: 50%; border: 1px solid #3B4654;
     background: rgba(22,27,33,.62); color: #E8F0F8; font: calc(var(--k) * 0.28)/1 system-ui, sans-serif;
     touch-action: none; -webkit-user-select: none; user-select: none; }
-  #pad button.pressed { background: rgba(28,58,40,.78); border-color: #7CFF9B; color: #CFFFE0; }
+  /* 【0.1.323】locked=双击锁定按住，按住色同 .pressed，另加一圈亮边 */
+  #pad button.pressed, #pad button.locked { background: rgba(28,58,40,.78); border-color: #7CFF9B; color: #CFFFE0; }
+  #pad button.locked { outline: 2px solid rgba(124,255,155,.95); outline-offset: -3px; }
   /* 【1.0.2】键盘/手柄按下的同一反馈（实体键没有 pointer 事件，靠脚本点亮） */
   #pad button.gp { background: rgba(28,58,40,.78); border-color: #7CFF9B; color: #CFFFE0; }
   #pad .pill { width: calc(var(--k) * 1.55); height: calc(var(--k) * 0.72);
@@ -207,6 +213,43 @@
 </style>
 </head>
 <body>
+<script>
+/* 【0.1.322】长按不再弹「复制/粘贴」：虚拟键长按 0.4 秒，安卓浏览器会把手上的字符
+   当成可选中文本，弹出选择手柄 + 上下文菜单，游戏直接被打断。
+   CSS 的 touch-callout / user-select 只能压住「选区」，压不住菜单本身，所以这里
+   再把 contextmenu、selectstart 两个默认行为一起拦掉。 */
+document.addEventListener('contextmenu', function (e) { e.preventDefault(); }, false);
+document.addEventListener('selectstart', function (e) { e.preventDefault(); }, false);
+</script>
+<script src="/asset/keepawake.js"></script>
+<script src="/asset/taphold.js"></script>
+<script>
+/* 【0.1.322】「屏幕常亮」开关的状态显示。DPKeepAwake 在 keepawake.js 里，
+   默认就是开的；第一次摸屏才真正激活（浏览器 autoplay 规则）。 */
+document.addEventListener('DOMContentLoaded', function () {
+  var btn = document.getElementById('keepBtn');
+  if (!btn || !window.DPKeepAwake) return;
+  var K = window.DPKeepAwake;
+  function paint(s) {
+    var live = (s === 'lock' || s === 'video');
+    if (s === 'unavailable') { btn.textContent = '不可用'; btn.classList.remove('on'); return; }
+    if (live) { btn.textContent = '已开'; btn.classList.add('on'); return; }
+    btn.textContent = K.enabled ? '开' : '关';
+    btn.classList.remove('on');
+  }
+  paint(K.state);
+  K.onstate = paint;
+  btn.addEventListener('click', function () {
+    K.toggle();
+    paint(K.state === 'idle' && K.enabled ? 'idle' : (K.enabled ? K.state : 'idle'));
+  });
+});
+
+/* 【0.1.323】可疑浏览器（国产壳/车机自带）首次进页提示：按键已改成点按，长按弹菜单请换 Chrome */
+document.addEventListener('DOMContentLoaded', function () {
+  if (window.DPTapHold) DPTapHold.hint();
+});
+</script>
 <div id="screen">
 <canvas id="cv"></canvas>
 <div id="srcbox"><img id="i0" alt=""><img id="i1" alt=""></div>
@@ -255,6 +298,8 @@
     </div>
     <label>虚拟按键 <button id="padBtn" class="inl">开</button></label>
     <label>按键自检 <button id="probeBtn" class="inl">关</button></label>
+    <!-- 【0.1.322】屏幕常亮：不摸屏时系统会自己熄屏，画面就黑了（「仅看画面」那档最明显） -->
+    <label>屏幕常亮 <button id="keepBtn" class="inl">开</button></label>
     <div class="tip hide">铺满 = 按屏幕比例放大到没有黑边，超出部分裁掉。缩放 = 画面放大方式（像素档按整数倍放大，复古画面更锐）。触摸板 = 副屏只放大上屏时，点上屏任意位置就按同相对位置按下屏（NDS 塞尔达 / 3DS 下屏菜单都能点），需要主机「设置 → 副机接管下屏触控」也打开。</div>
   </div>
 
@@ -332,7 +377,8 @@
       <div class="tip" id="apkInfo">读取中…</div>
       <div class="row">
         <button id="apkDl">下载 APK</button>
-        <button id="apkLink">装好后直连</button>
+        <button id="apkLink">网页副屏</button>
+        <button id="apkNative">原生副屏</button>
       </div>
       <div id="stat" class="tip">状态加载中…</div>
       <div id="diagBox" style="display:none;max-height:170px;overflow:auto;white-space:pre-wrap;
@@ -1702,6 +1748,23 @@
     e.stopPropagation();
     location.href = 'dualpane://connect?host=' + encodeURIComponent(location.host);
   });
+  // 【1.1.1】原生副屏：app 里那套画面完全不经过 WebView，车机/电视的老内核也能正常显示。
+  // 旧版 app 没有 dualpane://pad 这个入口，点了会没反应，所以留一个兜底提示。
+  document.getElementById('apkNative').addEventListener('click', function (e) {
+    e.stopPropagation();
+    setHud('正在拉起原生副屏…');
+    let left = false;
+    document.addEventListener('visibilitychange', function once() {
+      if (document.hidden) left = true;
+      document.removeEventListener('visibilitychange', once);
+    });
+    location.href = 'dualpane://pad?host=' + encodeURIComponent(location.host) + '&sid=bottom';
+    setTimeout(function () {
+      if (!left && !document.hidden) {
+        setHud('这台设备上的 app 版本太旧，没有原生副屏入口，先下载上面的 APK 覆盖安装');
+      }
+    }, 1600);
+  });
 
   // ---------- 手柄 ----------
   // 【0.1.237】按键层默认就开（副屏就是拿来玩的），显隐开关挪进菜单球「工具」；
@@ -1735,26 +1798,23 @@
     } catch (_) {}
     return false;
   }
+  /* 【0.1.323】点按交互（taphold.js）：单击=自动按住 320ms，同键双击=锁定按住，再点一下松开。
+     浏览器会把长按截走（国产壳不认 contextmenu 拦截），所以按键不再依赖「按住不放」。 */
   pad.querySelectorAll('button[data-bit]').forEach(function (btn) {
-    const bit = 1 << parseInt(btn.dataset.bit, 10);
-    const down = function (ev) {
-      ev.preventDefault(); ev.stopPropagation();
-      btn.classList.add('pressed');
-      if (emuPad(parseInt(btn.dataset.bit, 10), true)) return;   // 复古内核里只走转发
-      keyMask |= bit;
-      sendInput({ t: 'key', m: keyMask });
-    };
-    const up = function (ev) {
-      ev.preventDefault(); ev.stopPropagation();
-      btn.classList.remove('pressed');
-      if (emuPad(parseInt(btn.dataset.bit, 10), false)) return;
-      keyMask &= ~bit;
-      sendInput({ t: 'key', m: keyMask });
-    };
-    btn.addEventListener('pointerdown', down);
-    btn.addEventListener('pointerup', up);
-    btn.addEventListener('pointercancel', up);
-    btn.addEventListener('pointerleave', up);
+    const idx = parseInt(btn.dataset.bit, 10);
+    const bit = 1 << idx;
+    DPTapHold.bind(btn, {
+      down: function () {
+        if (emuPad(idx, true)) return;      // 复古内核里只走转发
+        keyMask |= bit;
+        sendInput({ t: 'key', m: keyMask });
+      },
+      up: function () {
+        if (emuPad(idx, false)) return;
+        keyMask &= ~bit;
+        sendInput({ t: 'key', m: keyMask });
+      }
+    });
   });
 
   /**

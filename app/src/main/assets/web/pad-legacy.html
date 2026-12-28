@@ -168,6 +168,15 @@
 </head>
 <body>
 
+<script>
+/* 【0.1.322】长按虚拟键不再弹「复制/粘贴」菜单；同时把屏幕常亮挂上去——
+   老设备（Wii U / PSV / 老 WebView）恰恰是最容易自己熄屏的那批。 */
+document.addEventListener('contextmenu', function (e) { e.preventDefault(); }, false);
+document.addEventListener('selectstart', function (e) { e.preventDefault(); }, false);
+</script>
+<script src="/asset/keepawake.js"></script>
+<script src="/asset/taphold.js"></script>
+
 <div id="rot">
 
 <button id="ball"><i class="b1"></i><i class="b2"></i><i class="b3"></i></button>
@@ -600,47 +609,30 @@
       if (all[i].getAttribute('data-bit')) padNodes.push(all[i]);
     }
   })();
+  /* 【0.1.323】点按交互（taphold.js）：单击=自动按住 320ms，同键双击=锁定按住，再点一下松开。
+     老设备浏览器同样会截长按，所以这里同样不再依赖「按住不放」。 */
   function bindPad(el) {
     var bit = parseInt(el.getAttribute('data-bit'), 10);
     var nav = NAV_BY_BIT[bit];
-    var holdT = 0, holdI = 0, pressing = false;
-    function cls(on) {
-      var c = el.className.replace(/(^|\s)on(\s|$)/g, ' ');
-      el.className = on ? (c + ' on') : c;
-    }
-    function down(ev) {
-      if (ev && ev.preventDefault) ev.preventDefault();
-      if (pressing) return;              // 老设备 touchstart/mousedown 可能都来一发
-      pressing = true;
-      cls(true);
-      if (padNav && nav) {
-        navSend(nav);
-        if (nav !== 'ok' && nav !== 'back') {   // 方向按住连发，长列表不用一格格点
-          holdT = setTimeout(function () {
-            holdI = setInterval(function () { if (pressing) navSend(nav); }, 160);
-          }, 380);
-        }
-        return;
-      }
-      padMask |= bit; padPush();
-    }
-    function up(ev) {
-      if (ev && ev.preventDefault) ev.preventDefault();
-      if (!pressing) return;
-      pressing = false;
-      cls(false);
-      if (holdT) { clearTimeout(holdT); holdT = 0; }
-      if (holdI) { clearInterval(holdI); holdI = 0; }
-      if (padNav && nav) return;
-      padMask &= ~bit; padPush();
-    }
-    el.addEventListener('touchstart', down, false);
-    el.addEventListener('touchend', up, false);
-    el.addEventListener('touchcancel', up, false);
-    el.addEventListener('mousedown', down, false);
-    el.addEventListener('mouseup', up, false);
+    DPTapHold.bind(el, {
+      holdClass: 'on',        // 老页面的按下态是 .on（theme.css 里 #padlayer .pb.on）
+      down: function () {
+        if (padNav && nav) { navSend(nav); return; }
+        padMask |= bit; padPush();
+      },
+      up: function () {
+        if (padNav && nav) return;   // 菜单档这一发没进内核，不要多发一次松开
+        padMask &= ~bit; padPush();
+      },
+      // 锁定后方向连发（菜单长列表不用一格格点）
+      repeat: function () {
+        if (padNav && nav && nav !== 'ok' && nav !== 'back') navSend(nav);
+      },
+      repeatMs: 160
+    });
   }
   for (var pi = 0; pi < padNodes.length; pi++) bindPad(padNodes[pi]);
+  if (window.DPTapHold) DPTapHold.hint();
 
   // 顶部状态条：席位 / 档位两个快捷键（老设备触摸时 touch 与 mouse 会各来一发，用时间戳去重）
   // 【0.1.315】0.1.314 在这里加过第三颗「慢速」胶囊，属于设计错误：HUD 只在手柄层显示，

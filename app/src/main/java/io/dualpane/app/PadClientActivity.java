@@ -12,10 +12,13 @@ import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -44,6 +47,8 @@ public class PadClientActivity extends Activity {
 
     public static final String EXTRA_HOST = "host";
     public static final String EXTRA_SLOT = "slot";
+    /** 【1.1.1】指定先看哪块屏：bottom（默认）/ top / both */
+    public static final String EXTRA_SID = "sid";
 
     private static final String PREFS = "dp_pad_client";
     private static final String KEY_HOST = "host";
@@ -72,10 +77,24 @@ public class PadClientActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService net = Executors.newSingleThreadExecutor();
 
-    private TextView status, slotBtn, layoutBtn;
+    private TextView status, slotBtn, layoutBtn, sidBtn;
     /** 【0.1.218】纯手柄也要能切标准布局（ABXY + L/R），默认简易 */
     private boolean standard;
     private FrameLayout padBox;
+
+    // ---- 【1.1.1】原生画面：不经过 WebView，车机/电视那种老内核也能跑 ----
+
+    private ScreenView screen;
+    private MjpegClient mjpeg;
+    /** bottom = 下屏（主用，带触摸）/ top = 上屏 / both = 双屏 */
+    private String curSid = "bottom";
+    /** 触摸回传单独一条线程：不能跟按键挤，否则 move 会把按下抬起堵在后面 */
+    private final ExecutorService touchNet = Executors.newSingleThreadExecutor();
+    private long lastTouchAt;
+    /** 已上报给主机的画面格像素尺寸（0 = 还没量出来） */
+    private int reportW, reportH;
+    /** 副屏帧率：30 省带宽、老设备友好；60 更跟手。顶栏「屏」按钮长按切换 */
+    private int streamFps = 30;
 
     // ---- 记住地址与席位：下次进来直接回填，别让用户每次输 IP ----
 
@@ -97,10 +116,20 @@ public class PadClientActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         host = getIntent().getStringExtra(EXTRA_HOST);
+        // dualpane://pad?host=&sid= —— 扫码/副屏页按钮直连原生页用
+        android.net.Uri dl = getIntent().getData();
+        if ((host == null || host.trim().isEmpty()) && dl != null) {
+            String h = dl.getQueryParameter("host");
+            if (h != null && !h.trim().isEmpty()) host = h;
+        }
         if (host == null || host.trim().isEmpty()) host = host(this);
         host = host.trim();
         slot = getIntent().getIntExtra(EXTRA_SLOT, slot(this));
         if (slot < 1 || slot > Devices.MAX_SLOT) slot = 1;
+
+        String s0 = getIntent().getStringExtra(EXTRA_SID);
+        if ((s0 == null || s0.isEmpty()) && dl != null) s0 = dl.getQueryParameter("sid");
+        if (s0 != null && !s0.isEmpty()) curSid = s0;
 
         setContentView(buildUi());
 
@@ -108,9 +137,17 @@ public class PadClientActivity extends Activity {
         send(0, true);
     }
 
+    /** 回到前台才拉流：后台挂着一条 MJPEG 只会白耗电和带宽。 */
+    @Override
+    protected void onStart() {
+        super.onStart();
+        startStream();
+    }
+
     @Override
     protected void onStop() {
         super.onStop();
+        stopStream();
         mask = 0;
         send(0, true);
     }
@@ -118,7 +155,13 @@ public class PadClientActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        stopStream();
+        if (screen != null) {
+            screen.release();
+            screen = null;
+        }
         net.shutdownNow();
+        touchNet.shutdownNow();
     }
 
     // ---------------------------------------------------------------- 界面
@@ -165,6 +208,16 @@ public class PadClientActivity extends Activity {
         });
         bar.addView(layoutBtn);
 
+        // 【1.1.1】切屏：换 sid 必须重开一条流（服务端按 cid+sid 登记，sid 变了就是另一路）
+        sidBtn = key(sidLabel(), 0, 50, 30, false);
+        sidBtn.setTextColor(Color.parseColor("#CFEBC8"));
+        sidBtn.setOnClickListener(v -> cycleSid());
+        sidBtn.setOnLongClickListener(v -> {
+            toggleFps();
+            return true;
+        });
+        bar.addView(sidBtn);
+
         slotBtn = key("P" + slot, 0, 44, 30, false);
         slotBtn.setTextColor(Color.parseColor("#CFEBC8"));
         slotBtn.setOnClickListener(v -> switchSlot());
@@ -179,18 +232,57 @@ public class PadClientActivity extends Activity {
         return root;
     }
 
-    /** 布局重建：简易 = 方向 + B/A；标准 = 方向 + L/R + ABXY */
+    /**
+     * 布局重建：简易 = 方向 + B/A；标准 = 方向 + L/R + ABXY。
+     *
+     * 【1.1.1】中间多了画面这一格。按屏幕比例分两种排法：
+     *  - 宽屏（车机 1254×387、横置平板）：左按键 | 画面 | 右按键，画面占 1.7 份
+     *  - 竖屏（手机）：上画面 / 下按键
+     * 以前这里没有画面，副屏只能靠 WebView，车机那类老内核里必塌。
+     */
     private void rebuildPads() {
         if (padBox == null) return;
         padBox.removeAllViews();
+
+        // screen 可能还挂在上一轮的 row 里，先摘下来再复用
+        if (screen != null && screen.getParent() instanceof ViewGroup) {
+            ((ViewGroup) screen.getParent()).removeView(screen);
+        }
+        if (screen == null) {
+            screen = new ScreenView(this);
+            screen.setTouchSink((nx, ny, action) -> postTouch(nx, ny, action));
+            // 布局定下来再按真实像素重连一次，避免整屏宽上报
+            screen.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> syncViewport());
+        }
+
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        boolean wide = dm.widthPixels > dm.heightPixels;
+
         LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(10), dp(10), dp(10), dp(10));
-        row.addView(buildLeft(), new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(buildRight(), new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        row.setGravity(Gravity.CENTER);
+        row.setPadding(dp(6), dp(6), dp(6), dp(6));
+
+        if (wide) {
+            row.addView(buildLeft(), new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(screen, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.MATCH_PARENT, 1.7f));
+            row.addView(buildRight(), new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        } else {
+            row.addView(screen, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+            LinearLayout pads = new LinearLayout(this);
+            pads.setOrientation(LinearLayout.HORIZONTAL);
+            pads.setGravity(Gravity.CENTER);
+            pads.addView(buildLeft(), new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            pads.addView(buildRight(), new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(pads, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
         padBox.addView(row, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     }
@@ -481,13 +573,11 @@ public class PadClientActivity extends Activity {
         final int value = m;
         net.execute(() -> {
             boolean ok = post(cid, value);
-            ui.post(() -> {
-                if (status == null) return;
-                status.setText((ok ? "手柄 · " : "连不上 · ") + host + " · P" + slot
-                        + " · 掩码 " + value);
-                if (!ok) Toast.makeText(PadClientActivity.this,
-                        "连不上 " + host, Toast.LENGTH_SHORT).show();
-            });
+            // 【1.1.1】成功不再写 status：那行现在归连接状态用，两边抢会一直闪
+            if (!ok) {
+                ui.post(() -> Toast.makeText(PadClientActivity.this,
+                        "连不上 " + host, Toast.LENGTH_SHORT).show());
+            }
         });
     }
 
@@ -510,5 +600,104 @@ public class PadClientActivity extends Activity {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    // ---------------------------------------------------------------- 画面
+
+    private void startStream() {
+        stopStream();
+        if (host == null || host.isEmpty() || screen == null) return;
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        // 上报画面格自己的像素尺寸。早先传整屏宽（2280）时，服务端会把 400×240
+        // 放大近六倍再编码，白白多花带宽和解码时间，画面并没有更清楚。
+        int vw = reportW > 0 ? reportW
+                : (screen.getWidth() > 0 ? screen.getWidth() : (int) (dm.widthPixels * 0.46f));
+        int vh = reportH > 0 ? reportH
+                : (screen.getHeight() > 0 ? screen.getHeight() : dm.heightPixels);
+        MjpegClient m = new MjpegClient(host, curSid, "pad" + slot,
+                vw, vh, streamFps, new MjpegClient.Sink() {
+            @Override
+            public void onFrame(byte[] jpeg, long recvAtMs) {
+                ScreenView s = screen;
+                if (s != null) s.submit(jpeg);
+            }
+
+            @Override
+            public void onState(String text, boolean live) {
+                ui.post(() -> {
+                    if (status != null) status.setText(text + " · " + sidLabel() + " · " + host);
+                });
+            }
+        });
+        mjpeg = m;
+        m.start();
+    }
+
+    private void stopStream() {
+        MjpegClient m = mjpeg;
+        mjpeg = null;
+        if (m != null) m.stop();
+        if (screen != null) screen.clear();
+    }
+
+    /** 画面格尺寸定下来后按真实像素重连；变化不到 1/6 就不折腾，免得一直重连。 */
+    private void syncViewport() {
+        if (screen == null) return;
+        int w = screen.getWidth(), h = screen.getHeight();
+        if (w <= 0 || h <= 0) return;
+        if (reportW > 0 && Math.abs(w - reportW) * 6 < w && Math.abs(h - reportH) * 6 < h) return;
+        reportW = w;
+        reportH = h;
+        startStream();
+    }
+
+    private void cycleSid() {
+        curSid = "bottom".equals(curSid) ? "top" : ("top".equals(curSid) ? "both" : "bottom");
+        if (sidBtn != null) sidBtn.setText(sidLabel());
+        startStream();      // 换 sid 必须重开一条流，服务端按 cid+sid 登记
+    }
+
+    /** 30fps 省一半带宽、老设备解码压力小；60fps 更跟手。默认 30。 */
+    private void toggleFps() {
+        streamFps = streamFps == 30 ? 60 : 30;
+        Toast.makeText(this, "副屏帧率 " + streamFps + "fps", Toast.LENGTH_SHORT).show();
+        startStream();
+    }
+
+    private String sidLabel() {
+        if ("top".equals(curSid)) return "上屏";
+        if ("both".equals(curSid)) return "双屏";
+        return "下屏";
+    }
+
+    /** 下屏当触摸板：坐标已是画面内的 0~1，主机侧原样透给内核。 */
+    private void postTouch(float nx, float ny, int action) {
+        String act = action == MotionEvent.ACTION_DOWN ? "down"
+                : (action == MotionEvent.ACTION_UP ? "up" : "move");
+        // move 限流到 ~60Hz：触摸屏一抖会连发好几个包，没必要
+        if ("move".equals(act)) {
+            long now = SystemClock.uptimeMillis();
+            if (now - lastTouchAt < 16) return;
+            lastTouchAt = now;
+        }
+        final String body = "x=" + nx + "&y=" + ny + "&action=" + act + "&sid=" + curSid;
+        touchNet.execute(() -> {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL("http://" + host + "/api/touch").openConnection();
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setConnectTimeout(1200);
+                c.setReadTimeout(1200);
+                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                try (OutputStream os = c.getOutputStream()) {
+                    os.write(body.getBytes(StandardCharsets.UTF_8));
+                }
+                c.getResponseCode();
+            } catch (Exception ignored) {
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        });
     }
 }

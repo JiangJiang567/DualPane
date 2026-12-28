@@ -207,6 +207,8 @@ public class EmulatorActivity extends Activity {
     private String fpsTextLast = "";
     /** 0.1.114：加速倍率（1/2/3），按内核各存一份偏好 */
     private int turboSpeed = 1;
+    /** 加速档落盘用的 key：0.1.317 起复古内核单列一份，免得和 NDS 互相覆盖 */
+    private String turboKey = "turboNds";
     private TextView turboBtn;
     /** 【0.1.215】开加速那一刻的常驻内存基线（MB）；-1 表示当前没开加速 */
     private long turboRssBase = -1;
@@ -380,9 +382,11 @@ public class EmulatorActivity extends Activity {
                 .getString("keysMode", "auto");
         // 0.1.114：加速倍率按内核各记一份（NDS 满速跑 3x 没压力，3DS 2x 更合适）
         // 【0.1.215】3DS 上限压到 2x：真机实测 3x 会让倍速掉到 0.31（比原速还慢三倍）
+        // 【0.1.317】复古内核（GBA/MD/SFC/PS1/FC）共用一份 "turboRetro"，不占 NDS 的口味
+        turboKey = core instanceof Emulator3DS ? "turbo3ds"
+                : RetroTools.platOf(core) != null ? "turboRetro" : "turboNds";
         turboSpeed = Math.max(1, Math.min(core instanceof Emulator3DS ? 2 : 3,
-                getSharedPreferences("dp_pref", MODE_PRIVATE)
-                        .getInt(core instanceof Emulator3DS ? "turbo3ds" : "turboNds", 1)));
+                getSharedPreferences("dp_pref", MODE_PRIVATE).getInt(turboKey, 1)));
         applyTurbo();
 
         root = new FrameLayout(this);
@@ -2846,7 +2850,7 @@ public class EmulatorActivity extends Activity {
             int cap = (core instanceof Emulator3DS) ? 2 : 3;
             turboSpeed = turboSpeed >= cap ? 1 : turboSpeed + 1;
             getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
-                    .putInt(core instanceof Emulator3DS ? "turbo3ds" : "turboNds", turboSpeed)
+                    .putInt(turboKey, turboSpeed)
                     .apply();
             applyTurbo();
         });
@@ -2883,7 +2887,9 @@ public class EmulatorActivity extends Activity {
             toggleQuickMenu();
             ToolPanels.showMemory(this, core);
         });
-        dbgAdd(memBtn);
+        // 0.1.317：原先走 dbgAdd（开发者菜单后才出），等于用户永远找不到。
+        // 工具三件套要么都露、要么都藏，统一改成常显。
+        addQuickRow(memBtn);
 
         TextView stateBtn = quickItem("▣", "即时存档", "");
         stateBtn.setOnClickListener(v -> {

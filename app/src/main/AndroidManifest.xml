@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- 【0.1.319】「局域网可见」用 dataSync 型前台服务保活，Android 14 要求单独声明这条 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- 【0.1.239】换渲染后端要换 so，只能起新进程：用精确闹钟把自己拉回来。
          Android 13+ 这条权限自动授予、不需要用户点授权（侧载场景可用）。 -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
@@ -52,15 +54,24 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
-        <!-- 纯手柄：本机不跑内核，只往另一台主机 POST /api/key（0.1.209）。
-             不需要 WebView，所以比浏览器 pad 页少一层输入延迟和底栏干扰。 -->
+        <!-- 纯手柄 / 原生副屏：本机不跑内核，只往另一台主机拉流 + POST /api/key（0.1.209）。
+             不需要 WebView，所以比浏览器 pad 页少一层输入延迟和底栏干扰，
+             车机/电视那种锁死出厂内核的设备也能正常显示（1.1.1 起带画面）。
+             dualpane://pad?host=&sid= 是直连入口：扫码或副屏页按钮拉起本篇原生页。 -->
         <activity
             android:name=".PadClientActivity"
-            android:exported="false"
+            android:exported="true"
             android:launchMode="singleTop"
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dualpane" android:host="pad" />
+            </intent-filter>
+        </activity>
 
         <!-- 副机模式：全屏 WebView 打开主机页面，与主机共用同一套输入/渲染。
              0.1.193 起多了一个 dualpane://connect?host= 入口：副屏页里「装好后直连」
@@ -96,6 +107,19 @@
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
         <!-- 【0.1.278】内置彩蛋小游戏已彻底撤除，MiniGameActivity 不再注册 -->
+
+        <!-- 【0.1.319】对等双机：看另一台的库、拉 ROM、让对方当主机 -->
+        <activity
+            android:name=".RemoteLibActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- 【0.1.319】局域网可见：前台服务保活，没开副屏时 /api/peer 也能被扫到 -->
+        <service
+            android:name=".PeerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- 【0.1.239】换渲染后端后的「重启垫片」：刻意放在独立进程 :restart，
              它做前台可见窗口，再替我们把主进程的 MainActivity 拉起来，
