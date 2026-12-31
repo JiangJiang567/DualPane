@@ -162,14 +162,19 @@ public class MainActivity extends Activity {
     /** 【1.0.4】本次启动是不是全新安装（决定首启引导弹不弹） */
     private boolean freshInstall;
     // 0.1.119 主机风统一色板：之前黄/绿/白描边四套强调色混用，这里收敛成一套。
-    private static final int UI_BG = Color.parseColor("#0E1116");
-    private static final int UI_CARD = Color.parseColor("#161B22");
-    private static final int UI_CARD_ALT = Color.parseColor("#1C2128");
+    // 【0.1.327】C 方案换皮：底色压深一档、描边降饱和、文字提亮一档，
+    // 并把「语义色」单独收口（成功/警告/错误只给状态行用，按钮一律不染语义色）。
+    private static final int UI_BG = Color.parseColor("#0B0F14");
+    private static final int UI_CARD = Color.parseColor("#151A21");
+    private static final int UI_CARD_ALT = Color.parseColor("#1B222B");
     private static final int UI_ACCENT = Color.parseColor("#F0B429");
     private static final int UI_ACCENT_DARK = Color.parseColor("#C98F14");
-    private static final int UI_TEXT = Color.parseColor("#E6EDF3");
-    private static final int UI_MUTED = Color.parseColor("#8B949E");
-    private static final int UI_BORDER = Color.parseColor("#30363D");
+    private static final int UI_TEXT = Color.parseColor("#E8EEF5");
+    private static final int UI_MUTED = Color.parseColor("#8A97A6");
+    private static final int UI_BORDER = Color.parseColor("#262E38");
+    private static final int UI_OK = Color.parseColor("#3FB950");
+    private static final int UI_WARN = Color.parseColor("#D29922");
+    private static final int UI_ERR = Color.parseColor("#F85149");
 
     private static final int NAV_ON = UI_CARD_ALT;
     private static final int NAV_OFF = UI_BG;
@@ -237,7 +242,7 @@ public class MainActivity extends Activity {
         LinearLayout settingsPage = new LinearLayout(this);
         settingsPage.setOrientation(LinearLayout.HORIZONTAL);
         settingsPage.setGravity(Gravity.CENTER_VERTICAL);
-        settingsPage.setPadding(24, 12, 24, 12);
+        settingsPage.setPadding(dp(12), dp(8), dp(12), dp(8));
 
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
@@ -259,8 +264,10 @@ public class MainActivity extends Activity {
         TextView settingsTitle = new TextView(this);
         settingsTitle.setText("设置");
         settingsTitle.setTextColor(UI_TEXT);
-        settingsTitle.setTextSize(22f);
-        settingsTitle.setGravity(Gravity.CENTER);
+        settingsTitle.setTextSize(20f);
+        settingsTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        // 【0.1.327】标题左对齐加粗（以前 22sp 居中，右边两颗亮胶囊比标题还抢眼，层级是反的）
+        settingsTitle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         // 【0.1.260】长按标题 2 秒 = 显示/隐藏设置页里的调试项（与游戏内 ⚙ 同一个开关）
         settingsTitle.setOnLongClickListener(v -> {
             boolean now = !debugItemsOn();
@@ -276,18 +283,19 @@ public class MainActivity extends Activity {
 
         // 【0.1.252】默认「简单模式」：密钥/诊断/副屏布局/输入分工/界面布局这些调试与进阶项整块隐藏，
         // 只留 游戏与存储 + 手柄模式 + 视频 + 副屏与推流，做到默认就能开玩。要用进阶项点一下这个开关。
-        simpleBtn = button(R.drawable.ic_dp_settings, "高级设置：关", v -> {
+        simpleBtn = chip(button(R.drawable.ic_dp_settings, "高级设置：关", v -> {
             boolean now = simpleUiOn();
             getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
                     .putBoolean("simple_ui", !now).apply();
             applySimpleUi();
-        });
+        }));
         titleRow.addView(simpleBtn);
 
-        allSecBtn = button(R.drawable.ic_dp_tools, "全部展开", v -> {
+        allSecBtn = chip(button(R.drawable.ic_dp_tools, "全部展开", v -> {
             boolean all = toggleAllSections();
-            allSecBtn.setText(all ? "全部收起" : "全部展开");
-        });
+            allSecBtn.setText(iconLabel(R.drawable.ic_dp_tools,
+                    all ? "全部收起" : "全部展开", UI_MUTED, 13));
+        }));
         titleRow.addView(allSecBtn);
         left.addView(titleRow);
         // 分区是后面逐段建的，等这一轮布局跑完再统一按模式收一次
@@ -296,60 +304,59 @@ public class MainActivity extends Activity {
         LinearLayout sec_game = beginSection(left, "游戏", "game", R.drawable.ic_dp_cartridge);
 
         romText = new TextView(this);
-        romText.setTextColor(UI_ACCENT);
+        // 【0.1.327】当前 ROM 行：以前是整段强调金 + 居中 + 不换行限制，长文件名能铺三行，
+        // 还把分区里唯一的金色让给了它（比标题还亮）。现在走正文色、左对齐、单行中间省略。
+        romText.setTextColor(UI_TEXT);
         romText.setTextSize(13f);
-        romText.setGravity(Gravity.CENTER);
-        romText.setPadding(0, 12, 0, 0);
-        sec_game.addView(romText);
+        romText.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        romText.setPadding(dp(10), dp(8), dp(10), 0);
+        romText.setSingleLine(true);
+        romText.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        sec_game.addView(romText, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setGravity(Gravity.CENTER);
-        row1.setPadding(0, 12, 0, 0);
-        row1.addView(button(R.drawable.ic_dp_cartridge, "选 ROM 目录", v -> pickRomTree()));
+        // 【0.1.327】C 方案：整段改成 settingsRow + addCells 的等宽栅格。
+        // 以前每行自己 new LinearLayout + 塞 GRAVITY.CENTER + WRAP 宽度，字多的挤字少的，
+        // 三颗并排宽度参差、行距 12/10 混着来 —— 这是「排版乱」的主要来源。
+        LinearLayout row1 = settingsRow(12);
+        addCells(row1, button(R.drawable.ic_dp_cartridge, "选 ROM 目录", v -> pickRomTree()));
         sec_game.addView(row1);
 
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setGravity(Gravity.CENTER);
-        row2.setPadding(0, 10, 0, 0);
-        row2.addView(button(R.drawable.ic_dp_library, "从目录选择", v -> showRomList()));
-        row2.addView(button(R.drawable.ic_dp_cartridge, "重载 ROM", v -> reloadCurrent()));
+        LinearLayout row2 = settingsRow(10);
         autoLoadBtn = button("", v -> toggleAutoLoad());
-        row2.addView(autoLoadBtn);
+        addCells(row2,
+                button(R.drawable.ic_dp_library, "从目录选择", v -> showRomList()),
+                button(R.drawable.ic_dp_cartridge, "重载 ROM", v -> reloadCurrent()),
+                autoLoadBtn);
         sec_game.addView(row2);
+        updateAutoLoadBtn();
 
-        LinearLayout row3 = new LinearLayout(this);
-        row3.setOrientation(LinearLayout.HORIZONTAL);
-        row3.setGravity(Gravity.CENTER);
-        row3.setPadding(0, 10, 0, 0);
-        row3.addView(button(R.drawable.ic_dp_display, "打开游戏画面", v -> openEmulator()));
-        row3.addView(button(R.drawable.ic_dp_stream, "副机模式", v -> connectAsClient()));
+        LinearLayout row3 = settingsRow(10);
         streamDiagBtn = button(R.drawable.ic_dp_tools, "推流诊断", v -> showStreamDiag());
         streamDiagBtn.setVisibility(simpleUiOn() ? android.view.View.GONE : android.view.View.VISIBLE);
+        addCells(row3,
+                button(R.drawable.ic_dp_display, "打开游戏画面", v -> openEmulator()),
+                button(R.drawable.ic_dp_stream, "副机模式", v -> connectAsClient()));
+        // 推流诊断是诊断项，单独一行靠左摆，不参与等宽栅格（它会被简单模式整颗藏掉）
         row3.addView(streamDiagBtn);
         sec_game.addView(row3);
 
         // 【e11】已装标题（本体/更新/DLC）的占用与删除，独立成一页
-        LinearLayout rowStore = new LinearLayout(this);
-        rowStore.setOrientation(LinearLayout.HORIZONTAL);
-        rowStore.setGravity(Gravity.CENTER);
-        rowStore.setPadding(0, 10, 0, 0);
-        rowStore.addView(button(R.drawable.ic_dp_save, "存储管理", v -> showStorageManager()));
-        rowStore.addView(button(R.drawable.ic_dp_key, "金手指目录", v -> showCheatDirs()));
-        rowStore.addView(button(R.drawable.ic_dp_chip, "PS1 BIOS", v -> pickPs1Bios()));
+        LinearLayout rowStore = settingsRow(10);
+        addCells(rowStore,
+                button(R.drawable.ic_dp_save, "存储管理", v -> showStorageManager()),
+                button(R.drawable.ic_dp_key, "金手指目录", v -> showCheatDirs()),
+                button(R.drawable.ic_dp_chip, "PS1 BIOS", v -> pickPs1Bios()));
         sec_game.addView(rowStore);
 
         // 【1.0.10】3DS 补丁 / DLC 默认不进游戏列表（它们不是能直接启动的游戏）。
         // 想全看见就打开这个开关，重扫一次即生效；关掉后折叠到 3DS 页底部那行入口。
-        LinearLayout rowExtras = new LinearLayout(this);
-        rowExtras.setOrientation(LinearLayout.HORIZONTAL);
-        rowExtras.setGravity(Gravity.CENTER);
-        rowExtras.setPadding(0, dp(10), 0, 0);
-        rowExtras.addView(button(R.drawable.ic_dp_chip, extrasBtnText(), v -> {
+        LinearLayout rowExtras = settingsRow(10);
+        addCells(rowExtras, button(R.drawable.ic_dp_chip, extrasBtnText(), v -> {
             boolean on = !Library.show3dsExtras(this);
             Library.setShow3dsExtras(this, on);
-            ((Button) v).setText(iconLabel(R.drawable.ic_dp_chip, extrasBtnText(), UI_ACCENT, 14));
+            ((Button) v).setText(iconLabel(R.drawable.ic_dp_chip, extrasBtnText(),
+                    on ? UI_ACCENT : UI_MUTED, 13));
             Toast.makeText(this, on
                             ? "补丁 / DLC 会直接列在游戏库里"
                             : "补丁 / DLC 折叠到 3DS 页底部「已隐藏」那行",
@@ -359,12 +366,12 @@ public class MainActivity extends Activity {
         sec_game.addView(rowExtras);
 
         // 【0.1.305】PS1 BIOS 状态：没 BIOS 也照样能跑（HLE 兜底），但要让人知道现在走的是哪条
+        // 【0.1.327】改成左对齐的说明行 + 语义色（有 BIOS 绿、没 BIOS 橙），不再居中当按钮残骸
         ps1BiosText = new TextView(this);
-        ps1BiosText.setTextColor(Color.parseColor("#8FA3B0"));
         ps1BiosText.setTextSize(12f);
-        ps1BiosText.setGravity(Gravity.CENTER);
-        ps1BiosText.setPadding(0, dp(4), 0, 0);
-        ps1BiosText.setText("PS1 BIOS：" + Ps1Bios.status());
+        ps1BiosText.setGravity(Gravity.START);
+        ps1BiosText.setPadding(dp(12), dp(6), dp(12), dp(2));
+        refreshPs1BiosText();
         sec_game.addView(ps1BiosText);
 
         // 密钥/种子库、诊断、画质实验室已挪到页尾「高级」组（见 sec_adv）
@@ -392,7 +399,7 @@ public class MainActivity extends Activity {
         rowMain.setGravity(Gravity.CENTER);
         rowMain.setPadding(0, dp(4), 0, 0);
         mainSideBtn = button("", v -> toggleMainSide());
-        rowMain.addView(mainSideBtn);
+        rowMain.addView(mainSideBtn, fullCell());
         sec_layout.addView(rowMain);
 
         // 【0.1.280】「手柄模式 / 布局档位」两行删除，这套虚拟按键只服务已撤除的内置小游戏。
@@ -435,7 +442,7 @@ public class MainActivity extends Activity {
         rowGuide.setOrientation(LinearLayout.HORIZONTAL);
         rowGuide.setGravity(Gravity.CENTER);
         rowGuide.setPadding(0, dp(6), 0, 0);
-        rowGuide.addView(button("使用引导", v -> showGuide()));
+        rowGuide.addView(button("使用引导", v -> showGuide()), fullCell());
         sec_remote.addView(rowGuide);
 
         // 【0.1.319】局域网可见：不开副屏也能被对面扫到（前台服务常驻，代价是通知栏一条）
@@ -459,7 +466,7 @@ public class MainActivity extends Activity {
         rowPeerLib.setOrientation(LinearLayout.HORIZONTAL);
         rowPeerLib.setGravity(Gravity.CENTER);
         rowPeerLib.setPadding(0, dp(4), 0, 0);
-        rowPeerLib.addView(button("看另一台的游戏库", v -> openPeerLib()));
+        rowPeerLib.addView(button("看另一台的游戏库", v -> openPeerLib()), fullCell());
         sec_remote.addView(rowPeerLib);
 
         // 全局上/下屏切换：原来只有按键层里那颗「切屏」，按键层一藏就没有入口了 —— 属显示，回填到上面的组
@@ -468,7 +475,7 @@ public class MainActivity extends Activity {
         rowShow.setGravity(Gravity.CENTER);
         rowShow.setPadding(0, dp(4), 0, 0);
         pocketBtn = button("", v -> switchScreen());
-        rowShow.addView(pocketBtn);
+        rowShow.addView(pocketBtn, fullCell());
         sec_layout.addView(rowShow);
 
         // 【0.1.207】中枢模式：电视/副屏自己跑内核时，主机只当输入中枢
@@ -477,7 +484,7 @@ public class MainActivity extends Activity {
         rowHub.setGravity(Gravity.CENTER);
         rowHub.setPadding(0, dp(4), 0, 0);
         hubModeBtn = button("", v -> toggleHubMode());
-        rowHub.addView(hubModeBtn);
+        rowHub.addView(hubModeBtn, fullCell());
         sec_remote.addView(rowHub);
 
         // 【0.1.209】纯手柄：本机不跑内核，直接当另一台主机的虚拟手柄
@@ -487,7 +494,7 @@ public class MainActivity extends Activity {
         rowPadClient.setGravity(Gravity.CENTER);
         rowPadClient.setPadding(0, dp(4), 0, 0);
         padClientBtn = button(R.drawable.ic_dp_gamepad, "原生副屏（画面 + 按键）", v -> connectAsPad());
-        rowPadClient.addView(padClientBtn);
+        rowPadClient.addView(padClientBtn, fullCell());
         sec_remote.addView(rowPadClient);
 
         // 【0.1.210】内置说明书：菜单里随手就能翻，不依赖服务与网络
@@ -496,7 +503,7 @@ public class MainActivity extends Activity {
         rowHelp.setGravity(Gravity.CENTER);
         rowHelp.setPadding(0, dp(4), 0, 0);
         rowHelp.addView(button(R.drawable.ic_dp_book, "说明书（离线可读）", v ->
-                startActivity(new Intent(this, HelpActivity.class))));
+                startActivity(new Intent(this, HelpActivity.class))), fullCell());
         sec_remote.addView(rowHelp);
 
         // 输入分工与冲突（P4）+ 竖持接口预留（P5）——并入「副屏与联机」组
@@ -527,7 +534,7 @@ public class MainActivity extends Activity {
         LinearLayout rowQ = new LinearLayout(this);
         rowQ.setOrientation(LinearLayout.HORIZONTAL);
         rowQ.setGravity(Gravity.CENTER);
-        rowQ.setPadding(0, 10, 0, 0);
+        rowQ.setPadding(0, dp(10), 0, 0);
         qualityBtn = button("", v -> cycle3dsQuality());
         aaBtn = button("", v -> cycle3dsAA());
         rotBtn = button("", v -> cycle3dsRotate());
@@ -547,7 +554,7 @@ public class MainActivity extends Activity {
         LinearLayout rowQ2 = new LinearLayout(this);
         rowQ2.setOrientation(LinearLayout.HORIZONTAL);
         rowQ2.setGravity(Gravity.CENTER);
-        rowQ2.setPadding(0, 10, 0, 0);
+        rowQ2.setPadding(0, dp(10), 0, 0);
         texBtn = button("", v -> toggle3dsTexture());
         dbgAdd(texBtn);   // 【0.1.260】纹理采样是画质调参项，普通玩家不用切
         rowQ2.addView(texBtn, new LinearLayout.LayoutParams(0,
@@ -578,7 +585,7 @@ public class MainActivity extends Activity {
         LinearLayout rowQ3 = new LinearLayout(this);
         rowQ3.setOrientation(LinearLayout.HORIZONTAL);
         rowQ3.setGravity(Gravity.CENTER);
-        rowQ3.setPadding(0, 10, 0, 0);
+        rowQ3.setPadding(0, dp(10), 0, 0);
         vkBtn = button("", v -> cycleRendererBackend());
         rowQ3.addView(vkBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -595,7 +602,7 @@ public class MainActivity extends Activity {
         LinearLayout rowQ4 = new LinearLayout(this);
         rowQ4.setOrientation(LinearLayout.HORIZONTAL);
         rowQ4.setGravity(Gravity.CENTER);
-        rowQ4.setPadding(0, 10, 0, 0);
+        rowQ4.setPadding(0, dp(10), 0, 0);
         shaderClearBtn = button(R.drawable.ic_dp_tools, "清 3DS 着色器缓存", v -> {
             ShaderCache.clear(0);
             Toast.makeText(this, String.format("已清 %d 个着色器缓存文件（%.1f MB），下次载入 3DS 会重新编译",
@@ -624,7 +631,7 @@ public class MainActivity extends Activity {
         urlText.setTextColor(UI_TEXT);
         urlText.setTextSize(15f);
         urlText.setGravity(Gravity.CENTER);
-        urlText.setPadding(0, 12, 0, 0);
+        urlText.setPadding(0, dp(12), 0, 0);
         urlText.setTextIsSelectable(true);
         sec_stream.addView(urlText);
 
@@ -633,7 +640,7 @@ public class MainActivity extends Activity {
         qrTip.setTextColor(UI_MUTED);
         qrTip.setTextSize(12f);
         qrTip.setGravity(Gravity.CENTER);
-        qrTip.setPadding(0, 8, 0, 0);
+        qrTip.setPadding(0, dp(8), 0, 0);
         sec_stream.addView(qrTip);
 
         // 【0.1.295】副屏页面一览：自动分流失灵时（老设备被 UA 认错而白屏、只有慢速才出图、
@@ -706,7 +713,7 @@ public class MainActivity extends Activity {
         deviceText.setTextColor(UI_ACCENT);
         deviceText.setTextSize(13f);
         deviceText.setGravity(Gravity.CENTER);
-        deviceText.setPadding(0, 10, 0, 0);
+        deviceText.setPadding(0, dp(10), 0, 0);
         sec_stream.addView(deviceText);
 
         // ===== 高级（默认收起；简单模式下整块隐藏）=====
@@ -716,7 +723,7 @@ public class MainActivity extends Activity {
         LinearLayout row4 = new LinearLayout(this);
         row4.setOrientation(LinearLayout.HORIZONTAL);
         row4.setGravity(Gravity.CENTER);
-        row4.setPadding(0, 10, 0, 0);
+        row4.setPadding(0, dp(10), 0, 0);
         row4.addView(button(R.drawable.ic_dp_key, "导入密钥", v -> pickKeysFile()));
         row4.addView(button(R.drawable.ic_dp_key, "导入种子库", v -> pickSeedFile()));
         sec_adv.addView(row4);
@@ -734,7 +741,7 @@ public class MainActivity extends Activity {
         LinearLayout row5 = new LinearLayout(this);
         row5.setOrientation(LinearLayout.HORIZONTAL);
         row5.setGravity(Gravity.CENTER);
-        row5.setPadding(0, 10, 0, 0);
+        row5.setPadding(0, dp(10), 0, 0);
         row5.addView(button(R.drawable.ic_dp_save, "导出崩溃记录", v -> exportCrashLog()));
         row5.addView(button(R.drawable.ic_dp_tools, "设备诊断", v -> showDiag()));
         sec_adv.addView(row5);
@@ -746,7 +753,7 @@ public class MainActivity extends Activity {
         LinearLayout rowDev = new LinearLayout(this);
         rowDev.setOrientation(LinearLayout.HORIZONTAL);
         rowDev.setGravity(Gravity.CENTER);
-        rowDev.setPadding(0, 10, 0, 0);
+        rowDev.setPadding(0, dp(10), 0, 0);
         devMenuBtn = button("", v -> {
             boolean on = !debugItemsOn();
             getSharedPreferences("dp_pref", MODE_PRIVATE).edit()
@@ -779,7 +786,7 @@ public class MainActivity extends Activity {
         LinearLayout rowGsr = new LinearLayout(this);
         rowGsr.setOrientation(LinearLayout.HORIZONTAL);
         rowGsr.setGravity(Gravity.CENTER);
-        rowGsr.setPadding(0, 10, 0, 0);
+        rowGsr.setPadding(0, dp(10), 0, 0);
         Button btnGsr = button(R.drawable.ic_dp_display,
                 gsrDefaultOn() ? "超分档：开（实验）" : "超分档：关", v -> {
                     boolean on = !getSharedPreferences("dp_pref", MODE_PRIVATE)
@@ -1042,14 +1049,14 @@ public class MainActivity extends Activity {
         // 否则每次开 App 都在 1.5 秒后重演崩溃，用户连导出日志的按钮都点不到。
         BootTrace.stage(this, "boot:onCreate 完成，romLoaded=" + romLoaded);
         autoLoadEnabled = getSharedPreferences("dp_pref", MODE_PRIVATE).getBoolean("autoLoad", false);
-        autoLoadBtn.setText(autoLoadEnabled ? "自动载入：开" : "自动载入：关");
+        updateAutoLoadBtn();
         if (BootTrace.crashedWhileLoading(this)) {
             String what = BootTrace.inflightWhat(this).trim();
             BootTrace.stage(this, "boot:跳过自动载入（上次载入「" + what + "」未完成）");
             // 上次把进程搞死了，就别再自动重演一次
             autoLoadEnabled = false;
             getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putBoolean("autoLoad", false).apply();
-            autoLoadBtn.setText("自动载入：关");
+            updateAutoLoadBtn();
             Toast.makeText(this, "上次载入「" + what + "」时进程被系统杀掉，已关掉自动载入。\n点「导出崩溃记录」把日志发出来",
                     Toast.LENGTH_LONG).show();
             status.setText("已跳过自动载入（上次停在：" + what + "）\n"
@@ -1388,25 +1395,28 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** 现代化按钮：圆角卡片 + 深色渐变底 + 描边，所有页面统一走这里（0.1.77） */
+    /** 现代化按钮：圆角卡片 + 深色渐变底 + 描边，所有页面统一走这里（0.1.77）
+     *  【0.1.327】C 方案栅格化：统一 44dp 行高（正好过触控下限），文字 13sp 不变，
+     *  外边距一律 4dp —— 以前这里是 5/3 混着来，同一屏里按钮缝宽窄不一。 */
     private Button button(String text, android.view.View.OnClickListener listener) {
         Button b = new Button(this);
         b.setText(text);
         b.setTextSize(13f);
         b.setTextColor(UI_TEXT);
         b.setAllCaps(false);
-        b.setMinHeight(dp(38));
-        b.setPadding(dp(12), dp(6), dp(12), dp(6));
+        b.setMinHeight(dp(44));
+        b.setMinWidth(0);
+        b.setPadding(dp(10), dp(6), dp(10), dp(6));
         b.setOnClickListener(listener);
         // 【0.1.208】菜单遥控：Button 本来就可聚焦，但触摸模式下 requestFocus 会被拒，
         // 所以额外打开 focusableInTouchMode，遥控才能从屏幕上"接管"焦点。
         b.setFocusable(true);
         b.setFocusableInTouchMode(true);
         android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
-        sld.addState(new int[]{android.R.attr.state_pressed}, cardBg("#3A2E12", "#2E240D"));
+        sld.addState(new int[]{android.R.attr.state_pressed}, cardBg("#2B2411", "#211B0C"));
         // 焦点态必须比常态明显，否则遥控时看不出选中了哪一项
-        sld.addState(new int[]{android.R.attr.state_focused}, cardBg("#3E3618", "#2F2910"));
-        sld.addState(new int[]{}, cardBg("#1C2128", "#161B22"));
+        sld.addState(new int[]{android.R.attr.state_focused}, cardBg("#35301A", "#28240F"));
+        sld.addState(new int[]{}, cardBg("#1B222B", "#151A21"));
         b.setBackground(sld);
         // 【0.1.319】只在「非触摸」入射时滚到可见：手指点按钮也会顺带拿到焦点，
         // 若这时去滚 ScrollView，父容器会把这次点击判成滑动并取消 —— 表现就是
@@ -1416,9 +1426,67 @@ public class MainActivity extends Activity {
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(dp(5), dp(3), dp(5), dp(3));
+        lp.setMargins(dp(4), dp(2), dp(4), dp(2));
         b.setLayoutParams(lp);
         return b;
+    }
+
+    /** 【0.1.327】标题行上的「胶囊」：比卡片按钮矮一档、字小一号、文字走次要色。
+     *  高级设置/全部展开这类是相对低频的开关，不该跟正文按钮一个体量。 */
+    private Button chip(Button b) {
+        b.setTextSize(12f);
+        b.setMinHeight(dp(34));
+        b.setPadding(dp(8), dp(3), dp(8), dp(3));
+        b.setTextColor(UI_MUTED);
+        return b;
+    }
+
+    /** 【0.1.327】状态按钮统一画法：图标 + 文案，开=图标上金、关=图标转灰。
+     *  以前有的状态按钮带图标、有的是纯文字（「自动载入：开」光秃秃一颗），同一屏里两种长相。 */
+    private void setStateLabel(Button b, int icon, String text, boolean on) {
+        if (b == null) return;
+        b.setText(iconLabel(icon, text, on ? UI_ACCENT : UI_MUTED, 13));
+    }
+
+    /** 自动载入那颗的文案（开/关两处以上要同步，收成一个入口） */
+    private void updateAutoLoadBtn() {
+        setStateLabel(autoLoadBtn, R.drawable.ic_dp_save,
+                autoLoadEnabled ? "自动载入：开" : "自动载入：关", autoLoadEnabled);
+    }
+
+    /** 【0.1.327】PS1 BIOS 状态行：有 BIOS 走绿、没 BIOS（HLE 兜底）走橙，别再用居中灰小字 */
+    private void refreshPs1BiosText() {
+        if (ps1BiosText == null) return;
+        boolean has = Ps1Bios.has();
+        ps1BiosText.setText("PS1 BIOS：" + Ps1Bios.status());
+        ps1BiosText.setTextColor(has ? UI_OK : UI_WARN);
+    }
+
+    /** 【0.1.327】单颗按钮占满整行的参数：以前 wrap 宽度居中，一颗按钮又窄又孤零零，点起来也小 */
+    private LinearLayout.LayoutParams fullCell() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
+        lp.setMargins(dp(4), dp(2), dp(4), dp(2));
+        return lp;
+    }
+
+    /** 设置页一行：横向、顶部留白走 dp（以前这里是 setPadding(0,10,0,0) 的裸 px） */
+    private LinearLayout settingsRow(int topDp) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        row.setPadding(0, dp(topDp), 0, 0);
+        return row;
+    }
+
+    /** 【0.1.327】把几颗按钮铺成等宽等高的格子：平分宽度 + 统一 44dp 高。
+     *  以前 WRAP_CONTENT 横排，字多的挤字少的，三颗并排宽度参差、高矮不齐 —— 这是主要「排版乱」的来源。 */
+    private void addCells(LinearLayout row, android.view.View... cells) {
+        for (android.view.View v : cells) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+            lp.setMargins(dp(4), dp(2), dp(4), dp(2));
+            row.addView(v, lp);
+        }
     }
 
     /** 【1.0.2】带图标的设置项按钮：文案前塞一枚 ImageSpan，和宫格/导航同一套画法。
@@ -1427,7 +1495,7 @@ public class MainActivity extends Activity {
         Button b = button(text, listener);
         b.setText(iconLabel(iconRes, text, UI_ACCENT, 14));
         // 图标已经占了左侧空间，左右内边距各收 2dp，一屏能多放一颗
-        b.setPadding(dp(10), dp(6), dp(11), dp(6));
+        b.setPadding(dp(8), dp(6), dp(9), dp(6));
         return b;
     }
 
@@ -1789,16 +1857,20 @@ public class MainActivity extends Activity {
 
         final TextView head = new TextView(this);
         head.setText((open ? "▾  " : "▸  ") + title);
-        head.setTextColor(Color.parseColor("#F0C060"));
+        // 【0.1.327】C 方案：分区头不再用绿底金字。
+        // 以前是 #16241C 一档绿 + #F0C060 一档金，跟全局冷灰蓝撞成第三套色系，还比按钮更亮。
+        // 现在：标题用正文色加粗，▾/▸ 三角用强调金（唯一的一点金），底色跟卡片同源、只压暗一档。
+        head.setTextColor(UI_TEXT);
         head.setTextSize(14f);
         head.setTypeface(Typeface.DEFAULT_BOLD);
         head.setPadding(dp(10), dp(12), dp(10), dp(12));
-        head.setCompoundDrawables(dpIcon(iconRes, Color.parseColor("#F0C060"), 18), null, null, null);
+        head.setCompoundDrawables(dpIcon(iconRes, UI_ACCENT, 18), null, null, null);
         head.setCompoundDrawablePadding(dp(8));
         head.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        head.setLetterSpacing(0.04f);
         android.graphics.drawable.StateListDrawable sb = new android.graphics.drawable.StateListDrawable();
-        sb.addState(new int[]{android.R.attr.state_pressed}, cardBg("#2A4436", "#22382C"));
-        sb.addState(new int[]{}, cardBg("#16241C", "#121D17"));
+        sb.addState(new int[]{android.R.attr.state_pressed}, cardBg("#22293380", "#1B222B"));
+        sb.addState(new int[]{}, cardBg("#161C24", "#12171E"));
         head.setBackground(sb);
         LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1869,7 +1941,8 @@ public class MainActivity extends Activity {
                         ? android.view.View.VISIBLE : android.view.View.GONE);
             }
         }
-        if (simpleBtn != null) simpleBtn.setText(simple ? "高级设置：关" : "高级设置：开");
+        if (simpleBtn != null) simpleBtn.setText(iconLabel(R.drawable.ic_dp_settings,
+                simple ? "高级设置：关" : "高级设置：开", UI_MUTED, 13));
         int adv = simple ? android.view.View.GONE : android.view.View.VISIBLE;
         if (allSecBtn != null) allSecBtn.setVisibility(adv);
         if (streamDiagBtn != null) streamDiagBtn.setVisibility(adv);
@@ -5138,7 +5211,7 @@ public class MainActivity extends Activity {
         // 0.1.239：设置页每次打开都重算渲染后端文案（偏好 / 本进程实装库）
         updateVkBtn();
         // 0.1.305：PS1 BIOS 状态也每次重算（用户可能在别处放进了新 BIOS）
-        if (ps1BiosText != null) ps1BiosText.setText("PS1 BIOS：" + Ps1Bios.status());
+        refreshPs1BiosText();
         updateNav(2);
     }
 
@@ -6123,7 +6196,7 @@ public class MainActivity extends Activity {
             prepare3dsCia(uri, labelOfUri(uri), sizeOfUri(uri));
         } else if (requestCode == REQ_PS1_BIOS) {
             final String err = Ps1Bios.importFrom(getContentResolver(), uri);
-            if (ps1BiosText != null) ps1BiosText.setText("PS1 BIOS：" + Ps1Bios.status());
+            refreshPs1BiosText();
             Toast.makeText(this, err == null
                             ? "BIOS 已放入 files/ps1，重进 PS1 游戏生效"
                             : "没导入成功：" + err,
@@ -6364,7 +6437,7 @@ public class MainActivity extends Activity {
     private void toggleAutoLoad() {
         autoLoadEnabled = !autoLoadEnabled;
         getSharedPreferences("dp_pref", MODE_PRIVATE).edit().putBoolean("autoLoad", autoLoadEnabled).apply();
-        autoLoadBtn.setText(autoLoadEnabled ? "自动载入：开" : "自动载入：关");
+        updateAutoLoadBtn();
         Toast.makeText(this, autoLoadEnabled ? "下次启动会自动载入上次的 ROM" : "下次启动停在主界面，需要手动载入",
                 Toast.LENGTH_SHORT).show();
     }
@@ -8476,8 +8549,16 @@ public class MainActivity extends Activity {
     }
 
     private void refreshRomText() {
-        romText.setText(romLoaded ? "当前 ROM：" + romLabel + "（" + RomStore.romName(this) + "）"
-                : "当前 ROM：未载入");
+        // 【0.1.327】修重名：romLabel 与 RomStore.romName 经常是同一个文件名，
+        // 以前无条件拼成「当前 ROM：X（X）」看着像 bug。相同就只保留一份。
+        if (romLoaded) {
+            String stored = RomStore.romName(this);
+            romText.setText(stored == null || stored.equals(romLabel)
+                    ? "当前 ROM：" + romLabel
+                    : "当前 ROM：" + romLabel + "（" + stored + "）");
+        } else {
+            romText.setText("当前 ROM：未载入");
+        }
         if (homeRom != null) {
             String last = romLoaded ? "" : lastRomLabel();
             homeRom.setText(romLoaded ? romLabel
