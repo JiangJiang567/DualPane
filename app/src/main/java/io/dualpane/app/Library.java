@@ -64,6 +64,17 @@ final class Library {
     private volatile boolean cancelRequested;
 
     /**
+     * 【0.1.326 / #278】「轻扫」：内核还留在内存里（存在上次进度会话）时，用户主动点「扫描」，
+     * 就跳过 CRC、只按「名字 + 大小」算 romId，免得读盘和 60Hz 帧时钟抢核。
+     * 内核没载入时是 false，行为与以前完全一致。
+     */
+    private volatile boolean lightScan;
+
+    void setLightScan(boolean v) {
+        lightScan = v;
+    }
+
+    /**
      * 【0.1.304】被 .cue 压掉的 .bin/.img 路径。
      * 这些文件不是「不见了」，是「故意不入库」，所以不能走 missing 保留那条路，
      * 否则库里会一直挂着一条永远点不开的假条目。
@@ -447,6 +458,8 @@ final class Library {
     /** CRC32 会在 <16MB 的文件上算；更大的用「大小 + 名哈希」，保证扫描快。 */
     private String computeId(RomEntry e) {
         if (cancelRequested) return fallbackId(e.name, e.size);
+        // 【0.1.326 / #278】轻扫档：内核还在内存里，别为了算 id 去读盘
+        if (lightScan) return fallbackId(e.name, e.size);
         if (e.path != null && e.size > 0 && e.size <= CRC_LIMIT) {
             String crc = crc32Hex(new File(e.path));
             if (crc != null) return "c" + crc;

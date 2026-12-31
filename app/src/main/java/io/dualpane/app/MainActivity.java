@@ -2272,7 +2272,7 @@ public class MainActivity extends Activity {
         libStatus.setOnClickListener(v -> {
             if (Library.hasAllFiles()) {
                 // 权限有了还亮着，说明是"目录读不到"，去重扫一次
-                startLibraryScan();
+                startLibraryScan(true);
             } else {
                 askAllFilesPermission();
             }
@@ -3592,7 +3592,8 @@ public class MainActivity extends Activity {
                 && System.currentTimeMillis() - library.lastScanAt() < 30_000L) {
             return;
         }
-        startLibraryScan();
+        // 用户主动点「扫描」= force：即使内核还常驻也照扫（#278），降级成轻扫
+        startLibraryScan(force);
     }
 
     /** 按机种分组重画库（阶段 0 的验证视图；二级菜单在 T5 再拆）。 */
@@ -4035,10 +4036,32 @@ public class MainActivity extends Activity {
 
     private boolean scanning;
 
-    private void startLibraryScan() {
-        if (scanning) return;
-        // 内核在跑就不扫：NDS 软渲染 + 60Hz 时钟，后台 IO/哈希会直接表现成掉帧和音频断续
-        if (emulator != null && emulator.isReady()) return;
+    /**
+     * 库扫描的闸门。
+     *
+     * 【0.1.326 / #278】以前这里只有一句「内核 ready 就直接 return」。可只要存在
+     * 「上次进度」会话，App 一启动内核就被预载好了（所以主页能显示那帧预览画面），
+     * 于是自动扫描、连同用户手点「⋮ → 扫描」全被这句静默挡掉——新放进 roms/ 的 ROM
+     * 永远收不进库，还一点提示都没有（真机实测：塞了一份 2.17MB 的 cia，扫描三次
+     * 数目一直是 4 款，连改名副本都试过）。
+     *
+     * 现在的口径分两档：
+     *   - 自动扫描（进库 / 回前台）：内核 ready 仍然让步，不抢帧；
+     *   - 用户主动点「扫描」：一定执行，内核 ready 时降级成轻扫（不算 CRC，只按名+大小入账），
+     *     并且如实告诉用户这次没校验，不再出现「点了没反应」。
+     */
+    private void startLibraryScan(boolean userForced) {
+        if (scanning) {
+            if (userForced) Toast.makeText(this, "正在扫描，稍等…", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean coreBusy = emulator != null && emulator.isReady();
+        if (coreBusy && !userForced) return;
+        library.setLightScan(coreBusy);
+        if (coreBusy) {
+            Toast.makeText(this, "内核还在内存里，这次只按文件名 + 大小入账（不校验）",
+                    Toast.LENGTH_LONG).show();
+        }
         scanning = true;
         Thread t = new Thread(() -> {
             int found = 0;
@@ -4052,6 +4075,7 @@ public class MainActivity extends Activity {
             final int n = found;
             runOnUiThread(() -> {
                 scanning = false;
+                library.setLightScan(false);
                 rebuildLibraryView();
                 // 【F1】读不到的目录要明说，别再让用户对着"文件不见了"猜
                 if (!library.unreadableDirs().isEmpty() && Library.hasAllFiles()) {
