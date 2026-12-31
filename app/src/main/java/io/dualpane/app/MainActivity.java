@@ -196,6 +196,8 @@ public class MainActivity extends Activity {
     private boolean showingTop;
     /** 【0.1.261】设置页左侧滚动容器，主页「串流副屏」要滚到配对区 */
     private android.widget.ScrollView settingsScroll;
+    /** 【0.1.328】设置页内容列（平板/电视上要限宽居中，否则一行字贯穿 1000dp） */
+    private LinearLayout settingsContent;
     /** 两侧按键区宽度（像素） */
     private int padWidth;
     /** 「显示：上屏/下屏」那颗按钮（原「主机手柄模式」分区里唯一留下的屏切换入口） */
@@ -238,6 +240,16 @@ public class MainActivity extends Activity {
         // 两层页面：主页（双屏预览 + 4 个入口）与设置页（参数与高级操作），用一个 FrameLayout 切换。
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(UI_BG);
+        // 【0.1.328】异形屏/手势条：把系统栏与挖孔的安全区转成 padding。
+        // 正常窗口（非 edge-to-edge）下这里拿到的 inset 是 0，等于不生效；
+        // 一旦系统强制 edge-to-edge（Android 15+ targetSdk 35）或跑在车机上，
+        // 这条就是标题和底部导航不被压住的唯一保险。不能靠"默认没事"赌设备。
+        root.setOnApplyWindowInsetsListener((v, ins) -> {
+            android.graphics.Insets safe = ins.getInsets(android.view.WindowInsets.Type.systemBars()
+                    | android.view.WindowInsets.Type.displayCutout());
+            v.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            return ins;
+        });
 
         LinearLayout settingsPage = new LinearLayout(this);
         settingsPage.setOrientation(LinearLayout.HORIZONTAL);
@@ -247,6 +259,13 @@ public class MainActivity extends Activity {
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         left.setGravity(Gravity.CENTER_HORIZONTAL);
+        settingsContent = left;
+        applyContentLayoutWidth();
+        // 【0.1.328】容器真正量到宽度后（第一帧布局完）再校一次列数：
+        // onCreate 阶段宽度是 0，只能用 4:3 下屏规则估算，可能与真实值差一档。
+        left.addOnLayoutChangeListener((v, l, t, rr, b, ol, ot, orr, ob) -> {
+            if ((rr - l) != (orr - ol)) v.post(this::relayoutGridsIfNeeded);
+        });
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.setFillViewport(true);
         settingsScroll = scroll;
@@ -315,44 +334,37 @@ public class MainActivity extends Activity {
         sec_game.addView(romText, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        // 【0.1.327】C 方案：整段改成 settingsRow + addCells 的等宽栅格。
-        // 以前每行自己 new LinearLayout + 塞 GRAVITY.CENTER + WRAP 宽度，字多的挤字少的，
-        // 三颗并排宽度参差、行距 12/10 混着来 —— 这是「排版乱」的主要来源。
-        LinearLayout row1 = settingsRow(12);
-        addCells(row1, button(R.drawable.ic_dp_cartridge, "选 ROM 目录", v -> pickRomTree()));
-        sec_game.addView(row1);
+        // 【0.1.327】C 方案：等宽栅格。
+        // 【0.1.328】改走 gridRows：列数按屏宽自动分（2/3/4 列），超出的自己起新行。
+        // 【0.1.305】PS1 BIOS 状态：没 BIOS 也照样能跑（HLE 兜底），但要让人知道现在走的是哪条
+        // 【0.1.327】改成左对齐的说明行 + 语义色（有 BIOS 绿、没 BIOS 橙），不再居中当按钮残骸
+        // 【0.1.328】位置提到按钮栅格之前，紧跟 ROM 名下面（栅格会重排，说明行不该跟着挪）
+        ps1BiosText = new TextView(this);
+        ps1BiosText.setTextSize(12f);
+        ps1BiosText.setGravity(Gravity.START);
+        ps1BiosText.setPadding(dp(12), dp(6), dp(12), dp(2));
+        refreshPs1BiosText();
+        sec_game.addView(ps1BiosText);
 
-        LinearLayout row2 = settingsRow(10);
         autoLoadBtn = button("", v -> toggleAutoLoad());
-        addCells(row2,
-                button(R.drawable.ic_dp_library, "从目录选择", v -> showRomList()),
-                button(R.drawable.ic_dp_cartridge, "重载 ROM", v -> reloadCurrent()),
-                autoLoadBtn);
-        sec_game.addView(row2);
-        updateAutoLoadBtn();
-
-        LinearLayout row3 = settingsRow(10);
         streamDiagBtn = button(R.drawable.ic_dp_tools, "推流诊断", v -> showStreamDiag());
         streamDiagBtn.setVisibility(simpleUiOn() ? android.view.View.GONE : android.view.View.VISIBLE);
-        addCells(row3,
+        gridRows(sec_game, 12,
+                button(R.drawable.ic_dp_cartridge, "选 ROM 目录", v -> pickRomTree()),
+                button(R.drawable.ic_dp_library, "从目录选择", v -> showRomList()),
+                button(R.drawable.ic_dp_cartridge, "重载 ROM", v -> reloadCurrent()),
+                autoLoadBtn,
                 button(R.drawable.ic_dp_display, "打开游戏画面", v -> openEmulator()),
-                button(R.drawable.ic_dp_stream, "副机模式", v -> connectAsClient()));
-        // 推流诊断是诊断项，单独一行靠左摆，不参与等宽栅格（它会被简单模式整颗藏掉）
-        row3.addView(streamDiagBtn);
-        sec_game.addView(row3);
-
-        // 【e11】已装标题（本体/更新/DLC）的占用与删除，独立成一页
-        LinearLayout rowStore = settingsRow(10);
-        addCells(rowStore,
+                button(R.drawable.ic_dp_stream, "副机模式", v -> connectAsClient()),
+                streamDiagBtn,
                 button(R.drawable.ic_dp_save, "存储管理", v -> showStorageManager()),
                 button(R.drawable.ic_dp_key, "金手指目录", v -> showCheatDirs()),
                 button(R.drawable.ic_dp_chip, "PS1 BIOS", v -> pickPs1Bios()));
-        sec_game.addView(rowStore);
+        updateAutoLoadBtn();
 
         // 【1.0.10】3DS 补丁 / DLC 默认不进游戏列表（它们不是能直接启动的游戏）。
         // 想全看见就打开这个开关，重扫一次即生效；关掉后折叠到 3DS 页底部那行入口。
-        LinearLayout rowExtras = settingsRow(10);
-        addCells(rowExtras, button(R.drawable.ic_dp_chip, extrasBtnText(), v -> {
+        gridRows(sec_game, 6, button(R.drawable.ic_dp_chip, extrasBtnText(), v -> {
             boolean on = !Library.show3dsExtras(this);
             Library.setShow3dsExtras(this, on);
             ((Button) v).setText(iconLabel(R.drawable.ic_dp_chip, extrasBtnText(),
@@ -363,17 +375,8 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             refreshLibrary(true);
         }));
-        sec_game.addView(rowExtras);
 
-        // 【0.1.305】PS1 BIOS 状态：没 BIOS 也照样能跑（HLE 兜底），但要让人知道现在走的是哪条
-        // 【0.1.327】改成左对齐的说明行 + 语义色（有 BIOS 绿、没 BIOS 橙），不再居中当按钮残骸
-        ps1BiosText = new TextView(this);
-        ps1BiosText.setTextSize(12f);
-        ps1BiosText.setGravity(Gravity.START);
-        ps1BiosText.setPadding(dp(12), dp(6), dp(12), dp(2));
-        refreshPs1BiosText();
-        sec_game.addView(ps1BiosText);
-
+        // 【0.1.305】PS1 BIOS 状态行已提到栅格之前（见 ROM 名下方）
         // 密钥/种子库、诊断、画质实验室已挪到页尾「高级」组（见 sec_adv）
 
         // 【0.1.278】内置小游戏彻底撤除：这里原来放「切到上屏（小游戏）/切到下屏（菜单）」两颗按钮。
@@ -381,26 +384,14 @@ public class MainActivity extends Activity {
 
         // 显示：主副屏怎么摆、单屏时是否铺满高度、接副屏是否自动切、上下屏切换、画质
         LinearLayout sec_layout = beginSection(left, "显示", "show", R.drawable.ic_dp_display);
-        LinearLayout rowL = new LinearLayout(this);
-        rowL.setOrientation(LinearLayout.HORIZONTAL);
-        rowL.setGravity(Gravity.CENTER);
-        rowL.setPadding(0, dp(6), 0, 0);
         layoutBtn = button(R.drawable.ic_dp_display, "布局：左右", v -> cycleLayoutMode());
         layoutAutoBtn = button(R.drawable.ic_dp_display, "副屏自动切：开", v -> toggleLayoutAuto());
-        rowL.addView(layoutBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        rowL.addView(layoutAutoBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sec_layout.addView(rowL);
+        // 【0.1.328】同样走 gridRows：列数和「游戏」组一致，平板/宽屏会自然并成一行
+        gridRows(sec_layout, 6, layoutBtn, layoutAutoBtn);
 
         // B 模式的主副大小切换：与游戏内布局面板同一份状态。
-        LinearLayout rowMain = new LinearLayout(this);
-        rowMain.setOrientation(LinearLayout.HORIZONTAL);
-        rowMain.setGravity(Gravity.CENTER);
-        rowMain.setPadding(0, dp(4), 0, 0);
         mainSideBtn = button("", v -> toggleMainSide());
-        rowMain.addView(mainSideBtn, fullCell());
-        sec_layout.addView(rowMain);
+        gridRows(sec_layout, 4, mainSideBtn);
 
         // 【0.1.280】「手柄模式 / 布局档位」两行删除，这套虚拟按键只服务已撤除的内置小游戏。
         // 原「主机与副屏」分区已拆开：上下屏切换并入「显示」，中枢/纯手柄/说明书并入「副屏与联机」。
@@ -417,42 +408,21 @@ public class MainActivity extends Activity {
         sec_remote.addView(previewBox, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout rowRemote1 = new LinearLayout(this);
-        rowRemote1.setOrientation(LinearLayout.HORIZONTAL);
         remoteSidBtn = button("", v -> cycleRemoteSid());
         remoteLayoutBtn = button("", v -> cycleRemoteLayout());
-        rowRemote1.addView(remoteSidBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        rowRemote1.addView(remoteLayoutBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sec_remote.addView(rowRemote1);
-
-        LinearLayout rowRemote2 = new LinearLayout(this);
-        rowRemote2.setOrientation(LinearLayout.HORIZONTAL);
         remoteMainBtn = button("", v -> toggleRemoteMain());
         remoteKeysBtn = button("", v -> toggleRemoteKeys());
-        rowRemote2.addView(remoteMainBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        rowRemote2.addView(remoteKeysBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sec_remote.addView(rowRemote2);
+        // 【0.1.328】四颗合成一组栅格（宽屏一行四列，窄屏两行两列）
+        gridRows(sec_remote, 6, remoteSidBtn, remoteLayoutBtn, remoteMainBtn, remoteKeysBtn);
 
         // 【1.0.4】引导常驻入口：首次启动弹过之后，想再确认「怎么连第二块屏」从这里看
-        LinearLayout rowGuide = new LinearLayout(this);
-        rowGuide.setOrientation(LinearLayout.HORIZONTAL);
-        rowGuide.setGravity(Gravity.CENTER);
-        rowGuide.setPadding(0, dp(6), 0, 0);
-        rowGuide.addView(button("使用引导", v -> showGuide()), fullCell());
-        sec_remote.addView(rowGuide);
+        Button guideBtn = button("使用引导", v -> showGuide());
+        gridRows(sec_remote, 6, guideBtn);
 
         // 【0.1.319】局域网可见：不开副屏也能被对面扫到（前台服务常驻，代价是通知栏一条）
-        LinearLayout rowPeer = new LinearLayout(this);
-        rowPeer.setOrientation(LinearLayout.HORIZONTAL);
         peerVisibleBtn = button("", v -> togglePeerVisible());
         peerVisibleBtn.setText(PeerService.enabled(this) ? "局域网可见：开" : "局域网可见：关");
-        rowPeer.addView(peerVisibleBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sec_remote.addView(rowPeer);
+        gridRows(sec_remote, 6, peerVisibleBtn);
 
         peerStatTv = new TextView(this);
         peerStatTv.setTextSize(12f);
@@ -462,106 +432,46 @@ public class MainActivity extends Activity {
         sec_remote.addView(peerStatTv);
 
         // 【0.1.319】看另一台的库：扫同网段 → 挑一台 → 列它的 ROM（可拉过来 / 或让对方当主机）
-        LinearLayout rowPeerLib = new LinearLayout(this);
-        rowPeerLib.setOrientation(LinearLayout.HORIZONTAL);
-        rowPeerLib.setGravity(Gravity.CENTER);
-        rowPeerLib.setPadding(0, dp(4), 0, 0);
-        rowPeerLib.addView(button("看另一台的游戏库", v -> openPeerLib()), fullCell());
-        sec_remote.addView(rowPeerLib);
+        gridRows(sec_remote, 4, button("看另一台的游戏库", v -> openPeerLib()));
 
         // 全局上/下屏切换：原来只有按键层里那颗「切屏」，按键层一藏就没有入口了 —— 属显示，回填到上面的组
-        LinearLayout rowShow = new LinearLayout(this);
-        rowShow.setOrientation(LinearLayout.HORIZONTAL);
-        rowShow.setGravity(Gravity.CENTER);
-        rowShow.setPadding(0, dp(4), 0, 0);
         pocketBtn = button("", v -> switchScreen());
-        rowShow.addView(pocketBtn, fullCell());
-        sec_layout.addView(rowShow);
+        gridRows(sec_layout, 4, pocketBtn);
 
         // 【0.1.207】中枢模式：电视/副屏自己跑内核时，主机只当输入中枢
-        LinearLayout rowHub = new LinearLayout(this);
-        rowHub.setOrientation(LinearLayout.HORIZONTAL);
-        rowHub.setGravity(Gravity.CENTER);
-        rowHub.setPadding(0, dp(4), 0, 0);
         hubModeBtn = button("", v -> toggleHubMode());
-        rowHub.addView(hubModeBtn, fullCell());
-        sec_remote.addView(rowHub);
+        gridRows(sec_remote, 4, hubModeBtn);
 
         // 【0.1.209】纯手柄：本机不跑内核，直接当另一台主机的虚拟手柄
         // 【1.1.1】副屏画面改走原生渲染，不经过 WebView——车机/电视的老内核也能正常显示
-        LinearLayout rowPadClient = new LinearLayout(this);
-        rowPadClient.setOrientation(LinearLayout.HORIZONTAL);
-        rowPadClient.setGravity(Gravity.CENTER);
-        rowPadClient.setPadding(0, dp(4), 0, 0);
         padClientBtn = button(R.drawable.ic_dp_gamepad, "原生副屏（画面 + 按键）", v -> connectAsPad());
-        rowPadClient.addView(padClientBtn, fullCell());
-        sec_remote.addView(rowPadClient);
+        gridRows(sec_remote, 4, padClientBtn);
 
         // 【0.1.210】内置说明书：菜单里随手就能翻，不依赖服务与网络
-        LinearLayout rowHelp = new LinearLayout(this);
-        rowHelp.setOrientation(LinearLayout.HORIZONTAL);
-        rowHelp.setGravity(Gravity.CENTER);
-        rowHelp.setPadding(0, dp(4), 0, 0);
-        rowHelp.addView(button(R.drawable.ic_dp_book, "说明书（离线可读）", v ->
-                startActivity(new Intent(this, HelpActivity.class))), fullCell());
-        sec_remote.addView(rowHelp);
+        gridRows(sec_remote, 4, button(R.drawable.ic_dp_book, "说明书（离线可读）", v ->
+                startActivity(new Intent(this, HelpActivity.class))));
 
         // 输入分工与冲突（P4）+ 竖持接口预留（P5）——并入「副屏与联机」组
         LinearLayout sec_input = sec_remote;
-        LinearLayout rowInput1 = new LinearLayout(this);
-        rowInput1.setOrientation(LinearLayout.HORIZONTAL);
         inputLocalBtn = button("", v -> toggleLocalTouch());
         inputRemoteBtn = button("", v -> toggleRemoteTouch());
-        rowInput1.addView(inputLocalBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        rowInput1.addView(inputRemoteBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sec_input.addView(rowInput1);
-
-        LinearLayout rowInput2 = new LinearLayout(this);
-        rowInput2.setOrientation(LinearLayout.HORIZONTAL);
         inputDedupeBtn = button("", v -> cycleDedupe());
         portraitSlotBtn = button("", v -> togglePortraitSlot());
-        rowInput2.addView(inputDedupeBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        rowInput2.addView(portraitSlotBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sec_input.addView(rowInput2);
+        gridRows(sec_input, 6, inputLocalBtn, inputRemoteBtn, inputDedupeBtn, portraitSlotBtn);
 
         // 画质（3DS 倍率/抗锯齿/旋转翻转/纹理、NDS 画质与渲染档、渲染后端、着色器缓存）
         // ——并入「显示」组
         LinearLayout sec_video = sec_layout;
-        LinearLayout rowQ = new LinearLayout(this);
-        rowQ.setOrientation(LinearLayout.HORIZONTAL);
-        rowQ.setGravity(Gravity.CENTER);
-        rowQ.setPadding(0, dp(10), 0, 0);
         qualityBtn = button("", v -> cycle3dsQuality());
         aaBtn = button("", v -> cycle3dsAA());
         rotBtn = button("", v -> cycle3dsRotate());
         flipBtn = button("", v -> toggle3dsFlip());
-        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        rowQ.addView(qualityBtn, qLp);
-        rowQ.addView(aaBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        rowQ.addView(rotBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        rowQ.addView(flipBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sec_video.addView(rowQ);
+        gridRows(sec_video, 10, qualityBtn, aaBtn, rotBtn, flipBtn);
 
         // 0.1.90：纹理采样（3DS 侧）。双三次柔和 / 最近邻让菜单与对话框文字更锐
-        LinearLayout rowQ2 = new LinearLayout(this);
-        rowQ2.setOrientation(LinearLayout.HORIZONTAL);
-        rowQ2.setGravity(Gravity.CENTER);
-        rowQ2.setPadding(0, dp(10), 0, 0);
         texBtn = button("", v -> toggle3dsTexture());
         dbgAdd(texBtn);   // 【0.1.260】纹理采样是画质调参项，普通玩家不用切
-        rowQ2.addView(texBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         ndsQBtn = button("", v -> cycleNdsQuality());
-        rowQ2.addView(ndsQBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         // 【0.1.265】NDS 渲染档。NDS 侧快不快只看 GPU 填充率（2x 比 1x 多 9~16ms），
         // 旗舰机能 2x 拿 3D 细节，中低端机软 1x 才稳 60fps —— 所以默认交给自动档实测。
         // 【1.0.1】这颗现在是「全局默认」：某款 ROM 想单独指定，去游戏库长按它 → 渲染方式。
@@ -575,21 +485,13 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_LONG).show();
             return true;
         });
-        rowQ2.addView(ndsRenderBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sec_video.addView(rowQ2);
+        gridRows(sec_video, 10, texBtn, ndsQBtn, ndsRenderBtn);
 
         // 【0.1.239】3DS 渲染后端：GLES ↔ Vulkan。两版 so 都进包，但同一进程只能装一份，
         // 所以切换后必须换进程 —— 写偏好 → 拉起自己 → 自杀。以前放在游戏内面板，用户以为能热切，
         // 挪到设置页并把「自动重启」一起做掉。
-        LinearLayout rowQ3 = new LinearLayout(this);
-        rowQ3.setOrientation(LinearLayout.HORIZONTAL);
-        rowQ3.setGravity(Gravity.CENTER);
-        rowQ3.setPadding(0, dp(10), 0, 0);
         vkBtn = button("", v -> cycleRendererBackend());
-        rowQ3.addView(vkBtn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sec_video.addView(rowQ3);
+        gridRows(sec_video, 10, vkBtn);
         // 【1.0.8】改为常显，不再 dbgAdd：Vulkan 已是默认后端，GL 是花屏/黑屏时唯一的后路，
         // 藏在开发者菜单后面等于没给退路（实测用户找不到这颗按钮）。
         // 误切有兜底：确认弹窗写清了代价，切完自动重启，随时能再切回来。
@@ -622,8 +524,13 @@ public class MainActivity extends Activity {
 
         qrView = new ImageView(this);
         qrView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(320, 320);
+        // 【0.1.328】以前这里是 LayoutParams(320, 320) 裸 px：480dpi 上只有 107dp（小得扫不出），
+        // mdpi 车机上却变 320dp（把整屏顶爆）。改成 dp 尺寸，并限制不超过屏宽的 45%。
+        int qrPx = Math.min(dp(260),
+                (int) (getResources().getDisplayMetrics().widthPixels * 0.45f));
+        LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(qrPx, qrPx);
         qrLp.gravity = Gravity.CENTER_HORIZONTAL;
+        qrLp.topMargin = dp(8);
         qrView.setLayoutParams(qrLp);
         sec_stream.addView(qrView);
 
@@ -1462,10 +1369,66 @@ public class MainActivity extends Activity {
         ps1BiosText.setTextColor(has ? UI_OK : UI_WARN);
     }
 
-    /** 【0.1.327】单颗按钮占满整行的参数：以前 wrap 宽度居中，一颗按钮又窄又孤零零，点起来也小 */
+    /** 【0.1.328】当前屏宽（dp）。所有"几列、多宽"的判断都从这一个数出，不再写死。 */
+    private float widthDp() {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        return dm.widthPixels / dm.density;
+    }
+
+    /**
+     * 【0.1.328】菜单实际可用宽度（像素）。
+     * 坑在这里：菜单不是铺满全屏，而是渲染在 4:3 的「下屏」容器里（见 layoutPocket/placeInner）——
+     * 设备 2400×1080 上这个容器只有 1248px 宽（约 416dp），屏宽 800dp 是它的 2 倍。
+     * 所以任何"几列"的判断都必须量容器，量屏幕会把 416dp 当成 800dp，三列直接挤在一起。
+     */
+    private int contentWidthPx() {
+        if (settingsContent != null && settingsContent.getWidth() > 0) return settingsContent.getWidth();
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int w = dm.widthPixels, h = dm.heightPixels;
+        int pad = Math.max(dp(146), Math.round(w * 0.2f));
+        int midW = Math.max(dp(120), w - pad * 2);
+        return Math.min(midW, Math.round(h * 4f / 3f));
+    }
+
+    private float contentWidthDp() {
+        return contentWidthPx() / getResources().getDisplayMetrics().density;
+    }
+
+    /** 【0.1.328】设置页内容限宽：宽屏上内容最宽 760dp、两侧留白；窄屏侧边为 0（原行为）。 */
+    private void applyContentLayoutWidth() {
+        if (settingsContent == null) return;
+        float w = contentWidthDp();
+        int side = w > 760f ? (int) ((w - 760f) / 2f * getResources().getDisplayMetrics().density) : 0;
+        settingsContent.setPadding(side, 0, side, 0);
+    }
+
+    /** 【0.1.328】每行放几颗：按菜单容器宽度分档 —— 窄(<380dp)两列 / 常规三列 / 宽(>600dp)四列 */
+    private int cellsPerRow() {
+        float w = contentWidthDp();
+        if (w < 380f) return 2;
+        if (w > 600f) return 4;
+        return 3;
+    }
+
+    /** 一组栅格：单元格视图 + 已生成的行 + 一个 0 高度的占位标记（0.1.328）
+     *  重排是"摘掉旧行再加回来"，没有标记就只会 append 到父容器末尾，
+     *  把后面的分区头/说明行全顶到前面。标记是建布局时插进去的稳定锚点，行一律插在它前面。 */
+    private static final class GridGroup {
+        LinearLayout parent;
+        int topDp;
+        final java.util.List<android.view.View> cells = new java.util.ArrayList<>();
+        final java.util.List<LinearLayout> rows = new java.util.ArrayList<>();
+        int cols;
+        android.view.View mark;
+    }
+
+    private final java.util.List<GridGroup> gridGroups = new java.util.ArrayList<>();
+
+    /** 【0.1.327】单颗按钮占满整行的参数：以前 wrap 宽度居中，一颗按钮又窄又孤零零，点起来也小。
+     *  【0.1.328】高度改「至少 44dp、可随字号长高」：系统字号调到 1.3 倍时定高会把字裁掉。 */
     private LinearLayout.LayoutParams fullCell() {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(4), dp(2), dp(4), dp(2));
         return lp;
     }
@@ -1479,11 +1442,74 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    /** 【0.1.327】把几颗按钮铺成等宽等高的格子：平分宽度 + 统一 44dp 高。
-     *  以前 WRAP_CONTENT 横排，字多的挤字少的，三颗并排宽度参差、高矮不齐 —— 这是主要「排版乱」的来源。 */
+    /** 【0.1.327/0.1.328】把按钮铺成等宽格子：列数按容器宽度自动分，超出的自己起新行。 */
+    private void gridRows(LinearLayout parent, int topDp, android.view.View... cells) {
+        GridGroup g = new GridGroup();
+        g.parent = parent;
+        g.topDp = topDp;
+        java.util.Collections.addAll(g.cells, cells);
+        // 先立一个 0 高度标记，之后所有行都插在它前面，位置不会跑到分区末尾
+        g.mark = new android.view.View(this);
+        g.mark.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0));
+        gridGroups.add(g);
+        layGrid(g);
+        parent.addView(g.mark);
+    }
+
+    /** 按当前列数把一组单元格重新铺一遍（先摘旧行，再按标记位置插回去） */
+    private void layGrid(GridGroup g) {
+        for (LinearLayout old : g.rows) {
+            old.removeAllViews();
+            g.parent.removeView(old);
+        }
+        g.rows.clear();
+        int per = cellsPerRow();
+        g.cols = per;
+        LinearLayout row = null;
+        int inRow = 0;
+        for (android.view.View v : g.cells) {
+            if (v.getParent() instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) v.getParent()).removeView(v);
+            }
+            if (row == null || inRow >= per) {
+                row = settingsRow(inRow == 0 ? g.topDp : 6);
+                if (g.mark != null && g.mark.getParent() == g.parent) {
+                    g.parent.addView(row, g.parent.indexOfChild(g.mark));
+                } else {
+                    g.parent.addView(row);
+                }
+                g.rows.add(row);
+                inRow = 0;
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins(dp(4), dp(2), dp(4), dp(2));
+            row.addView(v, lp);
+            inRow++;
+        }
+        // 【0.1.328】收尾：一行只有一颗时不铺满整行（满行会变成横幅，和栅格节奏打架），
+        // 补一个等宽空白撑到半宽，左对齐
+        if (row != null && inRow == 1 && per >= 2) {
+            android.view.View gap = new android.view.View(this);
+            row.addView(gap, new LinearLayout.LayoutParams(0, 1, 1f));
+        }
+    }
+
+    /** 容器宽度变了（换设备/外接显示器/改显示大小）→ 列数跟着变，就地重排，不用重进 Activity */
+    private void relayoutGridsIfNeeded() {
+        int per = cellsPerRow();
+        for (GridGroup g : gridGroups) {
+            if (g.cols != per) layGrid(g);
+        }
+        applyContentLayoutWidth();
+    }
+
+    /** 兼容旧调用点：单行版（不换行，调用方自己保证颗数） */
     private void addCells(LinearLayout row, android.view.View... cells) {
         for (android.view.View v : cells) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMargins(dp(4), dp(2), dp(4), dp(2));
             row.addView(v, lp);
         }
@@ -8518,6 +8544,15 @@ public class MainActivity extends Activity {
      * 游戏界面里的「重载 ROM / 关闭游戏 / 重启游戏」都会带 extra 回到这里。
      * 重载走和主页「重载 ROM」同一套流程，不额外发明拆内核顺序。
      */
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration cfg) {
+        super.onConfigurationChanged(cfg);
+        // 【0.1.328】manifest 里声明了 configChanges（orientation|screenSize），
+        // 分辨率/密度/窗口尺寸变化不会重建 Activity，布局参数得自己重算一遍，
+        // 否则外接显示器、分屏、改显示大小之后内容限宽会停在旧值。
+        applyContentLayoutWidth();
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
